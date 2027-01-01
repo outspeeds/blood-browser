@@ -15,5 +15,10 @@ pub fn FontDb.field_metrics(mut db: FontDb, id: FaceId, size: f32) -> Option<(f3
     let span = rdi16(bytes,t.head.at+40) - rdi16(bytes,t.head.at+36)
     if avg <= 0 || span <= 0 { return .None }
     let scale = size * face.size_adjust / face.font.upem.to_f32()
+    // On Windows Chrome takes the width of 'x' for the average.
+    if db.as_windows() {
+        let x = db.glyph(id,'x')
+        if x != 0 { return .Some((db.advance(id,x,size),span.to_f32()*scale)) }
+    }
     .Some((avg.to_f32()*scale,span.to_f32()*scale))
 }
