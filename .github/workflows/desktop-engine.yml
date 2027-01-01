@@ -59,6 +59,9 @@ jobs:
           blood pkg fetch
           apps/desktop/leave-room.sh blood check pagehost.main --all-errors --format=compact
       - name: Test
+        env: # Run tests in the compiler instead of building programs of the engine's size for them.
+          BLOOD_TEST_COHORT: 1
+          BLOOD_TEST_VM: 1
         run: |
           [ ! -f .desktop-tests ] || mapfile -t filters < .desktop-tests
           failed=()
