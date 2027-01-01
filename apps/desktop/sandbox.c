@@ -274,7 +274,7 @@ static void keep_index(void) {
     HANDLE file = create_index(fresh);
     if (file == INVALID_HANDLE_VALUE) return; // another starter is at it
     HANDLE maker = start_locked(L"index-fonts", file, NULL, BELOW_NORMAL_PRIORITY_CLASS);
-    int ok = finish(maker) == 0 && SetEndOfFile(file);
+    int ok = finish(maker) == 0 && GetFileSize(file, NULL) > 0 && SetEndOfFile(file);
     CloseHandle(file);
     if (!ok || !MoveFileExW(fresh, path, MOVEFILE_REPLACE_EXISTING)) DeleteFileW(fresh);
 }
