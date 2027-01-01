@@ -14,7 +14,7 @@
 ///
 /// Notes go to the window in an answer's error text: the byte 1, a name, a line break and JSON.
 /// `copy` {"text"} is for the system's clipboard, `list` {"x", "y", "w", "h", "at", "items"} opens a
-/// drop-down list, and `look` tells what is at a point.
+/// drop-down list, `caret` {"x", "y", "h"} is where text is being composed, and `look` tells what is at a point.
 namespace pagehost
 
 priv const BLINK_NS: u64 = 530_000_000
@@ -77,6 +77,7 @@ pub fn Hand.act(mut m: Hand, mut p: web.Page, op: u32, x: f32, y: f32, delta: i3
                 p.close_heap(h)
             }
             reveal(mut p)
+            if delta != 1 { m.place(mut p) }
         }
         73 => m.paste(mut p, text, delta == 1)
         74 => m.awake = delta == 1
@@ -90,6 +91,18 @@ pub fn Hand.act(mut m: Hand, mut p: web.Page, op: u32, x: f32, y: f32, delta: i3
     }
     m.follow_clipboard(mut p)
     true
+}
+
+/// Tells where the caret is, for the window of an input method.
+priv fn Hand.place(mut m: Hand, mut p: web.Page) {
+    let doc = key_doc(mut p)
+    p.host.enter(doc)
+    let found = web.caret_box(mut p.host)
+    p.host.enter(p.top)
+    if found is .Some(c) {
+        let r = outward(mut p, doc, c.0)
+        m.say("caret", "{\"x\":${r.x},\"y\":${r.y},\"h\":${r.h}}")
+    }
 }
 
 /// An input method that is given up leaves what it showed.
@@ -279,6 +292,7 @@ pub fn Hand.draw_caret(mut m: Hand, mut p: web.Page, mut map: raster.Bitmap, cli
     let doc = key_doc(mut p)
     p.host.enter(doc)
     let found = web.caret_box(mut p.host)
+    if found is .Some(c) && web.caret_covered(mut p.host, c.0) { found = .None }
     p.host.enter(p.top)
     m.caret = found.is_some()
     m.lit = m.glows()
@@ -471,6 +485,7 @@ test "an input method shows its text before it settles" {
     let _ = p.evaluate("var log='';for(let k of ['compositionstart','compositionupdate','compositionend'])x.addEventListener(k,e=>{log+=k[11]+e.data+' '})")?
     press(mut m, mut p, 150.0, 15.0, 1)
     for (t, last) in [("に", 0), ("にほ", 0), ("日本", 1)] { let _ = m.act(mut p, 72, 0.0, 0.0, last, t) }
+    assert m.note().starts_with("\u{1}caret\n{\"x\":")
     assert p.evaluate("x.value+' '+log")? == "\"ab日本 s uに uにほ u日本 e日本 \""
 }
 

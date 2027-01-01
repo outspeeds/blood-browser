@@ -145,6 +145,25 @@ pub fn caret_box(mut h: Host) -> Option<(base.Rect, base.Color)> {
     .Some((base.Rect { x: r.x + bx.border.l + bx.padding.l, y: r.y + bx.border.t + bx.padding.t, w: 1.0, h: size * 1.2 }, color))
 }
 
+/// Whether something else, such as a list that opened over the field, lies on the caret. What sits in the
+/// same small frame as the field doesn't count: pages often lay clear boxes over their own fields.
+pub fn caret_covered(mut h: Host, r: base.Rect) -> bool {
+    let hit = pointer_hit(mut h, r.x, r.y + r.h / 2.0)
+    if hit.is_none() { return true }
+    let frame = input_focused(h)
+    for _ in 0..3 {
+        let up = if frame.is_some() { flat_parent(h.doc, frame) } else { frame }
+        if up.is_none() || html_tag(h.doc, up) is "body" | "html" { break }
+        frame = up
+    }
+    let at = hit
+    while at.is_some() {
+        if at == frame { return false }
+        at = flat_parent(h.doc, at)
+    }
+    true
+}
+
 priv fn caret_color(h: Host, n: base.NodeId) -> base.Color {
     let asked = css.computed_text(h.view.styles, n, .None, "caret-color")
     if asked != "" && asked != "auto" { if cv_color(asked) is .Some(c) { return c } }

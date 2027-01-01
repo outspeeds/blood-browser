@@ -22,6 +22,9 @@ pub struct Encoded {
     pub is_avif: bool = false
 }
 
+/// In `Images.by_node`: the picture of this element is still loading.
+pub const WAITING: u32 = 0xffff_ffff
+
 /// Pictures only get better: an item may go from `Broken` to something else, but what was painted
 /// once stays, because a render cache remembers decoded files and styled SVG by index.
 pub struct Images {
