@@ -1,0 +1,54 @@
+namespace web
+
+priv fn data_page() -> Page fails { std.sys.IoError } {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    p.host.tools.held()
+    move p
+}
+
+priv const WRITE: str = "<script>var r=indexedDB.open('users',2);r.onupgradeneeded=()=>r.result.createObjectStore('s',{keyPath:'id'});r.onsuccess=()=>{for(let i=0;i<3;i++)r.result.transaction('s','readwrite').objectStore('s').put({id:i,when:new Date(5),in:[i,'é']});r.result.transaction('s').oncomplete=()=>{document.title='written'}}</script>"
+priv const READ: str = "<script>var r=indexedDB.open('users');r.onsuccess=()=>{if(!r.result.objectStoreNames.length){document.title='none';return}let q=r.result.transaction('s').objectStore('s').getAll();q.onsuccess=()=>{document.title=r.result.version+JSON.stringify(q.result)}}</script>"
+
+priv fn written(mut p: Page) {
+    let end = deadline_in(5000)
+    while now() < end && p.title().is_empty() { let _ = p.pump(deadline_in(20)) }
+}
+
+test "a database comes back in another process, and only for its own origin" {
+    let a = data_page()?
+    defer a.close()
+    a.host.take_kept(Kept { site: "a.test", cookies: [], shelves: [], changes: [] })
+    let _ = a.set_content(WRITE, "https://a.test/")
+    written(mut a)
+    assert a.title() == "written"
+    a.pack_data()
+    let .Some(news) = a.host.take_changes() else { assert false; return }
+    // Three commits, packed once.
+    assert news.databases.len() == 1 && news.databases[0].name == "users" && news.databases[0].origin == "https://a.test"
+    assert a.host.take_changes().is_none()
+    let all: Vec<KeptData> = []
+    for x in news.databases { all.push(KeptData { origin: x.origin.clone(), name: x.name.clone(), body: x.body.clone(), parent: "" }) }
+
+    let b = data_page()?
+    defer b.close()
+    b.host.take_kept(Kept { site: "a.test", cookies: [], shelves: [], changes: [], databases: all.clone() })
+    let _ = b.set_content(READ, "https://a.test/other")
+    written(mut b)
+    assert b.title() == "2[{\"id\":0,\"when\":\"1970-01-01T00:00:00.005Z\",\"in\":[0,\"é\"]},{\"id\":1,\"when\":\"1970-01-01T00:00:00.005Z\",\"in\":[1,\"é\"]},{\"id\":2,\"when\":\"1970-01-01T00:00:00.005Z\",\"in\":[2,\"é\"]}]"
+
+    let c = data_page()?
+    defer c.close()
+    c.host.take_kept(Kept { site: "b.test", cookies: [], shelves: [], changes: [], databases: move all })
+    let _ = c.set_content(READ, "https://b.test/")
+    written(mut c)
+    assert c.title() == "none" && c.host.tools.databases.is_empty()
+}
+
+test "a private tab packs nothing" {
+    let p = data_page()?
+    defer p.close()
+    let _ = p.set_content(WRITE, "https://a.test/")
+    written(mut p)
+    p.pack_data()
+    assert p.title() == "written" && p.host.take_changes().is_none() && p.host.tools.databases.is_empty() && p.host.tools.wire.is_empty()
+}

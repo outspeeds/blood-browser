@@ -59,6 +59,8 @@ const MOST_FILES: u64 = 32
 /// What one origin may keep, as in other browsers, with room for its keys.
 const MOST_KEPT: u64 = 12_000_000
 const MOST_ORIGINS: u64 = 200
+/// A page can't take in more than this. See `replace_image`.
+const MOST_DATA: u64 = 8_000_000
 
 /// A whole path without ways around it, as a folder dialog gives it.
 pub fn good_folder(path: str) -> bool {
@@ -129,6 +131,22 @@ priv fn shelf_file(k: Keeper, site: str) -> str {
     std.path.join(std.path.join(k.folder, "storage"), std.enc.hex_str(hash))
 }
 
+priv fn data_file(k: Keeper, site: str) -> str {
+    let hash = std.crypto.sha256(site)
+    std.path.join(std.path.join(k.folder, "data"), std.enc.hex_str(hash))
+}
+priv fn data_of(k: Keeper, site: str) -> Vec<web.KeptData> needs { std.sys.Fs, Keeping } {
+    std.json.decode<Vec<web.KeptData>>(read_kept(data_file(k, site))) ?? []
+}
+
+/// Put a database in the place of its older self. An empty one only goes.
+pub fn put_data(mut all: Vec<web.KeptData>, x: web.KeptData) {
+    all.retain { o => o.origin != x.origin || o.name != x.name }
+    let size = x.body.len()
+    for o in all { size += o.body.len() }
+    if !x.body.is_empty() && size <= MOST_DATA { all.push(web.KeptData { origin: x.origin.clone(), name: x.name.clone(), body: x.body.clone(), parent: "" }) }
+}
+
 /// Everything in the jar: what was saved, and what ends with the window.
 priv fn all_cookies(k: Keeper) -> Vec<net.Cookie> needs { std.sys.Fs, Keeping } {
     let list = std.json.decode<Vec<net.Cookie>>(read_kept(cookie_file(k))) ?? []
@@ -157,6 +175,16 @@ fn Keeper.merge(mut k: Keeper, news: web.Kept, now: i64) needs { std.sys.Fs, Kee
         let shelves = shelves_of(k, site)
         for c in news.changes { if web.kept_site(c.origin) == site && has_room(shelves, c) { put_away(mut shelves, c) } }
         let _ = write_kept(shelf_file(k, site), std.json.encode(shelves))
+    }
+    let owners: Vec<str> = []
+    for x in news.databases {
+        let site = web.kept_site(x.origin)
+        if !site.is_empty() && !owners.contains(site) { owners.push(move site) }
+    }
+    for site in owners {
+        let all = data_of(k, site)
+        for x in news.databases { if web.kept_site(x.origin) == site { put_data(mut all, x) } }
+        let _ = write_kept(data_file(k, site), std.json.encode(all))
     }
     if std.os.target() is .Windows { let _ = Keeping.leave() }
 }
@@ -241,7 +269,9 @@ fn Keeper.answer(mut k: Keeper, r: Request, now: i64) -> str needs { std.sys.Fs,
             let site = web.kept_site(place.url)
             // A page without a site still learns that somebody keeps things.
             if site.is_empty() { return note_of("kept", std.json.encode(kept_for("-", [], [], now))) }
-            note_of("kept", std.json.encode(kept_for(site, all_cookies(k), shelves_of(k, site), now)))
+            let all = kept_for(site, all_cookies(k), shelves_of(k, site), now)
+            all.databases = data_of(k, site)
+            note_of("kept", std.json.encode(all))
         }
         MERGE => {
             let news = std.json.decode<web.Kept>(r.text) ?? return ""
@@ -287,7 +317,7 @@ fn Keeper.answer(mut k: Keeper, r: Request, now: i64) -> str needs { std.sys.Fs,
         FORGET => {
             let f = std.json.decode<Forget>(r.text) ?? return ""
             if f.what.contains("cookies") { k.session = []; let _ = try std.sys.Fs.remove(cookie_file(k)) }
-            if f.what.contains("storage") { clear_folder(std.path.join(k.folder, "storage")) }
+            if f.what.contains("storage") { clear_folder(std.path.join(k.folder, "storage")); clear_folder(std.path.join(k.folder, "data")) }
             ""
         }
         _ => ""
@@ -297,6 +327,7 @@ fn Keeper.answer(mut k: Keeper, r: Request, now: i64) -> str needs { std.sys.Fs,
 /// Answers the window until it is gone.
 priv fn keep(folder: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, Keeping } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(std.path.join(folder, "storage"))?
+    std.sys.Fs.make_dir_all(std.path.join(folder, "data"))?
     let k = Keeper { folder: net.own(folder) }
     while next_request()? is .Some(r) {
         let note = k.answer(r, std.sys.Clock.wall().ns / 1_000_000_000)
@@ -364,4 +395,16 @@ test "a site can't keep more than its room" {
     assert has_room(shelves, c)
     put_away(mut shelves, c)
     assert !has_room(shelves, c) && has_room(shelves, change(.Some("k"), .None, false)) && has_room(shelves, change(.Some("k"), .Some("1"), false))
+}
+
+priv fn base_of(origin: str, name: str, size: u64) -> web.KeptData {
+    web.KeptData { origin: net.own(origin), name: net.own(name), body: std.text.from_utf8_lossy(Vec.filled<u8>(size, 'x')), parent: "p" }
+}
+
+test "a database replaces itself only, and has an end" {
+    let all: Vec<web.KeptData> = []
+    for x in [base_of("https://a.test", "a", 3), base_of("https://b.a.test", "a", 4), base_of("https://a.test", "a", 5), base_of("https://a.test", "big", 8_000_000)] { put_data(mut all, x) }
+    assert all.len() == 2 && all[0].body.len() == 4 && all[1].body.len() == 5
+    put_data(mut all, base_of("https://a.test", "a", 0))
+    assert all.len() == 1 && all[0].origin == "https://b.a.test"
 }

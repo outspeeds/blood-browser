@@ -1,4 +1,4 @@
-/// Cookies and local storage that outlive this process. Somebody outside keeps them and gives each page those
+/// Cookies, local storage and IndexedDB that outlive this process. Somebody outside keeps them and gives each page those
 /// of the sites it goes to, and no others. What the page changes goes back the same way.
 ///
 /// Every request for a page waits until what is kept of its site is here, also after a redirect: a server that
@@ -15,7 +15,7 @@ pub struct ShelfChange { pub origin: str, pub url: str, pub key: Option<str>, pu
 
 /// What travels between a page and whoever keeps it. `site` says which site this is all of, "" for news.
 @derive(std.Json)
-pub struct Kept { pub site: str, pub cookies: Vec<net.Cookie>, pub shelves: Vec<Shelf>, pub changes: Vec<ShelfChange> }
+pub struct Kept { pub site: str, pub cookies: Vec<net.Cookie>, pub shelves: Vec<Shelf>, pub changes: Vec<ShelfChange>, pub databases: Vec<KeptData> = [] }
 
 /// The site of an address, like `example.co.uk`, "" when it has none to keep anything for.
 pub fn kept_site(url: str) -> str {
@@ -83,6 +83,7 @@ pub fn Host.take_kept(mut h: Host, kept: Kept) {
             h.set_local_storage(s.origin, items)
         }
     }
+    h.put_data(kept.databases)
     let list: Vec<net.Cookie> = []
     for c in kept.cookies { if h.keeps_cookie(c) { list.push(c.clone()) } }
     if !list.is_empty() { h.io.send(.LoadCookies(move list)) }
@@ -126,5 +127,6 @@ pub fn Host.take_changes(mut h: Host) -> Option<Kept> {
     for m in h.take_storage_mutations() {
         if h.tools.knows(kept_site(m.origin)) { out.changes.push(ShelfChange { origin: m.origin.clone(), url: m.url.clone(), key: m.key.clone(), value: m.value.clone(), first: m.remove_first }) }
     }
-    if out.cookies.is_empty() && out.changes.is_empty() { .None } else { .Some(move out) }
+    out.databases = h.take_data()
+    if out.cookies.is_empty() && out.changes.is_empty() && out.databases.is_empty() { .None } else { .Some(move out) }
 }

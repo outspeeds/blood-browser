@@ -84,6 +84,7 @@ priv fn going_event(mut p: Page, move e: BoundEvent) {
 /// The page before goes, and an empty one is there for what comes.
 priv fn arrive(mut p: Page, raw: u64, url: str) {
     let _ = finish_load(mut p.host, raw)
+    p.pack_data()
     p.host.view.refresh = .None
     restart_window(mut p, url)
     p.host.clock.start()

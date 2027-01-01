@@ -158,7 +158,7 @@ pub fn Host.take_saved(mut h: Host) -> Vec<(u32, SavedNews)> {
     let out: Vec<(u32, SavedNews)> = []
     if h.tools.wire.is_empty() { return out }
     for x in std.mem.take(mut h.tools.wire) {
-        if x.len() < 5 || x[0] == 'c' { h.tools.wire.push(x.clone()); continue }
+        if x.len() < 5 || x[0] is 'b' | 'c' { h.tools.wire.push(x.clone()); continue }
         let id = std.bytes.load_u32_le(x, 1)
         let data: [u8] = x
         let rest = data[5..]

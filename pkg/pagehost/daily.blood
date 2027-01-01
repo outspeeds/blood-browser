@@ -47,6 +47,7 @@ pub struct Daily {
     icon: str = ""
     icon_key: u32 = 0
     icon_file: Vec<u8> = []
+    data_ns: u64 = 0
     icon_due: bool = false
     icon_ns: u64 = 0
     /// The person opened an address, and how many pages this tab had.
@@ -115,6 +116,8 @@ fn Daily.take_icon(mut d: Daily, mut p: web.Page, news: web.SavedNews) {
 
 const LOOK_NS: u64 = 400_000_000
 const PATIENCE_NS: u64 = 1_500_000_000
+/// Between two times of packing databases.
+const DATA_NS: u64 = 2_000_000_000
 
 pub fn Daily.start(mut p: web.Page) -> Daily {
     p.host.tools.held()
@@ -280,6 +283,7 @@ priv fn Daily.look_after(mut d: Daily, mut p: web.Page, ran: bool) {
     if d.looks == 0 || now < d.look_ns { return }
     d.looks -= 1
     d.look_ns = now + LOOK_NS
+    if now > d.data_ns { d.data_ns = now + DATA_NS; p.pack_data() }
     if p.host.take_changes() is .Some(k) { d.say("keep", std.json.encode(k)) }
     p.host.ask_cookies()
 }

@@ -1,0 +1,63 @@
+/// IndexedDB that outlives this process: whole databases, as `DatabaseImage` holds them. Packing one is work, so
+/// a busy page's are packed together a little later, and before the page goes.
+namespace web
+
+/// A whole database of one origin. An empty body means that it was deleted. `parent` is the digest of the one it follows.
+@derive(std.Json)
+pub struct KeptData { pub origin: str, pub name: str, pub body: str, pub parent: str }
+
+/// Whether the page has something worth keeping here.
+priv fn keeps_data(h: Host) -> bool {
+    h.tools.keeps() && !h.view.opaque_origin && h.tools.knows(kept_site(h.storage_origin(h.at)))
+}
+
+/// A database changed. Waiting entries are in `Tools.wire`: 'b', the document, the name.
+priv fn data_later(mut h: Host, name: str) {
+    let b = std.bytes.Bytes.with_capacity(name.len() + 5)
+    b.push_byte('b')
+    b.push_u32_le(h.at)
+    b.push_str(name)
+    let entry = std.bytes.Bytes.into_vec(move b)
+    if !h.tools.wire.any({ x => x == entry }) { h.tools.wire.push(move entry) }
+}
+
+/// Pack what changed, for `take_changes`.
+pub fn Page.pack_data(mut p: Page) {
+    if !p.host.tools.wire.any({ x => x[0] == 'b' }) { return }
+    let all: Vec<(u32, str)> = []
+    for x in std.mem.take(mut p.host.tools.wire) {
+        if x[0] == 'b' { all.push((std.bytes.load_u32_le(x, 1), std.text.from_utf8_lossy(x[5..]))) } else { p.host.tools.wire.push(x.clone()) }
+    }
+    for x in all {
+        if x.0 >= p.host.documents() || frame_view(p.host, x.0).scripts.realm == NO_SLOT { continue }
+        if p.open_heap(x.0) is .Some(heap) {
+            pack_named(mut p.runtimes[heap.ix], x.1)
+            p.close_heap(heap)
+        }
+    }
+}
+
+priv fn pack_named(mut rt: js.Runtime, name: str) {
+    if rt.host.platform.realm.databases.lookup(name) is .Some(root) {
+        let db = unwrap(rt, rt.rooted(root)).ix
+        publish_now(mut rt, db, false)
+    }
+}
+
+/// The databases that changed and are packed.
+priv fn Host.take_data(mut h: Host) -> Vec<KeptData> {
+    let out: Vec<KeptData> = []
+    for x in mut h.tools.databases {
+        if !x.dirty { continue }
+        out.push(KeptData { origin: x.origin.clone(), name: x.name.clone(), body: x.body.clone(), parent: x.parent.clone() })
+        x.dirty = false
+    }
+    h.tools.databases.retain { x => !x.body.is_empty() }
+    move out
+}
+
+priv fn Host.put_data(mut h: Host, all: Vec<KeptData>) {
+    for x in all {
+        if h.tools.knows(kept_site(x.origin)) { receive_database(mut h, DatabaseImage { origin: x.origin.clone(), name: x.name.clone(), body: x.body.clone() }, x.parent) }
+    }
+}
