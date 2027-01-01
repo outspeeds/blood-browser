@@ -24,6 +24,7 @@ pub fn main() -> u8 {
             if std.os.target() is .Windows { let _ = Windows.go_first() }
             return with_io(config, { move io => tab(move io) ?? 1 })
         }
+        if args.len() == 1 && args[0] == "index-fonts" { return with_io(config, { move io => index_fonts(move io) }) }
         if args.len() == 3 && args[0] == "probe" {
             let url = args[1].clone()
             let out = args[2].clone()

@@ -17,6 +17,8 @@ Every page runs in a process that can't read or write the user's files, start pr
 
 - **The internet**, and Windows' name lookup, because the page's requests start here.
 - **System fonts and libraries**, to read only. Fonts installed for one user only are out of reach.
+- **An index of those fonts**, to read only, in `%LOCALAPPDATA%\blood-browser\pages`. Without it every page would
+  read all fonts again. A locked process without a page makes it when fonts change.
 - **Reading the registry**, the user's part included. Windows' sockets and its list of trusted certificates need it.
   It can hold personal settings, so this is the most important thing left to close.
 - **2 GB of memory**, and its pipes to the window.

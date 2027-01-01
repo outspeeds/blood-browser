@@ -57,6 +57,8 @@ pub fn lock(mut args: Vec<str>) -> Option<u8> needs { Lock } {
 pub fn with_io<R>(config: net.Config, body: (move net.Handle) -> R) -> R needs { std.sys.Host, std.tasks.Tasks, Lock } {
     let c = config.clone()
     c.root_line = true
+    // Only the font index is there, to read.
+    c.profile_dir = std.sys.Env.var("PAGEHOST_FONTS") ?? ""
     let asks: std.sync.Channel<net.RootAsk> = std.sync.Channel.unbounded()
     let said: std.sync.Channel<net.RootSaid> = std.sync.Channel.unbounded()
     let ask = asks.sink()
@@ -73,6 +75,21 @@ pub fn with_io<R>(config: net.Config, body: (move net.Handle) -> R) -> R needs {
     asks.release()
     said.release()
     r
+}
+
+/// Writes the index of the system fonts to standard output, for the starter to keep: see `keep_index` in sandbox.c.
+pub fn index_fonts(move io: net.Handle) -> u8 needs { std.sys.Stdio } {
+    let page = web.Page.open(move io, web.PageOptions { visuals: true, observe_wait: true })
+    defer page.close()
+    page.host.start_fonts()
+    let until = web.deadline_in(30_000)
+    while !(page.host.font.phase is .Ready) {
+        if std.perf.now_ns() > until { return 1 }
+        let _ = page.pump(web.deadline_in(20))
+    }
+    if page.host.font.files.is_empty() { return 1 }
+    let done = try std.sys.Stdio.write_out(page.host.db.save_index())
+    if done is .Err(_) { 1 } else { 0 }
 }
 
 priv fn trusts(chain: [u8]) -> bool needs { Lock } {
