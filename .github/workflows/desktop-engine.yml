@@ -107,13 +107,3 @@ jobs:
           name: pagehost-windows-x64
           path: out/
           retention-days: 30
-  # Every version is measured against Chrome and the version before it. Work branches ask for it with [benchmark].
-  benchmark:
-    needs: [check, try]
-    if: ${{ github.ref_name == 'desktop' || contains(github.event.head_commit.message, '[benchmark]') }}
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/benchmarks.yml
-    with:
-      run: ${{ github.run_id }}
