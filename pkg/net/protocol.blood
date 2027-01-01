@@ -250,8 +250,6 @@ pub enum Cmd {
     ProxyLogin { user: str, password: str }
     SetHeaders(Vec<Header>)
     IgnoreCertificateErrors(bool)
-    /// From the I/O thread's own helpers: what the system says about a name.
-    Named { host: str, addrs: Vec<std.sys.IpAddr> }
     Quit
 }
 
@@ -376,8 +374,6 @@ pub struct Config {
     pub ca_files: Vec<str> = []
     /// The Windows CLI implements the bounded system root lookup helper.
     pub windows_roots: bool = false
-    /// Read the system's certificates at once rather than with the first request, in a process that waits for work.
-    pub early_roots: bool = false
     /// Ask for them through `with_io_asking`, in a process that may not start the helper.
     pub root_line: bool = false
     /// Allow loopback, private, link-local and other non-public addresses.

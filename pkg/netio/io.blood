@@ -214,10 +214,11 @@ pub fn with_io_asking<T,R>(config: net.Config, asks: std.sync.Sink<RootAsk>, sai
     let tx = cmds.sink()
     let names: std.sync.Channel<str> = std.sync.Channel.unbounded()
     let ask = names.sink()
-    let found = cmds.sink()
+    let named: std.sync.Channel<Named> = std.sync.Channel.unbounded()
+    let found = named.sink()
     let wakers: std.sync.Channel<std.sys.Waker> = std.sync.Channel.unbounded()
     let r = scope {
-        let t = fork { run_asking(settings, cmds, evs_in, boot, asks, said, ask) }
+        let t = fork { run_asking(settings, cmds, evs_in, boot, asks, said, ask, named) }
         let prepared = prepare()
         // `run` always sends this, whatever went wrong.
         let b = match move (try boot.recv()) { .Ok(b) => b, .Err(_) => net.Boot.disabled(0.0, [0u8; 32]) }
@@ -245,6 +246,7 @@ pub fn with_io_asking<T,R>(config: net.Config, asks: std.sync.Sink<RootAsk>, sai
     ask.release()
     found.release()
     names.release()
+    named.release()
     std.sync.Channel.close_drain(move wakers, { move w => w.release() })
     evs_in.release()
     cmds.release()
@@ -261,14 +263,15 @@ pub fn run(config: net.Config, cmds: std.sync.Channel<net.Cmd>, events: std.sync
 priv fn drop_waker(move e: std.sync.SendError<std.sys.Waker>) { match move e { .Full { item } => item.release(), .Closed { item } => item.release() } }
 
 /// `names` leads to the name threads. Only Windows needs them: elsewhere the thread asks by itself.
-priv fn run_asking(config: net.Config, cmds: std.sync.Channel<net.Cmd>, events: std.sync.Sink<net.Event>, boot: std.sync.Channel<net.Boot>, asks: std.sync.Sink<RootAsk>, said: std.sync.Channel<RootSaid>, names: std.sync.Sink<str>)
+priv fn run_asking(config: net.Config, cmds: std.sync.Channel<net.Cmd>, events: std.sync.Sink<net.Event>, boot: std.sync.Channel<net.Boot>, asks: std.sync.Sink<RootAsk>, said: std.sync.Channel<RootSaid>, names: std.sync.Sink<str>, named: std.sync.Channel<Named>)
     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process } {
     match move (try io_open(config, events, boot)) {
         .Ok(io) => {
             let left = io
             if std.os.target() is .Windows { left.names.push_linear(names.share()) }
-            if config.early_roots { left.load_roots() }
-            io_loop(mut left, cmds, asks, said)
+            // Such a process is started before it has anything to load.
+            if config.root_line { left.load_roots() }
+            io_loop(mut left, cmds, asks, said, named)
             left.close()
         }
         .Err(e) => refuse_all(cmds, events, .None, "$e")
@@ -296,7 +299,9 @@ priv fn cycle(config: net.Config, cmds: std.sync.Channel<net.Cmd>, events: std.s
         .Ok(io) => {
             let left = io
             net.drop_bell(std.mem.replace(mut left.bell, move bell))
-            io_loop(mut left, cmds, asks, said)
+            let none: std.sync.Channel<Named> = std.sync.Channel.unbounded()
+            io_loop(mut left, cmds, asks, said, none)
+            none.release()
             let stopped = left.quit
             left.close()
             stopped
@@ -396,12 +401,13 @@ pub fn Io.close(move io: Io) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.
     net.drop_bell(move bell)
 }
 
-priv fn io_loop(mut io: Io, cmds: std.sync.Channel<net.Cmd>, asks: std.sync.Sink<RootAsk>, said: std.sync.Channel<RootSaid>)
+priv fn io_loop(mut io: Io, cmds: std.sync.Channel<net.Cmd>, asks: std.sync.Sink<RootAsk>, said: std.sync.Channel<RootSaid>, named: std.sync.Channel<Named>)
     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process } {
     let evs: Vec<std.sys.PollEvent> = []
     while true {
         if !io.root_checks.is_empty_linear() { io.poll_roots() }
         if !io.root_waits.is_empty() { io.poll_asked(asks, said) }
+        if !io.naming.is_empty() { io.take_names(named) }
         io.settle()
         io.now = std.sys.Clock.now()
         let wait: Option<u64> = if io.next == std.u64.MAX { .None } else { .Some(if io.next > io.now { io.next - io.now } else { 0 }) }
@@ -628,7 +634,6 @@ priv fn Io.command(mut io: Io, move c: net.Cmd)
             io.config.insecure = ignore
         }
         .SetHeaders(h) => { io.config.headers = move h }
-        .Named { host, addrs } => io.named(host, addrs)
         .Quit => { io.quit = true }
     }
 }

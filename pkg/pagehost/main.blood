@@ -13,7 +13,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, Windows, Lock, Pipe } {
         let args = std.os.args()
         if lock(mut args) is .Some(code) { return code }
-        let config = net.Config { allow_file: false, windows_roots: std.os.target() is .Windows, early_roots: true }
+        let config = net.Config { allow_file: false, windows_roots: std.os.target() is .Windows }
         if args.len() == 3 && args[0] == "serve" && args[1] == "--block" {
             match block_list(args[2]) {
                 .Some(list) => config.block_hosts = hosts_in(list)
