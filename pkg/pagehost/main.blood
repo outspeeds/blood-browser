@@ -9,6 +9,9 @@ pub shareable extern service Windows {
     @target(os: "windows")
     fn resolve_root(der: [u8]) -> i32 = "blood_windows_chain";
     fn go_first() -> i32 = "pagehost_go_first";
+    fn start_media(how: i32) -> i32 = "pagehost_media_start";
+    fn media_locked() -> i32 = "pagehost_media_locked";
+    fn run_media(how: i32) -> i32 = "pagehost_media";
 }
 
 pub fn main() -> u8 {
@@ -20,6 +23,12 @@ pub fn main() -> u8 {
                 return if Windows.resolve_root(der.view_of()) == 1 { 0 } else { 1 }
             }
             return 2
+        }
+        if args.len() > 0 && args[0] is "media" | "__media" && std.os.target() is .Windows {
+            let how = if args.len() < 2 { 0i32 } else { match args[1] { "codecs" => 1, "silent" => 2, _ => 0 } }
+            if args[0] == "media" { return Windows.start_media(how).to_u8() }
+            // Never with the user's rights.
+            return if Windows.media_locked() == 1 { Windows.run_media(how).to_u8() } else { 2 }
         }
         let config = net.Config { allow_file: false, windows_roots: std.os.target() is .Windows }
         if args.len() == 3 && args[0] == "serve" && args[1] == "--block" {
@@ -103,6 +112,7 @@ priv fn probe(move io: net.Handle, url: str, out: str) -> u8 needs { std.sys.Std
         if move shot is .Ok(_) { whole.push(std.perf.now_ns() - at) }
     }
     let easel = Easel {}
+    let players = Players {}
     for i in 0..120u32 {
         let r = Request { op: if i % 2 == 0 { SCROLL_TO } else { IDLE }, w: first_w, h: first_h, scale: 1.0, x: 10.0, y: 10.0, amount: (i * 30).to_i32() }
         let at = std.perf.now_ns()
@@ -148,6 +158,14 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.I
     let easel = Easel {}
     while next_request()? is .Some(r) {
         p.host.deadline = web.deadline_in(30_000)
+        if r.op == MEDIA {
+            players.on = true
+            p.host.o.media = true
+            p.media_hear(media.from_hex(r.text))
+            easel.dirty = true
+            std.sys.Stdio.write_out(players.answer(mut p, r.scale).view_of())?
+            continue
+        }
         easel.fit(mut p, r)
         let why = ""
         let did = try { obey(mut p, r)? }
@@ -165,10 +183,11 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.I
                 .Err(e) => { why = e.message.clone(); easel.board.forget() }
             }
         }
+        players.turn(mut p)
         let (entries, at) = p.host.page_history(p.host.window_of(p.top))
         let flags = Flags {
             back: at > 0, forward: at + 1 < entries.len(), loading: p.host.view.phase is .Requested | .Loading | .Interactive
-            more: easel.hurries, taken: easel.parts.taken || easel.parts.whole, fresh: scene.fresh
+            more: easel.hurries, taken: easel.parts.taken || easel.parts.whole, fresh: scene.fresh, asks: players.asks
         }
         if scene.w == 0 {
             let none = web.Parts {}

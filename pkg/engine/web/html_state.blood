@@ -3,6 +3,9 @@ namespace web
 /// Per-document state not present in the markup. Keep defaults in the DOM until
 /// the first property write so setAttribute and parser changes stay observable.
 pub struct HtmlState {
+    /// Messages for the decoder process of video and sound, and the codecs it has: html_media_play.blood.
+    pub media_out: Vec<u8> = []
+    pub media_codecs: str = ""
     pub fields: Map<u64, u32> = Map.new()
     pub data: Vec<FieldState> = []
     pub focused: Map<u32, base.NodeId> = Map.new()

@@ -1,0 +1,76 @@
+/// Video and sound: what the window fetches for the decoder process, and hands in from it.
+///
+/// Op 80 carries the decoder's messages as hexadecimal digits. The answer has the usual head, all zero but the length
+/// of its body: a number of players, 12 words for each, and then the messages for the decoder as they are.
+/// Other answers set `ASKS` when there is something to fetch.
+namespace pagehost
+
+pub const MEDIA: u32 = 80
+/// Nothing the user can see while it isn't asked for.
+pub const ASKS: u32 = 64
+
+/// What the window knows about the players.
+pub struct Players {
+    /// The window has a decoder: it asked once.
+    on: bool = false
+    seen: u64 = 0
+    places: Vec<web.MediaPlace> = []
+    asks: bool = false
+}
+
+/// After every turn of the page.
+fn Players.turn(mut v: Players, mut p: web.Page) {
+    if !v.on { return }
+    v.places = p.media_turn()
+    v.asks = p.media_speaks() || sight(v.places) != v.seen
+}
+
+/// Changes with everything the window draws but the time, which it counts on by itself while a player plays.
+priv fn sight(places: Vec<web.MediaPlace>) -> u64 {
+    let h: u64 = 14_695_981_039_346_656_037
+    for x in places {
+        let still: f32 = if x.paused { x.time } else { 0.0 }
+        for v in [x.at.x.to_bits(), x.at.y.to_bits(), x.at.w.to_bits(), x.at.h.to_bits(), x.player, marks(x), still.to_bits(), x.length.to_bits(), x.volume.to_bits()] {
+            h = (h ^ v.to_u64()).wrapping_mul(1_099_511_628_211)
+        }
+    }
+    h
+}
+
+priv fn marks(x: web.MediaPlace) -> u32 {
+    let out: u32 = 0
+    let bit: u32 = 1
+    for on in [x.fixed, x.picture, x.controls, x.paused, x.muted] { if on { out |= bit }; bit *= 2 }
+    out
+}
+
+/// The answer to op 80.
+fn Players.answer(mut v: Players, mut p: web.Page, scale: f32) -> std.bytes.Bytes {
+    v.turn(mut p)
+    v.seen = sight(v.places)
+    v.asks = false
+    let said = p.media_takes()
+    let b = std.bytes.Bytes.with_capacity(HEAD * 4 + 4 + v.places.len() * 48 + said.len())
+    b.push_u32_le(4 + v.places.len().to_u32() * 48 + said.len().to_u32())
+    for _ in 1..HEAD { b.push_u32_le(0) }
+    b.push_u32_le(v.places.len().to_u32())
+    for x in v.places {
+        b.push_u32_le(x.player)
+        b.push_u32_le(marks(x))
+        for q in [x.at.x, x.at.y, x.at.right(), x.at.bottom()] { b.push_u32_le((q * scale).round().to_i32().cast_unsigned()) }
+        for q in [x.time, x.length, x.volume] { b.push_u32_le(q.to_bits()) }
+        for _ in 0..3 { b.push_u32_le(0) }
+    }
+    b.push_bytes(said)
+    move b
+}
+
+test "players look different when they move, but not when their time goes on" {
+    let at = base.Rect { x: 1.0, y: 2.0, w: 30.0, h: 40.0 }
+    let x = web.MediaPlace { player: 1, at, fixed: false, picture: true, controls: false, paused: false, muted: true, time: 1.0, length: 9.0, volume: 1.0 }
+    let first = sight([x.clone()])
+    x.time = 2.0
+    assert sight([x.clone()]) == first && marks(x) == 18
+    x.at.y = 3.0
+    assert sight([x.clone()]) != first
+}

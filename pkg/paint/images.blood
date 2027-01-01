@@ -79,6 +79,7 @@ pub fn Picture.natural(p: Picture) -> layout.Replaced {
         .Pixels(b) => sized(b.w, b.h)
         .Encoded(e) => sized(e.w, e.h)
         .Vector(d) => if stretches(d, svg_root(d)) { sized(0, 0) } else { svg_natural(d, svg_root(d)) }
+        .Hole(w, h) => sized(w, h)
         .Broken => layout.Replaced { w: 0.0, h: 0.0, ratio: 0.0 }
     }
 }

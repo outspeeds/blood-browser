@@ -1,0 +1,146 @@
+/// What a file is made of: tracks, and the samples of each that are here.
+namespace media
+
+@derive(Copy, Eq, Show)
+pub enum Codec { Unknown, H264, Hevc, Vp8, Vp9, Av1, Aac, Mp3, Opus, Flac, Vorbis, Pcm }
+
+/// The decoder process's name for it: four letters.
+pub fn Codec.tag(c: Codec) -> str {
+    match c {
+        .H264 => "h264", .Hevc => "hevc", .Vp8 => "vp8 ", .Vp9 => "vp9 ", .Av1 => "av1 ", .Aac => "aac ", .Mp3 => "mp3 "
+        .Opus => "opus", .Flac => "flac", .Vorbis => "vorb", .Pcm => "pcm ", .Unknown => "    "
+    }
+}
+
+pub fn Codec.is_picture(c: Codec) -> bool { c is .H264 | .Hevc | .Vp8 | .Vp9 | .Av1 }
+
+pub struct Track {
+    pub id: u32 = 0
+    pub codec: Codec = .Unknown
+    /// Ticks in a second.
+    pub scale: u32 = 1000
+    /// In ticks.
+    pub length: u64 = 0
+    pub w: u32 = 0
+    pub h: u32 = 0
+    pub rate: u32 = 0
+    pub channels: u32 = 0
+    pub bits: u32 = 0
+    /// What the decoder is told before anything else.
+    pub setup: Vec<u8> = []
+    /// What goes before every picture that needs no other.
+    pub lead: Vec<u8> = []
+    /// How many bytes give the length of each piece of a picture, 0 if there are no pieces.
+    pub nal: u64 = 0
+    /// Where the file says playing starts, in ticks.
+    pub start: i64 = 0
+}
+
+/// One picture or a little sound. Times are in microseconds: `pts` to show it, `dts` to decode it.
+pub struct Unit { pub pts: i64, pub dts: i64, pub length: u32, pub key: bool, pub data: Vec<u8> }
+
+/// The samples of one track that are here, in the order they are decoded.
+pub struct Lane {
+    pub track: Track
+    pub units: Vec<Unit> = []
+    pub bytes: u64 = 0
+    /// No more will come.
+    pub done: bool = false
+}
+
+/// Samples further apart than this leave a gap.
+priv const SEAM_US: i64 = 150_000
+
+/// The times that can be played, start and end.
+pub fn Lane.ranges(l: Lane) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    for u in l.units {
+        let end = u.pts + u.length.to_i64()
+        let n = out.len()
+        if n > 0 && u.pts <= out[n - 1].1 + SEAM_US && u.pts >= out[n - 1].0 - SEAM_US {
+            out[n - 1] = (std.num.min(out[n - 1].0, u.pts), std.num.max(out[n - 1].1, end))
+        } else { out.push((u.pts, end)) }
+    }
+    out
+}
+
+/// How far playing can go on from `from`, or `from` itself.
+pub fn Lane.reaches(l: Lane, from: i64) -> i64 {
+    for r in l.ranges() { if from >= r.0 - SEAM_US && from <= r.1 { return std.num.max(from, r.1) } }
+    from
+}
+
+/// The sample decoding has to start with to show `t`.
+pub fn Lane.start_for(l: Lane, t: i64) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..l.units.len() {
+        if l.units[i].key && l.units[i].pts <= t { found = .Some(i) }
+        if l.units[i].dts > t { break }
+    }
+    if found.is_none() { for i in 0..l.units.len() { if l.units[i].key { return if l.units[i].pts <= t + SEAM_US { .Some(i) } else { .None } } } }
+    found
+}
+
+/// Forgets the first `n`.
+pub fn Lane.drop_first(mut l: Lane, n: u64) {
+    if n == 0 { return }
+    let k: u64 = 0
+    for u in l.units { if k < n { l.bytes -= u.data.len() }; k += 1 }
+    let all = std.mem.take(mut l.units)
+    k = 0
+    for u in move all { if k >= n { l.units.push(move u) }; k += 1 }
+}
+
+/// Where all of `a` and `b` can be played.
+pub fn both(a: Vec<(i64, i64)>, b: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    for x in a { for y in b {
+        let from = std.num.max(x.0, y.0)
+        let to = std.num.min(x.1, y.1)
+        if from < to { out.push((from, to)) }
+    } }
+    out
+}
+
+/// H.264 as files have it, with lengths before its pieces, turned into the form decoders take, with marks.
+pub fn with_marks(data: [u8], nal: u64, lead: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(data.len() + lead.len() + 16)
+    out.push_bytes(lead)
+    let at: u64 = 0
+    while at + nal < data.len() {
+        let n = be(data, at, nal)
+        at += nal
+        if n > data.len() - at { break }
+        out.push_bytes([0u8, 0, 0, 1])
+        out.push_bytes(data[at..at + n])
+        at += n
+    }
+    out
+}
+
+/// A number of `n` bytes, 0 past the end.
+pub fn be(b: [u8], at: u64, n: u64) -> u64 {
+    if n > 8 || at > b.len() || n > b.len() - at { return 0 }
+    let x: u64 = 0
+    for i in 0..n { x = (x << 8) | b[at + i].to_u64() }
+    x
+}
+
+priv fn unit(pts: i64, key: bool) -> Unit { Unit { pts, dts: pts, length: 40_000, key, data: [1, 2] } }
+
+test "what is here, with gaps" {
+    let l = Lane { track: Track {} }
+    for i in [0i64, 1, 2, 3, 20, 21] { l.units.push(unit(i * 40_000, i % 2 == 0)); l.bytes += 2 }
+    assert l.ranges() == [(0, 160_000), (800_000, 880_000)]
+    assert l.reaches(50_000) == 160_000 && l.reaches(500_000) == 500_000
+    assert l.start_for(130_000) == .Some(2) && l.start_for(840_000) == .Some(4)
+    assert both([(0, 10), (20, 30)], [(5, 25)]) == [(5, 10), (20, 25)]
+    l.drop_first(4)
+    assert l.units.len() == 2 && l.bytes == 4 && l.units[0].pts == 800_000
+}
+
+test "lengths become marks" {
+    assert with_marks([0, 2, 7, 8, 0, 1, 9], 2, [5]) == [5, 0, 0, 0, 1, 7, 8, 0, 0, 0, 1, 9]
+    // A length past the end stops it.
+    assert with_marks([0, 9, 7], 2, []) == []
+}

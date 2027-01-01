@@ -1,0 +1,211 @@
+/// A file that is read in pieces, only as far as playing needs it.
+namespace media
+
+priv const FIRST_PIECE: u64 = 262_144
+priv const PIECE: u64 = 1_048_576
+/// Files whose index is larger aren't for a browser.
+priv const LARGEST_INDEX: u64 = 67_108_864
+/// Played samples stay for going back, up to this much.
+pub const KEPT: u64 = 12_582_912
+
+@derive(Copy, Eq, Show)
+pub enum Stage { Opening, Ready, Broken }
+
+pub struct File {
+    pub stage: Stage = .Opening
+    pub lanes: Vec<Lane> = []
+    /// In microseconds.
+    pub length: i64 = 0
+    /// Of the whole file, 0 while unknown.
+    pub size: u64 = 0
+    /// Bytes of the file from `at`.
+    priv held: Vec<u8> = []
+    priv at: u64 = 0
+    /// The next box to look at, while opening.
+    priv scan: u64 = 0
+    priv index: Vec<u8> = []
+    priv tables: Vec<Tables> = []
+    priv next: Vec<Cursor> = []
+}
+
+pub fn File.new() -> File { File {} }
+
+/// The piece to ask for, as first and last byte, so that samples up to `until` are here. Nothing if they are.
+pub fn File.wants(f: File, until: i64) -> Option<(u64, u64)> {
+    let (from, n) = match f.stage {
+        .Broken => return .None
+        .Opening => {
+            let have = f.at + f.held.len()
+            if f.size > 0 && f.scan >= f.size { return .None }
+            let n = if f.scan == 0 && f.held.is_empty() { FIRST_PIECE } else { PIECE }
+            // An index that began in the last piece goes on after it.
+            if f.scan >= f.at && f.scan < have {
+                let .Some(x) = box_at(f.held, f.scan - f.at) else { return piece(f, have, n) }
+                return piece(f, have, std.num.max(x.to + f.at - have, 1))
+            }
+            (f.scan, n)
+        }
+        .Ready => {
+            let best: Option<(i64, u64)> = .None
+            for i in 0..f.lanes.len() {
+                if f.lanes[i].done { continue }
+                let c = f.next[i]
+                let .Some(s) = c.next(f.index, f.tables[i], f.lanes[i].track) else { continue }
+                if s.dts > until { continue }
+                let sooner = match best { .Some(b) => s.dts < b.0, .None => true }
+                if sooner { best = .Some((s.dts, s.at)) }
+            }
+            let .Some(b) = best else { return .None }
+            // What is already here stays of use.
+            let have = f.at + f.held.len()
+            (if b.1 >= f.at && b.1 < have { have } else { b.1 }, PIECE)
+        }
+    }
+    piece(f, from, n)
+}
+
+priv fn piece(f: File, from: u64, n: u64) -> Option<(u64, u64)> {
+    if f.size == 0 { return .Some((from, from + n - 1)) }
+    if from >= f.size { return .None }
+    .Some((from, std.num.min(from + n, f.size) - 1))
+}
+
+/// Takes bytes of the file that start at `from`. `size` is that of the whole file, 0 if the server didn't say.
+pub fn File.give(mut f: File, from: u64, bytes: [u8], size: u64) {
+    if size > 0 { f.size = size }
+    if bytes.is_empty() { f.stage = if f.stage is .Opening { .Broken } else { f.stage }; return }
+    if from == f.at + f.held.len() && !f.held.is_empty() { f.held.push_bytes(bytes) } else { f.at = from; f.held = bytes.to_vec() }
+    if f.stage is .Opening { f.open() }
+    if f.stage is .Ready { f.pull() }
+}
+
+fn File.open(mut f: File) {
+    loop {
+        let have = f.at + f.held.len()
+        if f.scan < f.at || f.scan >= have {
+            // Past the end without an index.
+            if f.size > 0 && f.scan >= f.size { f.stage = .Broken }
+            return
+        }
+        let .Some(x) = box_at(f.held, f.scan - f.at) else {
+            if have - f.scan >= 16 || f.size > 0 && have >= f.size { f.stage = .Broken }
+            return
+        }
+        if f.scan == 0 && !(x.kind is FTYP | MOOV | MDAT | 0x77696465 | 0x66726565 | 0x736b6970) { f.stage = .Broken; return }
+        let end = x.to + f.at
+        if x.kind == MOOV {
+            if end - f.scan > LARGEST_INDEX { f.stage = .Broken; return }
+            if end > have { if f.size > 0 && end > f.size { f.stage = .Broken }; return }
+            f.index = f.held[f.scan - f.at..x.to].to_vec()
+            f.read_index()
+            return
+        }
+        f.scan = end
+    }
+}
+
+fn File.read_index(mut f: File) {
+    let .Some(m) = movie_of(f.index, 0) else { f.stage = .Broken; return }
+    f.length = m.length
+    // One picture and one sound: the first of each that is understood.
+    let picture = false
+    let sound = false
+    for i in 0..m.tracks.len() {
+        let t: view Track = m.tracks[i]
+        if t.codec is .Unknown || m.tables[i].count == 0 { continue }
+        if t.codec.is_picture() { if picture { continue }; picture = true } else { if sound { continue }; sound = true }
+        f.lanes.push(Lane { track: m.tracks[i].clone() })
+        f.tables.push(m.tables[i])
+        f.next.push(Cursor {})
+        let end = micro(t.length.to_i64() - t.start, t.scale)
+        if f.length == 0 { f.length = end }
+    }
+    f.stage = if f.lanes.is_empty() { .Broken } else { .Ready }
+}
+
+/// Takes the samples out of the bytes that are here.
+fn File.pull(mut f: File) {
+    let have = f.at + f.held.len()
+    let least = have
+    for i in 0..f.lanes.len() {
+        loop {
+            let c = f.next[i]
+            let .Some(s) = c.next(f.index, f.tables[i], f.lanes[i].track) else { f.lanes[i].done = true; break }
+            if f.size > 0 && (s.at >= f.size || s.size > f.size - s.at) { f.lanes[i].done = true; break }
+            if s.at < f.at || s.at >= have || s.size > have - s.at {
+                // The start of one that goes on in the next piece has to stay.
+                if s.at >= f.at && s.at < have { least = std.num.min(least, s.at) }
+                break
+            }
+            let raw = f.held[s.at - f.at..s.at - f.at + s.size]
+            let none: Vec<u8> = []
+            let data = if f.lanes[i].track.nal > 0 { with_marks(raw, f.lanes[i].track.nal, if s.key { f.lanes[i].track.lead } else { none }) } else { raw.to_vec() }
+            f.lanes[i].bytes += data.len()
+            f.lanes[i].units.push(Unit { pts: s.pts, dts: s.dts, length: s.length, key: s.key, data: move data })
+            f.next[i] = c
+        }
+    }
+    f.held = f.held[least - f.at..].to_vec()
+    f.at = least
+}
+
+/// Keeps only the lanes marked in `keep`. Before anything was sent from them.
+pub fn File.choose(mut f: File, keep: Vec<bool>) {
+    if keep.all({ k => k }) { return }
+    let lanes = std.mem.take(mut f.lanes)
+    let tables = std.mem.take(mut f.tables)
+    let next = std.mem.take(mut f.next)
+    let i: u64 = 0
+    for l in move lanes {
+        if keep[i] { f.lanes.push(move l); f.tables.push(tables[i]); f.next.push(next[i]) }
+        i += 1
+    }
+}
+
+/// Goes to `t`: what is here stays if it can be played from, or everything starts again there.
+pub fn File.seek(mut f: File, t: i64) {
+    if !(f.stage is .Ready) { return }
+    if f.lanes.all({ l => l.start_for(t).is_some() && (l.done || l.reaches(t) > t) }) { return }
+    for i in 0..f.lanes.len() {
+        f.lanes[i].units.clear()
+        f.lanes[i].bytes = 0
+        f.lanes[i].done = false
+        f.next[i] = cursor_for(f.index, f.tables[i], f.lanes[i].track, t)
+    }
+    f.pull()
+}
+
+/// Forgets what was played before `now` if there is a lot of it. Returns how many samples went from each lane.
+pub fn File.tidy(mut f: File, now: i64) -> Vec<u64> {
+    let all: u64 = 0
+    for l in f.lanes { all += l.bytes }
+    let out: Vec<u64> = []
+    for l in mut f.lanes {
+        let n = if all > KEPT { l.start_for(now) ?? 0 } else { 0 }
+        l.drop_first(n)
+        out.push(n)
+    }
+    out
+}
+
+/// What can be played without loading more.
+pub fn File.ranges(f: File) -> Vec<(i64, i64)> {
+    if f.lanes.is_empty() { return [] }
+    let out = f.lanes[0].ranges()
+    for i in 1..f.lanes.len() {
+        let other = f.lanes[i].ranges()
+        // A sound that ends before the picture doesn't shorten it.
+        if f.lanes[0].done && f.lanes[i].done && !out.is_empty() && !other.is_empty() {
+            let end = std.num.max(out[out.len() - 1].1, other[other.len() - 1].1)
+            out[out.len() - 1].1 = end
+            other[other.len() - 1].1 = end
+        }
+        out = both(out, other)
+    }
+    out
+}
+
+pub fn File.reaches(f: File, from: i64) -> i64 {
+    for r in f.ranges() { if from >= r.0 - 150_000 && from <= r.1 { return r.1 } }
+    from
+}

@@ -17,6 +17,12 @@ priv fn paint_picture(mut p: Painter, mut db: fonts.FontDb, images: Images, ix: 
             if alpha < 1.0 { p.c.pop_layer() }
         }
         .Broken => {}
+        // What lies under the page shows through.
+        .Hole(_, _) => {
+            let hole = raster.Path.new()
+            hole.rect(dst)
+            p.c.fill(hole, .NonZero, .Solid(base.BLACK), .DstOut)
+        }
     }
 }
 
@@ -66,6 +72,11 @@ priv fn object_natural(v: View, b: u32, ix: u32, s: css.ComputedStyle) -> layout
         if w.is_finite() && h.is_finite() { size.w = w; size.h = h }
     }
     size
+}
+
+/// Where something of `w` by `h` goes in the box `b`, whose content is `area`.
+pub fn object_rect(st: css.Styles, tree: layout.Tree, b: u32, area: base.Rect, w: u32, h: u32) -> base.Rect {
+    fit_object(st, st.pool[tree.boxes[b].style], area, sized(w, h))
 }
 
 /// Where a replaced element's content goes in its box: `object-fit` and `object-position`.
@@ -319,7 +330,7 @@ pub fn picture_bitmap(mut db: fonts.FontDb, images: Images, ix: u32) -> Option<r
     match images.items[ix] {
         .Pixels(b) => return .Some(b.clone())
         .Encoded(e) => return e.decode(e.w.to_f32(), e.h.to_f32())
-        .Broken => return .None
+        .Broken | .Hole(_, _) => return .None
         .Vector(_) => {}
     }
     let size = images.items[ix].natural()

@@ -1,0 +1,5 @@
+/// Takes video and sound files apart into single samples for the decoder process. Decodes nothing. Holds no capability.
+Package {
+    name: "media"
+    caps: []
+}

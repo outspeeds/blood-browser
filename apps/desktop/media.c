@@ -808,5 +808,13 @@ int pagehost_media(int how) {
 }
 
 #ifdef MEDIA_ALONE
-int main(int n, char **a) { return pagehost_media(n > 1 && !strcmp(a[1], "--codecs") ? 1 : n > 1 && !strcmp(a[1], "--silent") ? 2 : 0); }
+// The same commands as the page host has.
+int pagehost_media_start(int how);
+int pagehost_media_locked(void);
+int main(int n, char **a) {
+    const char *word = n > 2 ? a[2] : "play";
+    int how = !strcmp(word, "codecs") ? 1 : !strcmp(word, "silent") ? 2 : 0;
+    if (n > 1 && !strcmp(a[1], "media")) return pagehost_media_start(how);
+    return n > 1 && !strcmp(a[1], "__media") && pagehost_media_locked() ? pagehost_media(how) : 2;
+}
 #endif

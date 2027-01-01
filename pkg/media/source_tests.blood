@@ -1,0 +1,100 @@
+namespace media
+
+priv fn boxed(kind: str, body: Vec<u8>) -> Vec<u8> {
+    let b: Vec<u8> = []
+    b.push_u32_be(body.len().to_u32() + 8)
+    b.push_bytes(std.bytes.of_str(kind))
+    b.push_bytes(body)
+    b
+}
+priv fn words(v: Vec<u32>) -> Vec<u8> { let b: Vec<u8> = []; for x in v { b.push_u32_be(x) }; b }
+priv fn joined(parts: Vec<Vec<u8>>) -> Vec<u8> { let b: Vec<u8> = []; for p in parts { b.push_bytes(p) }; b }
+
+/// Six pictures of 40 ms in two chunks, with the index at the end. The first and the fourth need no other, and the
+/// second and the third are shown the other way round.
+priv fn clip(index_first: bool) -> Vec<u8> {
+    let avcc: Vec<u8> = [1, 100, 0, 30, 0xff, 0xe1, 0, 2, 0x67, 1, 1, 0, 1, 0x68]
+    let picture: Vec<u8> = Vec.filled<u8>(78, 0)
+    picture[24] = 1
+    picture[25] = 64
+    picture[27] = 180
+    let entry = joined([picture, boxed("avcC", avcc)])
+    let data: Vec<u8> = []
+    for i in 0..6u8 { data.push_bytes([0u8, 0, 0, 2, 0x65, i]) }
+    let ftyp = boxed("ftyp", words([0x69736f6d, 0]))
+    let base = ftyp.len().to_u32() + 8
+    for _ in 0..2 {
+        let stbl = joined([
+            boxed("stsd", joined([words([0, 1]), boxed("avc1", entry)])), boxed("stts", words([0, 1, 6, 40])), boxed("ctts", words([0, 4, 1, 0, 1, 40, 1, 0xffffffd8, 3, 0]))
+            boxed("stsc", words([0, 2, 1, 4, 1, 2, 2, 1])), boxed("stsz", words([0, 0, 6, 6, 6, 6, 6, 6, 6])), boxed("stco", words([0, 2, base, base + 24])), boxed("stss", words([0, 2, 1, 4]))
+        ])
+        let mdia = boxed("mdia", joined([boxed("mdhd", words([0, 0, 0, 1000, 240, 0])), boxed("minf", boxed("stbl", stbl))]))
+        let trak = boxed("trak", joined([boxed("tkhd", words([0, 0, 0, 1])), mdia]))
+        let moov = boxed("moov", joined([boxed("mvhd", words([0, 0, 0, 1000, 240])), trak]))
+        if !index_first { return joined([ftyp, boxed("mdat", data), moov]) }
+        let want = ftyp.len().to_u32() + moov.len().to_u32() + 8
+        if base == want { return joined([ftyp, moov, boxed("mdat", data)]) }
+        base = want
+    }
+    joined([ftyp])
+}
+
+/// Reads the file as the player does, at most `most` bytes at a time. Returns how many pieces that took.
+priv fn load(mut f: File, b: Vec<u8>, until: i64, most: u64) -> u32 {
+    let pieces: u32 = 0
+    while f.wants(until) is .Some(w) && pieces < 500 {
+        let to = std.num.min(std.num.min(w.1 + 1, w.0 + most), b.len())
+        let size = b.len()
+        f.give(w.0, if w.0 < to { b[w.0..to] } else { b[0..0] }, size)
+        pieces += 1
+    }
+    pieces
+}
+
+test "a file gives its pictures in the order they are decoded, however it arrives" {
+    for first in [true, false] { for most in [1_000_000u64, 50, 7] {
+        let b = clip(first)
+        let f = File {}
+        let _ = load(mut f, b, 10_000_000, most)
+        assert f.stage == .Ready && f.length == 240_000 && f.lanes.len() == 1
+        let l: view Lane = f.lanes[0]
+        assert l.track.w == 320 && l.track.h == 180 && l.track.codec == .H264 && l.units.len() == 6 && l.done
+        assert l.units[1].pts == 80_000 && l.units[2].pts == 40_000 && l.units[5].pts == 200_000
+        assert l.units[0].key && !l.units[1].key && l.units[3].key
+        assert l.units[3].data == [0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 0, 0, 0, 1, 0x65, 3] && l.units[4].data == [0, 0, 0, 1, 0x65, 4]
+        assert f.ranges() == [(0, 240_000)]
+    } }
+}
+
+test "only what is needed is loaded, and a jump starts at a picture that needs no other" {
+    let b = clip(true)
+    let f = File {}
+    let _ = load(mut f, b, 0, 1000)
+    f.seek(170_000)
+    let _ = load(mut f, b, 170_000, 1000)
+    assert f.lanes[0].start_for(170_000) == .Some(3)
+    f.lanes[0].units.clear()
+    f.seek(170_000)
+    let _ = load(mut f, b, 300_000, 20)
+    assert f.lanes[0].units.len() == 3 && f.lanes[0].units[0].pts == 120_000
+}
+
+test "broken files end, and never read past themselves" {
+    let whole = clip(true)
+    for cut in 0..whole.len() {
+        let f = File {}
+        let _ = load(mut f, whole[..cut].to_vec(), 10_000_000, 100)
+        for l in f.lanes { assert l.units.len() <= 6 }
+    }
+    let seed: u32 = 7
+    for _ in 0..3000 {
+        let b = whole.clone()
+        for _ in 0..3 {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345)
+            b[(seed >> 8).to_u64() % b.len()] = (seed >> 3 & 255).to_u8()
+        }
+        let f = File {}
+        assert load(mut f, b, 10_000_000, 400) < 500
+        f.seek(100_000)
+    }
+}

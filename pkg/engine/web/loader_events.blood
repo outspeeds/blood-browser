@@ -306,7 +306,7 @@ priv fn on_done(mut h: Host, move p: Pending, move bytes: Vec<u8>) {
             }
         }
         .Script(ix) => script_response(mut h, ix, status, kind, bytes, p.head)
-        .Media { ix, generation } => {
+        .Media { ix, generation } => if h.o.media { media_came(mut h, ix, generation, p.head, move bytes) } else {
             let wav = status >= 200 && status < 300 && (essence(kind) is "audio/wav" | "audio/x-wav" | "audio/wave")
             media_arrived(mut h, ix, generation, if wav { .Some(move bytes) } else { .None })
         }
@@ -396,7 +396,7 @@ priv fn on_failed(mut h: Host, move p: Pending, kind: net.ErrorKind, message: st
         }
         .Media { ix, generation } => {
             csp_redirect_note(mut h, "media-src", base.NO_NODE, blocked_url.clone())
-            media_arrived(mut h, ix, generation, .None)
+            if h.o.media { media_came(mut h, ix, generation, .None, []) } else { media_arrived(mut h, ix, generation, .None) }
         }
         .Bound { .. } => {}
     }
