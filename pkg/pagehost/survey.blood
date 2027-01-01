@@ -14,6 +14,10 @@ pub fn plain(text: str, limit: u64) -> str {
     out
 }
 
+priv fn say(line: str) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out("$line\n")
+}
+
 priv fn run_for(mut p: web.Page, ms: u64) {
     let until = web.deadline_in(ms)
     while std.perf.now_ns() < until {
@@ -27,12 +31,12 @@ priv fn survey(move io: net.Handle, url: str, script: str) -> u8 needs { std.sys
     let t = std.perf.now_ns()
     let opened = try { p.goto_timed(url, 30_000)? }
     match opened {
-        .Ok(l) => std.sys.Stdio.println("status ${l.status}")
-        .Err(e) => { std.sys.Stdio.println("failed ${plain(e.message, 500)}"); return 1 }
+        .Ok(l) => say("status ${l.status}")
+        .Err(e) => { say("failed ${plain(e.message, 500)}"); return 1 }
     }
     let waited = try { p.wait(.Load, 30_000)? }
-    if waited is .Err(e) { std.sys.Stdio.println("load ${plain(e.message, 500)}") }
-    std.sys.Stdio.println("loaded ${ms(std.perf.now_ns() - t)}")
+    if waited is .Err(e) { say("load ${plain(e.message, 500)}") }
+    say("loaded ${ms(std.perf.now_ns() - t)}")
     p.host.deadline = web.deadline_in(60_000)
     run_for(mut p, 3000)
     for _ in 0..6 {
@@ -50,11 +54,11 @@ priv fn survey(move io: net.Handle, url: str, script: str) -> u8 needs { std.sys
         run_for(mut p, 1000)
     }
     for l in p.host.platform.output {
-        std.sys.Stdio.println("console ${l.level} ${plain(l.url, 300)}:${l.line}:${l.column} ${plain(l.text, 1000)}")
+        say("console ${l.level} ${plain(l.url, 300)}:${l.line}:${l.column} ${plain(l.text, 1000)}")
     }
-    for n in p.host.notes { std.sys.Stdio.println("note ${plain(n, 500)}") }
-    std.sys.Stdio.println("title ${plain(p.title(), 300)}")
-    std.sys.Stdio.println("value ${plain(value, 1_000_000)}")
+    for n in p.host.notes { say("note ${plain(n, 500)}") }
+    say("title ${plain(p.title(), 300)}")
+    say("value ${plain(value, 1_000_000)}")
     0
 }
 

@@ -1,0 +1,10 @@
+namespace web
+
+test "a button's command reaches its target as a CommandEvent, for commands of the page's own too" {
+    let p = input_page("<button id=a commandfor=t command=--spin>a</button><button id=b commandfor=d command=show-modal>b</button><div id=t></div><dialog id=d></dialog>")?
+    defer p.close()
+    assert p.evaluate("var seen=[]; for (const e of [t,d]) e.addEventListener('command', e => seen.push(e instanceof CommandEvent, e.command, e.source.id, e.cancelable, e.bubbles)); a.click(); seen.join()")? == "\"true,--spin,a,true,false\""
+    assert p.evaluate("b.click(); d.open && seen[6]")? == "\"show-modal\""
+    assert p.evaluate("d.close(); d.addEventListener('command', e => e.preventDefault()); b.click(); d.open")? == "false"
+    assert p.evaluate("var e=new CommandEvent('x',{command:'c',source:a}); [e.command,e.source===a,new CommandEvent('y').source].join()")? == "\"c,true,\""
+}
