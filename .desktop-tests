@@ -15,3 +15,5 @@ pkg/paint/render_tests.blood
 pkg/paint/projection_tests.blood
 pkg/engine/web/images_decide_tests.blood
 pkg/engine/web/changed_tests.blood
+pkg/paint/ink_tests.blood
+pkg/engine/web/changed_tests.blood

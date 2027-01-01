@@ -48,19 +48,3 @@ priv fn area_of(sc: Scene, tree: layout.Tree, st: css.Styles, b: u32) -> Option<
     // Edges between two pixels, and their smoothing.
     .Some(if area.is_empty() { EMPTY } else { grow(area, 2.0) })
 }
-
-test "where a box shows holds what sticks out of it, after its transform" {
-    let pg = page(200.0, 100.0)
-    let a = add_box(mut pg, 1, "div", rect(20.0, 20.0, 30.0, 10.0), rgb(255, 0, 0))
-    let inner = add_box(mut pg, a, "div", rect(0.0, 0.0, 30.0, 40.0), rgb(0, 0, 255))
-    let other = add_box(mut pg, 1, "div", rect(120.0, 20.0, 10.0, 10.0), rgb(0, 255, 0))
-    let cache = Cache.new()
-    let plain = ink_areas(mut cache, pg.t, pg.d, pg.s, [a, inner, other, 1, NONE])
-    assert plain[0] == .Some(rect(18.0, 18.0, 34.0, 44.0)) && plain[1] == plain[0]
-    assert plain[2] == .Some(rect(118.0, 18.0, 14.0, 14.0))
-    // The root's background is the canvas's.
-    assert plain[3].is_none() && plain[4].is_none()
-    pg.s.pool[a].transform = [.Translate(.Px(50.0), .Px(0.0))]
-    let moved = ink_areas(mut cache, pg.t, pg.d, pg.s, [a, inner])
-    assert moved[0] == .Some(rect(68.0, 18.0, 34.0, 44.0)) && moved[1].is_none()
-}
