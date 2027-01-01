@@ -1,0 +1,88 @@
+/// Where the characters of a text field are: for its selection, its caret and presses of the mouse.
+namespace paint
+
+/// How a field lays its text out. Lengths are in its own pixels, from the corner of its content.
+pub struct FieldText { ts: css.TextStyle, text: str, width: f32, many: bool, wrap: bool }
+
+priv struct FieldRow { from: u64, to: u64, top: f32 }
+
+/// The height of a row, and the rows, the way `draw_editor` and `paint_label` make them.
+priv fn field_rows(mut db: fonts.FontDb, f: FieldText) -> (f32, Vec<FieldRow>) {
+    let m = primary_metrics(mut db, f.ts)
+    if !f.many { return (m.ascent.round() + m.descent.round(), [FieldRow { from: 0, to: f.text.len(), top: 0.0 }]) }
+    let height = editor_line_height(f.ts, m)
+    let out: Vec<FieldRow> = []
+    let begin: u64 = 0
+    for line in f.text.split("\n") {
+        let ends: Vec<u64> = [line.len()]
+        if f.wrap && !line.is_empty() {
+            let run = shape_line(mut db, f.ts, line)
+            ends = editor_rows(line, run, f.width)
+        }
+        let start: u64 = 0
+        for end in ends {
+            out.push(FieldRow { from: begin + start, to: begin + end, top: out.len().to_f32() * height })
+            start = end
+        }
+        begin += line.len() + 1
+    }
+    (height, out)
+}
+
+/// A row's text as it is drawn, and how far in it starts.
+priv fn field_run(mut db: fonts.FontDb, f: FieldText, r: FieldRow) -> (fonts.Run, f32) {
+    let run = shape_line(mut db, f.ts, f.text[r.from..r.to])
+    let room = f.width - run.width
+    let lead = if f.ts.align is .Center { room / 2.0 } else if f.ts.direction is .Rtl || f.ts.align is .Right { room } else { 0.0 }
+    (run, lead)
+}
+
+priv fn run_offset(run: fonts.Run, at: u64) -> f32 {
+    let x: f32 = 0.0
+    for g in run.glyphs { if (g.cluster.to_u64() < at) != run.rtl { x += g.advance } }
+    x
+}
+
+/// Where the caret stands before byte `at`. It has no width.
+pub fn field_caret(mut db: fonts.FontDb, f: FieldText, at: u64) -> base.Rect {
+    let (height, rows) = field_rows(mut db, f)
+    let i = rows.len() - 1
+    while i > 0 && rows[i].from > at { i -= 1 }
+    let (run, lead) = field_run(mut db, f, rows[i])
+    base.Rect { x: lead + run_offset(run, std.num.min(at, rows[i].to) - rows[i].from), y: rows[i].top, w: 0.0, h: height }
+}
+
+/// The byte nearest to a point.
+pub fn field_byte(mut db: fonts.FontDb, f: FieldText, x: f32, y: f32) -> u64 {
+    let (height, rows) = field_rows(mut db, f)
+    let i: u64 = 0
+    while i + 1 < rows.len() && y >= rows[i].top + height { i += 1 }
+    let row: view FieldRow = rows[i]
+    let (run, lead) = field_run(mut db, f, row)
+    let pos = lead
+    for g in run.glyphs {
+        if x < pos + g.advance * 0.5 {
+            return row.from + if run.rtl { f.text.ceil_char_boundary(row.from + g.cluster.to_u64() + 1) - row.from } else { g.cluster.to_u64() }
+        }
+        pos += g.advance
+    }
+    if run.rtl { return row.from }
+    // Before the space a row wraps at.
+    if i + 1 < rows.len() && rows[i + 1].from == row.to && row.to > row.from && f.text.byte(row.to - 1) == ' ' { row.to - 1 } else { row.to }
+}
+
+/// What to fill for the bytes `from..to`: a rectangle for each row.
+pub fn field_spans(mut db: fonts.FontDb, f: FieldText, from: u64, to: u64) -> Vec<base.Rect> {
+    let (height, rows) = field_rows(mut db, f)
+    let out: Vec<base.Rect> = []
+    for r in rows {
+        if to <= r.from || from > r.to { continue }
+        let (run, lead) = field_run(mut db, f, r)
+        let a = run_offset(run, std.num.max(from, r.from) - r.from)
+        let b = run_offset(run, std.num.min(to, r.to) - r.from)
+        // A chosen line break shows as a little more.
+        let more = if to > r.to && r.to < f.text.len() && f.text.byte(r.to) == '\n' { f.ts.size * 0.3 } else { 0.0 }
+        out.push(base.Rect { x: lead + min2(a, b), y: r.top, w: max2(a, b) - min2(a, b) + more, h: height })
+    }
+    out
+}

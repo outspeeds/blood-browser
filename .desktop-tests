@@ -1,1 +1,5 @@
 pkg/engine/web/input_cursor_tests.blood
+pkg/engine/web/input_mouse_tests.blood
+pkg/engine/web/input_keyboard_tests.blood
+pkg/engine/web/input_event_tests.blood
+pkg/engine/web/control_pointer_tests.blood
