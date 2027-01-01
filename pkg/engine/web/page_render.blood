@@ -309,6 +309,19 @@ priv fn layout_options(h:Host) -> layout.Options {
     opts
 }
 
+/// Images that haven't failed but aren't here either, as `natural_sizes` has them.
+priv fn coming_images(h: Host) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for n in h.view.lazy { out.push(n.ix) }
+    h.view.images.for_each { node, use =>
+        if h.images[use.ix].state is .Loading { out.push(node) }
+    }
+    for x in h.view.undecided {
+        if h.view.images.lookup(x.0.ix).is_none() && source_of(h, x.0).is_some() { out.push(x.0.ix) }
+    }
+    out
+}
+
 /// Natural sizes of images, frames and other replaced elements, by node.
 priv fn natural_sizes(h: Host) -> Map<u32, layout.Replaced> {
     let out: Map<u32, layout.Replaced> = Map.new()
@@ -647,6 +660,7 @@ pub fn Host.prepare_pictures(mut h: Host, clip: base.Rect) {
         }
     }
     h.view.frame_pictures.for_each { node, at => shown.push((node, at)) }
+    for n in coming_images(h) { h.pictures.by_node.insert(n, paint.COMING) }
     for i in 0..shown.len() { h.pictures.by_node.insert(shown[i].0, shown[i].1) }
     cv_pictures(mut h)
     h.clock.mark("image map")
