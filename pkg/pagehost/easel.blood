@@ -8,9 +8,9 @@ pub struct Easel {
     /// Fingerprints of the parts' pictures, and which of them the window doesn't have yet.
     prints: Vec<u64> = []
     news: Vec<bool> = []
-    /// The page as it was last painted: its address, what `web.Page.looks` said, and where the parts were made.
+    /// The page as it was last painted: its address, what it looked like, and where the parts were made.
     url: str = ""
-    looks: u64 = 0
+    seen: web.Watched = web.Watched.new()
     apart_y: f32 = 0.0
     /// The offset and how far it can go, and the height of the page, in device pixels.
     y: i32 = 0
@@ -29,6 +29,9 @@ pub struct Easel {
     /// A page that had nothing to show yet is looked at again then.
     blank_ns: u64 = 0
     far_ns: u64 = 0
+    /// Something happened that showed nowhere. To be sure, all in view is painted once more then.
+    unsure: bool = false
+    sure_ns: u64 = 0
     /// When the page last did something, and from when on it has to share its time with what is out of sight.
     worked_ns: u64 = 0
     share_ns: u64 = 0
@@ -42,6 +45,8 @@ const MS: u64 = 1_000_000
 /// Short enough for a screen that shows 144 pictures a second.
 const SHORTEST_GAP: u64 = 6 * MS
 const LONGEST_GAP: u64 = 250 * MS
+/// How long after something that didn't seem to change the page it is painted to see.
+const SURE: u64 = 300 * MS
 /// Laying out half a page is work that has to be done again, so a page that arrives quickly is drawn once.
 const EARLY: u64 = 80 * MS
 
@@ -102,7 +107,7 @@ fn Easel.update(mut v: Easel, mut p: web.Page, mut hand: Hand, r: Request, ran: 
     if r.op == REDRAW { v.board.forget(); v.prints.clear() }
     if r.op == HOVER { v.next_ns = std.num.min(v.next_ns, now + 2 * SHORTEST_GAP) }
     let blinks = hand.blinks()
-    if ran || r.op != IDLE || blinks { v.dirty = true }
+    if ran || r.op != IDLE || blinks || v.unsure && now >= v.sure_ns { v.dirty = true }
     let asked = !v.ready || !(r.op is IDLE | HOVER | SCROLL_TO)
     let due = asked || blinks || now >= v.next_ns
     let moved = (p.host.view.scroll.y * r.scale).round().to_i32() != v.y
@@ -112,13 +117,16 @@ fn Easel.update(mut v: Easel, mut p: web.Page, mut hand: Hand, r: Request, ran: 
         v.dirty = !due
         let size = p.host.view.size
         let _ = p.screenshot_clip(web.ShotOptions { clip: .Some(base.Rect { x: p.host.view.scroll.x, y: p.host.view.scroll.y, w: size.w, h: size.h }) })?
-        let looks = p.looks()
-        changed = looks != v.looks || asked || due && (p.moves_itself() || ran && v.gap_ns < LONGEST_GAP)
-        v.looks = looks
+        let areas = p.changed(mut v.seen)
+        changed = areas.is_none() || !v.ready || r.op is REDRAW | OPEN | RELOAD | BACK | FORWARD
+        if areas is .Some(list) { for a in list { if v.change(p, a, r.scale) { redo = true } } }
         v.room = (p.wheel_room() * r.scale).round().to_i32()
         v.tall = std.f32.ceil(std.f32.max(p.host.view.tree.page.h, size.h) * r.scale - 0.01).to_u32()
         // The page stopped a turn that should have been its own to take, so look again at who listens.
         if r.op == SCROLL_TO && (p.host.view.scroll.y * r.scale).round().to_i32() != std.num.clamp(r.amount, 0, v.room) { changed = true }
+        if changed { v.unsure = false; v.sure_ns = now + SURE }
+        else if v.unsure && now >= v.sure_ns && r.op == IDLE { changed = true; v.unsure = false; v.sure_ns = now + 4 * SURE }
+        else if (ran || asked) && !v.unsure { v.unsure = true; v.sure_ns = std.num.max(v.sure_ns, now + SURE) }
         if changed { v.board.doubt() }
         let was = (v.caret, v.caret_part)
         v.caret = hand.caret_at(mut p)
@@ -170,6 +178,13 @@ fn Easel.update(mut v: Easel, mut p: web.Page, mut hand: Hand, r: Request, ran: 
     s.fresh = v.board.fresh
     v.board.fresh = false
     s
+}
+
+/// Notes that the page looks different at `c`. Whether that is in a part, or may show through one.
+fn Easel.change(mut v: Easel, p: web.Page, c: web.Change, scale: f32) -> bool {
+    if p.part_with_box(v.parts, c.box) != web.NO_SLOT { return true }
+    v.board.doubt_lines(std.f32.floor(c.at.y * scale).to_i32() - 1, std.f32.ceil(c.at.bottom() * scale).to_i32() + 1)
+    v.parts.live
 }
 
 priv fn strip_pixels(s: Scene, f: Fresh) -> [u8] from { s } {

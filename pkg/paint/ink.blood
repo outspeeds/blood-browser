@@ -1,0 +1,66 @@
+/// Where boxes show, for callers that redraw only part of a page.
+namespace paint
+
+/// The part of the page where each box and everything in it can show, in page CSS px. None for a box whose look
+/// reaches further, or whose place a surrounding transform or filter decides.
+pub fn ink_areas(mut cache: Cache, tree: layout.Tree, doc: dom.Document, styles: css.Styles, boxes: [u32]) -> Vec<Option<base.Rect>> {
+    let out: Vec<Option<base.Rect>> = []
+    // The next picture takes this scene over.
+    if !ready_scene(mut cache, tree, doc, styles) {
+        for _ in boxes { out.push(.None) }
+        return out
+    }
+    if cache.cached_scene is .Some(sc) {
+        let mixes = sc.items.any({ k => k.box != 0 && sees_backdrop(used_style(sc, styles, tree.boxes[k.box].style)) })
+        for b in boxes { out.push(if mixes { .None } else { area_of(sc, tree, styles, b) }) }
+    }
+    out
+}
+
+/// Pixels next to the box count too: a blurred backdrop spreads what changes behind it.
+priv fn sees_backdrop(s: css.ComputedStyle) -> bool { !s.backdrop_filters.is_empty() }
+
+priv fn area_of(sc: Scene, tree: layout.Tree, st: css.Styles, b: u32) -> Option<base.Rect> {
+    // These two paint the whole canvas.
+    if b == 0 || b >= tree.boxes.len() || b == sc.canvas_bg || b == sc.viewport_overflow { return .None }
+    let up = tree.boxes[b].parent
+    for _ in 0..MAX_DEPTH {
+        if up == NONE || up == 0 { break }
+        let s = used_style(sc, st, tree.boxes[up].style)
+        if !s.transform.is_empty() || !s.filters.is_empty() || s.perspective { return .None }
+        up = tree.boxes[up].parent
+    }
+    if up != NONE && up != 0 { return .None }
+    let area = EMPTY
+    let todo: Vec<u32> = [b]
+    while (try todo.pop()).ok() is .Some(x) {
+        let k = sc.layer[x]
+        // Outside the tree: nothing of it shows.
+        if k == NONE { continue }
+        if sc.items[k].box == x {
+            area = area.union(sc.items[k].reach)
+            // That has everything in it already.
+            if sc.items[k].context { continue }
+        } else { area = area.union(sc.ink[x]) }
+        let c = tree.boxes[x].first
+        while c != NONE { todo.push(c); c = tree.boxes[c].next }
+    }
+    // Edges between two pixels, and their smoothing.
+    .Some(if area.is_empty() { EMPTY } else { grow(area, 2.0) })
+}
+
+test "where a box shows holds what sticks out of it, after its transform" {
+    let pg = page(200.0, 100.0)
+    let a = add_box(mut pg, 1, "div", rect(20.0, 20.0, 30.0, 10.0), rgb(255, 0, 0))
+    let inner = add_box(mut pg, a, "div", rect(0.0, 0.0, 30.0, 40.0), rgb(0, 0, 255))
+    let other = add_box(mut pg, 1, "div", rect(120.0, 20.0, 10.0, 10.0), rgb(0, 255, 0))
+    let cache = Cache.new()
+    let plain = ink_areas(mut cache, pg.t, pg.d, pg.s, [a, inner, other, 1, NONE])
+    assert plain[0] == .Some(rect(18.0, 18.0, 34.0, 44.0)) && plain[1] == plain[0]
+    assert plain[2] == .Some(rect(118.0, 18.0, 14.0, 14.0))
+    // The root's background is the canvas's.
+    assert plain[3].is_none() && plain[4].is_none()
+    pg.s.pool[a].transform = [.Translate(.Px(50.0), .Px(0.0))]
+    let moved = ink_areas(mut cache, pg.t, pg.d, pg.s, [a, inner])
+    assert moved[0] == .Some(rect(68.0, 18.0, 34.0, 44.0)) && moved[1].is_none()
+}
