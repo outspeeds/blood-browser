@@ -1,0 +1,77 @@
+/// The shape of the mouse cursor over a page, as the element under it asks for with `cursor`.
+namespace web
+
+/// What lies under the mouse and the number of its cursor: 1 arrow, 2 hand, 3 text, 4 resize sideways,
+/// 5 resize up and down, 6 wait, 7 progress, 8 help, 9 cross, 10 not allowed, 11 move, 12 and 13 resize
+/// along the diagonals / and \, 14 grab, 15 grabbing, 16 none.
+pub fn cursor_at(mut h: Host, x: f32, y: f32) -> (base.NodeId, u32) {
+    if !inside_viewport(h, x.to_f64(), y.to_f64()) { return (base.NO_NODE, 1) }
+    let list = hits_at(mut h, x, y)
+    let i = list.len()
+    while i > 0 {
+        i -= 1
+        let b = list[i].box
+        if !hit_visible(h, b) { continue }
+        let n = element_of(h, b)
+        if n.is_none() { continue }
+        if h.doc.at(n).ns is .Svg { n = svg_hit(mut h, n, x, y) }
+        if map_area(mut h, n, x, y).is_some() { return (n, 2) }
+        if resize_corner(mut h, n, base.Point { x, y }) is .Some(s) {
+            return (n, if !s.down { 4 } else if !s.across { 5 } else if s.left { 12 } else { 13 })
+        }
+        let asked = cursor_number(cursor_text(h, n))
+        if asked != 0 { return (n, asked) }
+        let text = h.view.tree.boxes[b].kind is .Text && text_node(h.doc, h.view.tree.boxes[b].node)
+        let typed = text_control(h.doc, n) || ElementContentEditable_is_content_editable(h.doc, n)
+        return (n, if typed || text && selectable(h, n) { 3 } else { 1 })
+    }
+    (root_element(h.doc), 1)
+}
+
+priv fn cursor_text(h: Host, n: base.NodeId) -> str {
+    let s = style_of(h, n)
+    if s >= h.view.styles.pool.len() { return "auto" }
+    h.view.styles.texts[h.view.styles.pool[s].text].cursor.clone()
+}
+
+/// The number for a value of `cursor`, 0 for `auto`. Of a list with pictures, the name at its end.
+priv fn cursor_number(value: str) -> u32 {
+    let parts = value.split(",")
+    let name = lower(parts[parts.len() - 1].trim()).replace("-webkit-", "").replace("-moz-", "")
+    match name {
+        "pointer" => 2
+        "text" | "vertical-text" => 3
+        "ew-resize" | "e-resize" | "w-resize" | "col-resize" => 4
+        "ns-resize" | "n-resize" | "s-resize" | "row-resize" => 5
+        "wait" => 6
+        "progress" => 7
+        "help" => 8
+        "crosshair" | "cell" | "zoom-in" | "zoom-out" => 9
+        "not-allowed" | "no-drop" => 10
+        "move" | "all-scroll" => 11
+        "nesw-resize" | "ne-resize" | "sw-resize" => 12
+        "nwse-resize" | "nw-resize" | "se-resize" => 13
+        "grab" => 14
+        "grabbing" => 15
+        "none" => 16
+        "default" | "copy" | "alias" | "context-menu" => 1
+        _ => 0
+    }
+}
+
+/// Whether a press on the text of `n` can begin a selection, as `user-select` and those around it say.
+priv fn selectable(h: Host, n: base.NodeId) -> bool {
+    let at = n
+    while at.is_some() {
+        if h.doc.at(at).kind is .Element {
+            match css.computed_text(h.view.styles, at, .None, "user-select") {
+                "none" => return false
+                "text" | "all" | "contain" => return true
+                _ => ()
+            }
+            if has_html(h.doc, at, "contenteditable") { return true }
+        }
+        at = flat_parent(h.doc, at)
+    }
+    true
+}
