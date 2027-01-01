@@ -15,16 +15,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: small pages, thp: never, jobs: '' }
-          - { name: small pages and two workers, thp: never, jobs: 2 }
-          - { name: as it is, thp: '', jobs: '' }
+          - { name: load, kind: commits, base: 9529168, commits: ddd8998 177fbaa 4f14499 7b8ffe2 62739fc 9323577 9a84c4c }
+          - { name: crash, kind: commits, base: 9529168, commits: 06e0c32 1633aa6 4a92c20 13e820e f02e92d a44dca3 }
+          - { name: tests, kind: tests }
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 170
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Install
         run: |
           sudo apt-get update -qq
@@ -36,20 +37,35 @@ jobs:
           sh "$RUNNER_TEMP/blood-install.sh" --version "$version"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - name: Measure
-        timeout-minutes: 40
         env:
-          THP: ${{ matrix.thp }}
-          JOBS: ${{ matrix.jobs }}
+          KIND: ${{ matrix.kind }}
+          BASE: ${{ matrix.base }}
+          COMMITS: ${{ matrix.commits }}
         run: |
-          lscpu | grep "Model name"
-          grep . /sys/kernel/mm/transparent_hugepage/{enabled,defrag,shmem_enabled}
-          [ -z "$THP" ] || echo "$THP" | sudo tee /sys/kernel/mm/transparent_hugepage/enabled
-          [ -z "$JOBS" ] || export BLOOD_JOBS=$JOBS BLOOD_THREADS=$JOBS
+          t=$RUNNER_TEMP; cp apps/desktop/leave-room.sh "$t"; log=$t/log.txt
+          [ ! -f .desktop-tests ] || mapfile -t tests < <(tr -d '\r' < .desktop-tests | grep -v '^$')
+          run() { # label, minutes, command
+            echo "### $1" | tee -a "$log"; m=$2; shift 2
+            /usr/bin/time -f "### %e s, %U user, %M KB, %F major faults, exit %x" "$t/leave-room.sh" timeout "${m}m" "$@" > "$t/one" 2>&1
+            last=$?; tail -n 45 "$t/one" | cut -c1-400 | tee -a "$log"
+          }
+          check() { run "$1" "$2" blood --self-profile check pagehost.main --all-errors --format=compact; }
+          set +e
           blood pkg fetch
-          (while sleep 30; do echo "mem $(date +%T) $(free -m | awk '/Mem/{print "used",$3} /Swap/{print "swap",$3}' | tr '\n' ' ') huge $(awk '/AnonHuge/{print $2/1024}' /proc/meminfo)"; done) &
-          sampler=$!
-          export BLOOD_QUERY_V2_COLD=1
-          mkdir -p "$RUNNER_TEMP/ir"
-          /usr/bin/time -f "### %e s, %U user, %S sys, %P, %M KB, %F major faults, exit %x" \
-            apps/desktop/leave-room.sh blood --self-profile build pagehost.main --emit-ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/ir"
-          kill $sampler
+          if [ "$KIND" = tests ]; then
+            export BLOOD_QUERY_V2_COLD=1
+            run 'all tests at once, nothing kept' 40 blood --self-profile test pkg/pagehost "${tests[@]}"
+            unset BLOOD_QUERY_V2_COLD
+            check 'cold check' 30
+            run 'all tests at once, after a check' 40 blood --self-profile test pkg/pagehost "${tests[@]}"
+          else
+            git checkout -q "$BASE"; check "cold $BASE" 30
+            for c in $COMMITS; do
+              git checkout -q "$c"; check "$c $(git show --shortstat --format= "$c")" 5
+              if [ $last = 124 ]; then rm -rf .blood/store-main; check "cold $c" 30; fi
+            done
+          fi
+          exit 0
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: 'log-${{ matrix.name }}', path: '${{ runner.temp }}/log.txt', retention-days: 3 }
