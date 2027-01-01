@@ -4,3 +4,10 @@ pkg/engine/web/win_popup_tests.blood
 pkg/paint/marks.blood
 pkg/engine/web/going_tests.blood
 pkg/engine/web/site_icon.blood
+pkg/engine/web/input_cursor_tests.blood
+pkg/net
+pkg/netio/shield_tests.blood
+pkg/netio/policy_tests.blood
+pkg/netio/jar_tests.blood
+pkg/netio/headers_tests.blood
+pkg/engine/web/shield.blood

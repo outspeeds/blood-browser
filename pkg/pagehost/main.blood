@@ -6,40 +6,34 @@
 namespace pagehost
 
 pub shareable extern service Windows {
-    @target(os: "windows")
-    fn resolve_root(der: [u8]) -> i32 = "blood_windows_chain";
     fn go_first() -> i32 = "pagehost_go_first";
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, Windows, Keeping } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Windows, Lock, Keeping } {
         let args = std.os.args()
-        if args.len() == 2 && args[0] == "__windows_root" {
-            if std.os.target() is .Windows {
-                let der = std.enc.base64_decode_vec(args[1], .Standard) ?? return 2
-                return if Windows.resolve_root(der.view_of()) == 1 { 0 } else { 1 }
-            }
-            return 2
-        }
+        if lock(mut args) is .Some(code) { return code }
+        // It writes the user's files, so it isn't locked, and never opens a page.
         if args.len() == 2 && args[0] == "keep" { return keep(args[1]) ?? 1 }
         let config = net.Config { allow_file: false, windows_roots: std.os.target() is .Windows }
         if args.len() == 3 && args[0] == "serve" && args[1] == "--block" {
-            let read = try { std.sys.Fs.read(args[2])? }
-            match read {
-                .Ok(list) => config.block_hosts = hosts_in(std.text.from_utf8_lossy(list))
-                .Err(_) => { std.sys.Stdio.eprintln("can't read the block list"); return 2 }
+            match block_list(args[2]) {
+                .Some(list) => config.block_hosts = hosts_in(list)
+                .None => { std.sys.Stdio.eprintln("can't read the block list"); return 2 }
             }
         }
         if args.len() > 0 && args[0] == "serve" {
             if std.os.target() is .Windows { let _ = Windows.go_first() }
-            return net.with_io(config, { move io => attended(move io) ?? 1 })
+            return with_io(config, { move io => attended(move io) ?? 1 })
         }
+        if args.len() > 2 && args[0] == "lists" { return compile_lists(args) }
+        if args.len() > 1 && args[0] == "load" { return net.with_io(config, { move io => measure(move io, args) }) }
         if args.len() == 3 && args[0] == "probe" {
             let url = args[1].clone()
             let out = args[2].clone()
-            return net.with_io(config, { move io => probe(move io, url, out) })
+            return with_io(config, { move io => probe(move io, url, out) })
         }
-        std.sys.Stdio.eprintln("usage: pagehost serve [--block FILE] | pagehost probe URL OUT.png | pagehost keep FOLDER")
+        std.sys.Stdio.eprintln("usage: pagehost serve [--block FILE] | pagehost probe URL OUT.png | pagehost keep FOLDER | pagehost probe-sandbox")
         2
     }
 }
@@ -88,7 +82,11 @@ priv fn probe(move io: net.Handle, url: str, out: str) -> u8 needs { std.sys.Std
             std.sys.Stdio.eprintln("first picture ${b.w}x${b.h} in ${drawn}ms")
             let made = try { image.png_encode(image.Image { w: b.w, h: b.h, pixels: b.px.clone() })? }
             match move made {
-                .Ok(bytes) => std.sys.Fs.write(out, bytes) catch { std.sys.IoError { .. } => { return 1 } }
+                .Ok(bytes) => {
+                    // A locked process can't open files. Its output is the file.
+                    let saved = if std.os.target() is .Windows { try std.sys.Stdio.write_out(bytes) } else { try std.sys.Fs.write(out, bytes) }
+                    if saved is .Err(_) { return 1 }
+                }
                 .Err(_) => return 1
             }
         }
@@ -128,11 +126,7 @@ priv fn obey(mut p: web.Page, r: Request) fails { web.LoadError } {
         CLICK => p.click_at(r.x, r.y)?
         HOVER => p.hover_at(r.x, r.y)?
         WHEEL => p.scroll_at(r.x, r.y, 0.0, r.amount.to_f32())?
-        SCROLL_TO => {
-            // The window is there already. The page still gets its events.
-            let by = r.amount.to_f32() / r.scale - p.host.view.scroll.y
-            if std.f32.abs(by) > 0.01 { p.scroll_at(r.x, r.y, 0.0, by)? }
-        }
+        SCROLL_TO => p.scroll_view(r.x, r.y, r.amount.to_f32() / r.scale)
         PRESS => p.press(r.text)?
         TYPE => if !(p.host.view.phase is .Empty) && p.open_heap(p.top) is .Some(heap) {
             web.user_text(mut p.runtimes[heap.ix], r.text)
@@ -147,9 +141,17 @@ priv fn tab(move io: net.Handle, line: Line) -> u8 needs { std.sys.Stdio } fails
     let p = web.Page.open(move io, web.PageOptions { scripts: true, visuals: true, observe_wait: true })
     defer p.close()
     let easel = Easel {}
+    let hand = Hand {}
+    let shield = Shielding {}
     let daily = Daily.start(mut p)
     p.host.tools.hear(line.asks.sink())
     while line.next()? is .Some(r) {
+        if r.op == OP_SHIELDS {
+            shield.take(mut p, r.text)
+            let none = web.Parts {}
+            send(words_of(Scene {}, Flags {}, none, [], r.scale, daily.address(p), p.title(), ""), Scene {}, none, [])?
+            continue
+        }
         p.host.deadline = web.deadline_in(30_000)
         easel.fit(mut p, r)
         let why = ""
@@ -165,6 +167,7 @@ priv fn tab(move io: net.Handle, line: Line) -> u8 needs { std.sys.Stdio } fails
         // Nothing else to do until the answer comes.
         while daily.waits(p) && p.pump(end) { ran = true }
         if daily.arrived(p) { easel.begin(); easel.opened_ns = std.perf.now_ns() }
+        if shield.look(mut p) { ran = true }
         if p.host.view.error is .Some(e) { why = e.message.clone() }
         let scene = Scene {}
         if why.is_empty() {
@@ -180,11 +183,13 @@ priv fn tab(move io: net.Handle, line: Line) -> u8 needs { std.sys.Stdio } fails
         // One note at a time, in the place of an error. The page's own error comes again with the next answer.
         let note: Option<str> = if did is .Ok(_) { daily.next() } else { .None }
         if note is .Some(n) { why = n.clone() }
+        hand.follow(if r.op == SCROLL_TO { HOVER } else { r.op }, r.x, r.y)
         let address = daily.address(p)
         let (entries, at) = p.host.page_history(p.host.window_of(p.top))
         let flags = Flags {
             back: at > 0, forward: at + 1 < entries.len(), loading: p.host.view.phase is .Requested | .Loading | .Interactive || p.host.going().is_some()
             more: easel.hurries || daily.hurries() || daily.waits(p), taken: easel.parts.taken || easel.parts.whole, fresh: scene.fresh
+            cursor: hand.shape(mut p, r.op is CLICK | HOVER | WHEEL | PRESS | SCROLL_TO || scene.w > 0) >> 8, stopped: shield.stopped
         }
         line.keep(words_of(Scene { w: scene.w, h: scene.h, y: scene.y, room: scene.room, rows: scene.rows, kept: scene.kept }, Flags { more: false, fresh: false, ..flags }, easel.parts, Vec.filled<bool>(easel.parts.parts.len(), false), r.scale, address, p.title(), ""))
         if scene.w == 0 {
