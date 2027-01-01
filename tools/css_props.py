@@ -4,6 +4,8 @@ Flags: `i` inherited, `L` list of comma-separated layers. The initial value is t
 getComputedStyle gives. The grammar is the CSS value definition syntax with these types:
   len lp num int pct np (number or percentage)   with a `0` suffix for "not negative", int1 for >= 1, num01 for 0 to 1
   angle time time0 color image url str ident dashed pos family res ratio any
+Only list what the engine does: pages ask `"anchorName" in style` or `@supports` and position
+their popups by script when the answer is no. CSS anchor positioning is missing for that reason.
 Order matters: the first block is what later values depend on, so it is computed first.
 """
 AL = "[ stretch | [ first | last ]? baseline | [ unsafe | safe ]? [ normal | center | start | end | flex-start | flex-end | flow-start | flow-end | self-start | self-end ] ]"
@@ -24,9 +26,8 @@ FFN = "<url> | blur( <len0>? ) | brightness( <np0>? ) | contrast( <np0>? ) | gra
 SHAPE = "inset( <any>+ ) | xywh( <any>+ ) | rect( <any>+ ) | circle( <any>* ) | ellipse( <any>* ) | polygon( <any>+ ) | path( <any>+ ) | shape( <any>+ )"
 BLEND = "normal | multiply | screen | overlay | darken | lighten | color-dodge | color-burn | hard-light | soft-light | difference | exclusion | hue | saturation | color | luminosity"
 SNAP = "none | start | end | center"
-AREA = "none | [ left | center | right | span-left | span-right | x-start | x-end | span-x-start | span-x-end | self-x-start | self-x-end | span-self-x-start | span-self-x-end | span-all | top | bottom | span-top | span-bottom | y-start | y-end | span-y-start | span-y-end | self-y-start | self-y-end | block-start | block-end | span-block-start | span-block-end | inline-start | inline-end | span-inline-start | span-inline-end | start | end | span-start | span-end | self-start | self-end ]{1,2}"
-CORNER = "round | scoop | bevel | notch | square | squircle | superellipse( [ <num> | infinity | -infinity ] )"
 CHAIN = "none | <dashed>#"
+CORNER = "round | scoop | bevel | notch | square | squircle | superellipse( [ <num> | infinity | -infinity ] )"
 RVI = "normal | all | between | around"
 RBR = "normal | none | intersection | spanning-item"
 CUR = "auto | default | none | context-menu | help | pointer | progress | wait | cell | crosshair | text | vertical-text | alias | copy | move | no-drop | not-allowed | e-resize | n-resize | ne-resize | nw-resize | s-resize | se-resize | sw-resize | w-resize | ew-resize | ns-resize | nesw-resize | nwse-resize | col-resize | row-resize | all-scroll | zoom-in | zoom-out | grab | grabbing | -webkit-zoom-in | -webkit-zoom-out | -webkit-grab | -webkit-grabbing"
@@ -223,8 +224,6 @@ stop-opacity || 1 | <np>
 OTHER = f"""
 accent-color |i| auto | auto | <color>
 alignment-baseline || auto | auto | baseline | before-edge | text-before-edge | middle | central | after-edge | text-after-edge | ideographic | alphabetic | hanging | mathematical
-anchor-name || none | {CHAIN}
-anchor-scope || none | none | all | <dashed>#
 animation-composition || replace | [ replace | add | accumulate ]#
 animation-delay || 0s | <time>#
 animation-direction || normal | [ normal | reverse | alternate | alternate-reverse ]#
@@ -334,11 +333,6 @@ page || auto | auto | <ident>
 paint-order |i| normal | normal | [ fill || stroke || markers ]
 perspective || none | none | <len0>
 perspective-origin || 50% 50% | <pos>
-position-anchor || normal | auto | normal | none | <dashed>
-position-area || none | {AREA}
-position-try-fallbacks || none | none | [ <dashed> || [ flip-block || flip-inline || flip-start || flip-x || flip-y ] | {AREA[7:]} ]#
-position-try-order || normal | normal | most-width | most-height | most-block-size | most-inline-size
-position-visibility || anchors-visible | always | anchors-visible | no-overflow
 print-color-adjust |i| economy | economy | exact
 quotes |i| auto | auto | none | [ <str> <str> ]+
 r || 0px | <lpn0>
@@ -563,7 +557,6 @@ SHORT = {
     "container": ("SlashPair", ["container-name", "container-type"]),
     "marker": ("Both", ["marker-start", "marker-mid", "marker-end"]),
     "offset": ("Offset", ["offset-position", "offset-path", "offset-distance", "offset-rotate", "offset-anchor"]),
-    "position-try": ("Any", ["position-try-order", "position-try-fallbacks"]),
     "scroll-timeline": ("Layers", ["scroll-timeline-name", "scroll-timeline-axis"]),
     "view-timeline": ("Layers", ["view-timeline-name", "view-timeline-axis", "view-timeline-inset"]),
     "rule-break": ("Pair", ["row-rule-break", "column-rule-break"]),

@@ -19,6 +19,9 @@ test "nested and conditional rules" {
     assert !media_matches(Media {}, "(orientation: portrait), (min-resolution: 2dppx)")
     assert supports("(display: grid) and selector(:has(img))")
     assert !supports("(display: banana)")
+    // Not done here, so pages must place their popups themselves.
+    assert !supports("(anchor-name: --a)") && !supports("(top: anchor(bottom))") && !supports("(position-area: bottom)")
+    assert prop_find("anchor-name") == 0 && prop_find("position-try-fallbacks") == 0
 }
 
 test "scope proximity, container sizes, registered variables, namespace and descriptor preservation" {
