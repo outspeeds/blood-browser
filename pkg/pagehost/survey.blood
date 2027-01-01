@@ -1,0 +1,64 @@
+/// `pagehost survey URL [SCRIPT.js]`: what went wrong in a page, for comparing with other browsers. It opens the page as
+/// the window would, scrolls a little, and prints one line for each console line, uncaught error and engine note. The
+/// value of the script is the last line.
+namespace pagehost
+
+/// Text from a page on one line of its own, without characters that steer a terminal.
+pub fn plain(text: str, limit: u64) -> str {
+    let out = ""
+    for ch in text.chars() {
+        if out.len() >= limit { break }
+        let n: u32 = ch
+        if n < 32 || (n >= 127 && n < 160) { out.push(" ") } else { out.push_scalar(ch) }
+    }
+    out
+}
+
+priv fn run_for(mut p: web.Page, ms: u64) {
+    let until = web.deadline_in(ms)
+    while std.perf.now_ns() < until {
+        if p.pump_ready(until) != 0 { let _ = p.pump(std.num.min(until, web.deadline_in(5))) }
+    }
+}
+
+priv fn survey(move io: net.Handle, url: str, script: str) -> u8 needs { std.sys.Stdio } {
+    let p = web.Page.open(move io, web.PageOptions { scripts: true, visuals: true, observe_wait: true, console: true })
+    defer p.close()
+    let t = std.perf.now_ns()
+    let opened = try { p.goto_timed(url, 30_000)? }
+    match opened {
+        .Ok(l) => std.sys.Stdio.println("status ${l.status}")
+        .Err(e) => { std.sys.Stdio.println("failed ${plain(e.message, 500)}"); return 1 }
+    }
+    let waited = try { p.wait(.Load, 30_000)? }
+    if waited is .Err(e) { std.sys.Stdio.println("load ${plain(e.message, 500)}") }
+    std.sys.Stdio.println("loaded ${ms(std.perf.now_ns() - t)}")
+    p.host.deadline = web.deadline_in(60_000)
+    run_for(mut p, 3000)
+    for _ in 0..6 {
+        let _ = try { p.scroll(0.0, 600.0)? }
+        let _ = try { p.screenshot(web.ShotOptions {})? }
+        run_for(mut p, 400)
+    }
+    let value = ""
+    if !script.is_empty() {
+        let got = try { p.evaluate(script)? }
+        match move got {
+            .Ok(v) => value = move v
+            .Err(e) => value = "error ${plain(e.message, 500)}"
+        }
+        run_for(mut p, 1000)
+    }
+    for l in p.host.platform.output {
+        std.sys.Stdio.println("console ${l.level} ${plain(l.url, 300)}:${l.line}:${l.column} ${plain(l.text, 1000)}")
+    }
+    for n in p.host.notes { std.sys.Stdio.println("note ${plain(n, 500)}") }
+    std.sys.Stdio.println("title ${plain(p.title(), 300)}")
+    std.sys.Stdio.println("value ${plain(value, 1_000_000)}")
+    0
+}
+
+test "a page's text stays on its line" {
+    assert plain("a\nb\u{1b}[31mc", 100) == "a b [31mc"
+    assert plain("abcdef", 3) == "abc"
+}
