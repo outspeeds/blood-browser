@@ -849,8 +849,7 @@ priv fn media_now(mut h: Host, this: base.NodeId) -> (bool, bool, bool, u16, u32
     if !media_on(h) { return (true, false, false, 0, 0, 0, 0) }
     let i = media_ix(mut h, this)
     let s = studio(mut h)
-    let m: view Play = s.players[i]
-    let out = (m.paused, m.ended, m.seeking, m.ready, m.w, m.h, m.fault)
+    let out = (s.players[i].paused, s.players[i].ended, s.players[i].seeking, s.players[i].ready, s.players[i].w, s.players[i].h, s.players[i].fault)
     put_studio(h, move s)
     out
 }
