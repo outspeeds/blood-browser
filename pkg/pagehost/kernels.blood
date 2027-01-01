@@ -1,18 +1,18 @@
-/// Machine code for hot loops (`pkg/jsjit`). It is on unless the program gets `--no-kernels`, `BLOOD_JS_JIT=0` is
-/// set, or Windows refuses new executable memory. Then the interpreter does the same work.
+/// Machine code for hot loops (`pkg/jsjit`). It is off unless the program gets `--kernels`: the page sandbox forbids
+/// new executable memory. Even then the interpreter does the work if `BLOOD_JS_JIT=0` is set or Windows refuses.
 namespace pagehost
 
-pub const NO_KERNELS: str = "--no-kernels"
+pub const KERNELS: str = "--kernels"
 
 /// Takes the switch out of the arguments, wherever it stands. The answer is the setting `jsjit.enabled` reads.
 pub fn kernel_mode(mut args: Vec<str>) -> str needs { std.sys.Env } {
-    if without_switch(mut args) { "0" } else { std.sys.Env.var("BLOOD_JS_JIT") ?? "" }
+    if take_switch(mut args) { std.sys.Env.var("BLOOD_JS_JIT") ?? "" } else { "0" }
 }
 
-priv fn without_switch(mut args: Vec<str>) -> bool {
+priv fn take_switch(mut args: Vec<str>) -> bool {
     let found = false
     let kept: Vec<str> = []
-    for a in args { if a == NO_KERNELS { found = true } else { kept.push(a.clone()) } }
+    for a in args { if a == KERNELS { found = true } else { kept.push(a.clone()) } }
     args = move kept
     found
 }
@@ -43,9 +43,9 @@ pub fn with_kernels<R>(mode: str, move io: net.Handle, body: (move net.Handle, m
 }
 
 test "the switch can stand anywhere and leaves the other arguments alone" {
-    let args: Vec<str> = ["serve", "--no-kernels", "--block", "ads.txt"]
-    assert without_switch(mut args)
+    let args: Vec<str> = ["serve", "--kernels", "--block", "ads.txt"]
+    assert take_switch(mut args)
     assert args == ["serve", "--block", "ads.txt"]
-    assert !without_switch(mut args)
+    assert !take_switch(mut args)
     assert args.len() == 3
 }

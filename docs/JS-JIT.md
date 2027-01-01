@@ -124,8 +124,8 @@ or general improvements to built-ins.
 
 ## On Windows
 
-The desktop page host (`pkg/pagehost/kernels.blood`) has the tier on. `pagehost --no-kernels serve` or
-`BLOOD_JS_JIT=0` turns it off. The generated code is the same as on Linux:
+The desktop page host (`pkg/pagehost/kernels.blood`) has the tier off, because its sandbox forbids new executable
+memory. `pagehost --kernels serve` turns it on. The generated code is the same as on Linux:
 
 * It uses the System V calling convention. Only `bb_kernel_run` calls it, through a pointer of that type, so the
   C compiler saves what Windows expects to survive (`rsi`, `rdi`, `xmm6` to `xmm15`).

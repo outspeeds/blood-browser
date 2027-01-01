@@ -39,7 +39,7 @@ pub fn main() -> u8 {
             let out = args[2].clone()
             return net.with_io(config, { move io => with_kernels(kernels, move io, { move io, mut port => probe(move io, mut port, url, out) }) })
         }
-        std.sys.Stdio.eprintln("usage: pagehost [--no-kernels] serve [--block FILE] | pagehost probe URL OUT.png")
+        std.sys.Stdio.eprintln("usage: pagehost [--kernels] serve [--block FILE] | pagehost probe URL OUT.png")
         2
     }
 }

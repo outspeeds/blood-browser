@@ -7,8 +7,10 @@
 #include <stdint.h>
 
 #if (defined(__linux__) || defined(_WIN64)) && defined(__x86_64__) && !defined(__ILP32__) && !defined(BB_NO_JIT)
-#include <string.h>
 #ifdef _WIN64
+// The Windows build is cross-compiled with no C library headers.
+void *memcpy(void *, const void *, size_t);
+void *memset(void *, int, size_t);
 // The same private W -> RX steps through the Windows API. Declared here: windows.h defines `byte`.
 __declspec(dllimport) void *__stdcall VirtualAlloc(void *, size_t, unsigned long, unsigned long);
 __declspec(dllimport) int __stdcall VirtualProtect(void *, size_t, unsigned long, unsigned long *);
@@ -34,6 +36,7 @@ static int mprotect(void *p, size_t n, int prot) {
     return ok ? 0 : -1;
 }
 #else
+#include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #endif

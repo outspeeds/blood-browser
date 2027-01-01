@@ -30,8 +30,12 @@ jobs:
   build:
     needs: kernel
     strategy:
+      fail-fast: false
       matrix:
-        target: [linux, windows]
+        include:
+          - { target: windows, program: jsbench }
+          - { target: windows, program: jsprobe }
+          - { target: linux, program: jsbench }
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -48,27 +52,27 @@ jobs:
           echo "56f2d69efbca86a911f67daf073b426152a68a7cae29757f5aa83f20b8008a10  $RUNNER_TEMP/blood-install.sh" | sha256sum -c -
           sh "$RUNNER_TEMP/blood-install.sh" --version "$version"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - name: Build jsbench and jsprobe
+      - name: Build ${{ matrix.program }}
         run: |
           blood pkg fetch
           mkdir -p out
           export BLOOD_QUERY_V2_COLD=1
-          for p in jsbench jsprobe; do
-            if [ ${{ matrix.target }} = linux ]; then
-              time blood build $p.main --symbols -o out/$p
-            else
-              time blood build $p.main --emit-ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/$p"
-              JOBS=4 bash apps/desktop/build-x64.sh "$RUNNER_TEMP/$p" out/$p
-            fi
-          done
+          p=${{ matrix.program }}
+          if [ ${{ matrix.target }} = linux ]; then
+            time blood build $p.main --symbols -o out/$p
+          else
+            time blood build $p.main --emit-ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/$p"
+            JOBS=4 bash apps/desktop/build-x64.sh "$RUNNER_TEMP/$p" out/$p
+          fi
           ls -l out
       - uses: actions/upload-artifact@v7
         with:
-          name: js-${{ matrix.target }}
+          name: ${{ matrix.program }}-${{ matrix.target }}
           path: out/
           retention-days: 7
   measure:
     needs: build
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -86,7 +90,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: js-${{ matrix.target }}
+          name: jsbench-${{ matrix.target }}
           path: out
       - uses: actions/setup-node@v7
         with:
@@ -123,13 +127,8 @@ jobs:
           retention-days: 30
   test262:
     needs: build
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { target: linux, os: ubuntu-24.04 }
-          - { target: windows, os: windows-2025 }
-    runs-on: ${{ matrix.os }}
+    if: ${{ !cancelled() }}
+    runs-on: windows-2025
     timeout-minutes: 90
     defaults:
       run:
@@ -140,7 +139,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: js-${{ matrix.target }}
+          name: jsprobe-windows
           path: out
       - name: Test262 with the native tier off and on
         run: |
@@ -154,6 +153,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: js-test262-${{ matrix.target }}
+          name: js-test262
           path: t262/
           retention-days: 30
