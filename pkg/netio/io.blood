@@ -678,7 +678,7 @@ priv fn Io.dns_wait(mut io: Io, i: u64) needs { std.sys.Net, std.sys.Poll, std.s
     io.dns_notify(host, addrs, true)
 }
 
-priv fn Io.dns_notify(mut io: Io, host: str, addrs: Vec<std.sys.IpAddr>, partial: bool)
+pub fn Io.dns_notify(mut io: Io, host: str, addrs: Vec<std.sys.IpAddr>, partial: bool)
     needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
     for c in 0..io.conns.len_linear() {
         if io.conns[c].live && io.conns[c].asking == host { io.conn_resolved(c.to_u32(), addrs, partial) }
