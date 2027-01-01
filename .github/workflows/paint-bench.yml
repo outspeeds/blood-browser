@@ -1,0 +1,87 @@
+# Times drawing with the code of this branch and with the code it started from, one after the other on the same
+# machine, and compares their pictures byte for byte. Publishes nothing.
+name: Paint bench
+on:
+  workflow_dispatch:
+  push:
+    branches: ['work/paint']
+    paths: ['pkg/paint/**', 'pkg/raster/**', 'tests/paint/**', '.github/workflows/paint-bench.yml']
+permissions:
+  contents: read
+concurrency:
+  group: paint-bench-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  # What this branch started from.
+  BEFORE: 67d6e95
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install the pinned Blood and a font
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld fonts-liberation fonts-dejavu-core linux-tools-common linux-tools-$(uname -r)
+          packaging/ci/provision-compiler-memory.sh
+          version=$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood)
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood-install.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
+          echo "56f2d69efbca86a911f67daf073b426152a68a7cae29757f5aa83f20b8008a10  $RUNNER_TEMP/blood-install.sh" | sha256sum -c -
+          sh "$RUNNER_TEMP/blood-install.sh" --version "$version"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Build the old and the new
+        run: |
+          git worktree add "$RUNNER_TEMP/old" "$BEFORE"
+          cp tests/paint/*.blood "$RUNNER_TEMP/old/tests/paint/"
+          blood pkg fetch
+          time blood build paint.probe.main -o "$RUNNER_TEMP/new-probe"
+          cd "$RUNNER_TEMP/old"
+          blood pkg fetch
+          time blood build paint.probe.main -o "$RUNNER_TEMP/old-probe"
+      - name: Draw and compare
+        run: |
+          cd "$RUNNER_TEMP"
+          python3 "$GITHUB_WORKSPACE/tests/paint/bench_pages.py" pages
+          (cd "$GITHUB_WORKSPACE" && BB_LAB="$RUNNER_TEMP/lab" node tests/corpus/generate.mjs | tail -12) || true
+          fonts=$(ls /usr/share/fonts/truetype/liberation/*.ttf /usr/share/fonts/truetype/dejavu/*.ttf)
+          mkdir -p a b timed-a timed-b
+          find "$GITHUB_WORKSPACE/tests/paint" "$GITHUB_WORKSPACE/tests/boxes/cases" lab -name '*.html' | sort > more.txt
+          echo "$(wc -l < more.txt) more pages"
+          # A few at a time: each picture is some megabytes.
+          same=0; failed=0
+          while IFS= read -r page; do
+            ra=0; rb=0
+            timeout 120 ./old-probe --bench 0 a $fonts -- "$page" > /dev/null 2>&1 || ra=$?
+            timeout 120 ./new-probe --bench 0 b $fonts -- "$page" > /dev/null 2>&1 || rb=$?
+            if [ $ra != $rb ]; then echo "$page: exit $ra and $rb"; failed=1; fi
+            if [ $ra != 0 ]; then echo "$page: neither draws ($ra)"; fi
+            if diff -rq a b; then same=$((same + 1)); else echo "DIFFERENT: $page"; failed=1; fi
+            rm -f a/* b/*
+          done < more.txt
+          echo "$same of $(wc -l < more.txt) more pages the same" | tee -a "$GITHUB_STEP_SUMMARY"
+          for round in 1 2 3 4; do
+            for v in old new; do
+              ./$v-probe --bench 60 $([ $v = old ] && echo timed-a || echo timed-b) $fonts -- pages/*.html | sed "s/^/$v $round /"
+            done
+          done | tee times.txt
+          { echo '```'; sort -k3,3 -k1,1 -k2,2 times.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          diff -rq timed-a timed-b && echo "the three timed pages are the same, byte for byte" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit $failed
+      - name: Where the time goes
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP"
+          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          fonts=$(ls /usr/share/fonts/truetype/liberation/*.ttf)
+          mkdir -p p
+          for v in old new; do
+            for page in text shadows images; do
+              perf record -q -e cpu-clock -F 2000 -o $v.data ./$v-probe --bench 300 p $fonts -- pages/$page.html || true
+              echo "== $v $page"
+              perf report -i $v.data --stdio --no-children --percent-limit 0.7 2>/dev/null | grep -v '^#' | grep -v '^$' | head -40 || true
+            done
+          done
