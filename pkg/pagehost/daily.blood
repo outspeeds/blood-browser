@@ -243,7 +243,7 @@ priv fn heard(mut p: web.Page, mut d: Daily) -> str {
 }
 
 test "links and scripts open tabs after a click, and only then" {
-    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { width: 400.0, height: 300.0, scripts: true, visuals: true })
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { width: 400.0, height: 300.0, scripts: true, visuals: false })
     defer p.close()
     let d = Daily.start(mut p)
     let _ = p.set_content("""
@@ -285,7 +285,7 @@ test "notes wait for their turn" {
 }
 
 test "find counts, steps and goes around" {
-    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { width: 400.0, height: 300.0, scripts: true, visuals: true })
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { width: 400.0, height: 300.0, scripts: true, visuals: false })
     defer p.close()
     let d = Daily {}
     let _ = p.set_content("<p>One <b>f</b>ish, two  FISH<p>fi<p>sh<p style='display:none'>fish<p style='visibility:hidden'>fish<div style='height:2000px'></div><p>red fish", "https://a.test/")
@@ -300,7 +300,7 @@ test "find counts, steps and goes around" {
 }
 
 test "a mark shows behind the text" {
-    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { width: 200.0, height: 60.0, scripts: true, visuals: true })
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { width: 200.0, height: 60.0, scripts: true, visuals: false })
     defer p.close()
     let d = Daily {}
     let _ = p.set_content("<body style='margin:0'><p style='margin:0;font-size:30px'>mmmm", "https://a.test/")
