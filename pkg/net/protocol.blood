@@ -239,6 +239,8 @@ pub enum Cmd {
     /// A small file the engine keeps between runs, by name (`fonts.idx`), in the user's cache directory.
     /// Answered with `Event.Done`, empty when there is none. `SaveCache` has no answer: a directory
     /// that can't be written is no error, and the file is replaced whole or not at all.
+    /// A name that starts with `SHIELD_ASK` is no file but a question about protection: `Io.shield_ask`. A
+    /// message of its own would take the page's types over what Blood can analyse.
     LoadCache { id: ReqId, name: str }
     SaveCache { name: str, bytes: Vec<u8> }
     WsOpen { inspect: bool, id: ReqId, url: str, protocols: Vec<str>, origin: str }
@@ -247,11 +249,6 @@ pub enum Cmd {
     /// Only changes the configured proxy. Never attach these to a request.
     ProxyLogin { user: str, password: str }
     SetHeaders(Vec<Header>)
-    SetShields(Shields)
-    /// What the switches and lists say of a document, answered with `Event.Done`: see `Io.page_shield`.
-    PageShield { id: ReqId, url: str, top: str }
-    /// A style sheet for classes and ids that turned up since, answered with `Event.Done`.
-    NameShield { id: ReqId, url: str, names: Vec<str> }
     IgnoreCertificateErrors(bool)
     Quit
 }

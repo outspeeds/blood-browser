@@ -36,7 +36,7 @@ pub fn Io.ws_open(mut io: Io, inspect: bool, id: ReqId, url: str, protocols: Vec
         io.refuse(id, .Blocked, "WebSocket refused by policy")
         return
     }
-    if io.stops(u, origin, T_SOCKET) { io.refuse(id, .Blocked, SHIELDED); return }
+    if io.stops(u, origin, T_SOCKET) { io.stopped = io.stopped.saturating_add(1); io.refuse(id, .Blocked, SHIELDED); return }
     if protocols.len() > 128 { io.refuse(id, .Protocol, "too many WebSocket protocols"); return }
     for i in 0..protocols.len() {
         if !header_ok(Header { name: protocols[i].clone(), value: "" }) { io.refuse(id, .Protocol, "invalid WebSocket protocol"); return }

@@ -189,7 +189,6 @@ pub fn Host.request(mut h: Host, move req: net.Request, move what: Load, frame_b
     timing_start(mut h, id.raw, move timing)
     h.loads.insert(id.raw, Pending { doc: h.at, what: move what })
     h.active += 1
-    h.shield.asked += 1
     id
 }
 

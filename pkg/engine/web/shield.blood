@@ -1,25 +1,8 @@
 /// The page's side of the protection switches: ads hidden by a style sheet, scripts that stay off, and
-/// the same answers for everyone where a page would otherwise learn about the computer.
+/// the same answers for everyone where a page would otherwise learn about the computer. The switches,
+/// the lists and the counts are with the I/O thread. `Host` and `View` get no fields for this: they are
+/// as large as Blood can analyse.
 namespace web
-
-pub struct ShieldState {
-    /// The program showing the page has set switches (`Host.protect`).
-    pub used: bool = false
-    pub on: bool = false
-    /// Answer alike on every computer.
-    pub uniform: bool = false
-    /// Requests of the page so far, and how many of them were stopped.
-    pub asked: u32 = 0
-    pub stopped: u32 = 0
-}
-
-/// What is hidden in one document.
-pub struct HiddenParts {
-    css: str = ""
-    /// More rules may come with new classes and ids. Names of the document up to this one were looked at.
-    names: bool = false
-    seen: u64 = 0
-}
 
 /// Common screens. A page is told of the smallest one its window fits on.
 priv const SCREENS: [(f32, f32); 4] = [(1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0), (7680.0, 4320.0)]
@@ -30,85 +13,91 @@ pub fn common_screen(window: base.Size) -> base.Size {
     window
 }
 
-/// New switches. They count from the next document on.
-pub fn Host.protect(mut h: Host, move s: net.Shields) {
-    h.shield.used = true
-    h.io.send(.SetShields(move s))
+/// Whether the program that shows the page set switches, and whether they are on here.
+priv fn say_shield(mut h: Host, on: bool) {
+    h.tools.client_hints = std.json.Value.parse(if on { "{\"shield\":true}" } else { "{\"shield\":false}" }) ?? .Null
 }
 
-/// Asks the I/O thread, which has the lists. It answers from memory, so the page waits.
-priv fn shield_answer(mut h: Host, id: net.ReqId) -> Vec<u8> {
-    let stop = std.num.min(h.deadline, now() + 2_000_000_000)
+/// New switches, as `net.Shields.parse` reads them. They count from the next document on.
+pub fn Host.protect(mut h: Host, text: str) {
+    say_shield(mut h, false)
+    let _ = shield_ask(mut h, "set\n$text")
+}
+
+/// Asks the I/O thread, which answers from memory, so the page waits. See `net.Io.shield_ask`.
+priv fn shield_ask(mut h: Host, ask: str) -> Vec<u8> {
+    if h.io.waker.is_none() { return [] }
+    let id = h.io.local_id()
+    h.io.send(.LoadCache { id, name: "${net.SHIELD_ASK}$ask" })
+    let stop = now() + 2_000_000_000
     loop {
         let .Some(e) = h.io.next_until(stop) else { return [] }
         if event_id(e) != id.raw { h.backlog.push(move e); continue }
-        return if move e is .Done { bytes, .. } { move bytes } else { [] }
+        if move e is .Done { bytes, .. } { return move bytes }
+        return []
     }
 }
 
 /// Called before a document is parsed.
 priv fn shield_document(mut h: Host) {
-    if !h.shield.used || h.io.waker.is_none() { return }
+    if h.tools.client_hints.get_view("shield").is_none() { return }
     let first = h.view.parent == NO_SLOT
     let top = if first { h.doc.url.clone() } else { request_client(h, frame_top(h, h.at)) }
-    let id = h.io.local_id()
-    h.io.send(.PageShield { id, url: h.doc.url.clone(), top: move top })
-    let got = shield_answer(mut h, id)
+    if h.view.form_page == 0 { h.view.form_page = now() }
+    let got = shield_ask(mut h, "page\n${h.view.form_page}\n${if first { "1" } else { "0" }}\n${h.doc.url}\n$top")
     if got.is_empty() { return }
     let bits = got[0]
     if first {
-        h.shield.on = bits & net.PAGE_ON != 0
-        h.shield.uniform = bits & net.PAGE_UNIFORM != 0
-        h.shield.asked = 1
-        h.shield.stopped = 0
+        say_shield(mut h, bits & net.PAGE_ON != 0)
         h.tools.scripts_off = bits & net.PAGE_NO_SCRIPTS != 0
+        let uniform = bits & net.PAGE_UNIFORM != 0
         let screen = common_screen(base.Size { w: h.o.width, h: h.o.height })
-        h.tools.desktop = if h.shield.uniform { .Some(screen) } else { .None }
-        h.o.screen = if h.shield.uniform { screen } else { base.Size { w: 0.0, h: 0.0 } }
+        h.tools.desktop = if uniform { .Some(screen) } else { .None }
+        h.o.screen = if uniform { screen } else { base.Size { w: 0.0, h: 0.0 } }
     }
     h.view.css.media = media_of(h.o, h.view.size)
-    h.view.shielded = HiddenParts { names: bits & net.PAGE_NAMES != 0 }
-    hide_more(mut h, got[1..])
+    hide(mut h, got[1..])
 }
 
-priv fn hide_more(mut h: Host, more: [u8]) {
-    if more.is_empty() { return }
-    h.view.shielded.css.push(std.text.from_utf8_lossy(more))
-    let sheet = css.parse_sheet(h.view.shielded.css, "")
-    h.view.css.set_user_sheets([move sheet])
+priv fn hide(mut h: Host, sheet: [u8]) {
+    if sheet.is_empty() { return }
+    h.view.css.set_user_sheets([css.parse_sheet(std.text.from_utf8_lossy(sheet), "")])
     h.view.sheets_dirty = true
     h.view.layout_dirty = true
 }
 
-/// Hides what came in with new classes and ids. Returns whether something did.
-pub fn Host.hide_new(mut h: Host) -> bool {
-    if !h.shield.used { return false }
+/// Hides what came in with new classes and ids. `seen` has how many names of each document were looked
+/// at. Returns whether something was hidden, and how many requests were made and stopped on this page.
+pub fn Host.hide_new(mut h: Host, mut seen: Map<u64, u64>) -> (bool, u32, u32) {
     let back = h.at
-    let any = false
+    let result = (false, 0u32, 0u32)
     for i in 0..h.documents() {
-        if frame_view(h, i).retired || !frame_view(h, i).shielded.names { continue }
+        let doc = frame_view(h, i).form_page
+        if frame_view(h, i).retired || doc == 0 { continue }
         h.enter(i)
         let to = h.doc.atoms.count()
-        let from = h.view.shielded.seen
-        if to > from {
-            h.view.shielded.seen = to
-            let names: Vec<str> = []
+        let from = seen.get_cloned(doc) ?? 0
+        if to > from || i == back {
+            seen.insert(doc, to)
+            let ask = "names\n$doc"
             for n in from..to {
                 let name = h.doc.atoms.text(base.Atom { ix: n.to_u32() })
-                if name.len() > 1 && name.len() < 200 { names.push(".$name"); names.push("#$name") }
+                if name.len() > 1 && name.len() < 200 && !name.contains("\n") { ask.push("\n"); ask.push(name) }
             }
-            let id = h.io.local_id()
-            h.io.send(.NameShield { id, url: h.doc.url.clone(), names: move names })
-            let got = shield_answer(mut h, id)
-            if !got.is_empty() { hide_more(mut h, got); any = true }
+            let got = shield_ask(mut h, ask)
+            if got.len() >= 8 {
+                result.1 = std.bytes.load_u32_le(got, 0)
+                result.2 = std.bytes.load_u32_le(got, 4)
+                if got.len() > 8 { hide(mut h, got[8..]); result.0 = true }
+            }
         }
     }
     h.enter(back)
-    any
+    result
 }
 
 /// Global Privacy Control, as the `Sec-GPC` header says it.
-pub fn Navigator_global_privacy_control(rt: js.Runtime) -> bool { rt.host.shield.on }
+pub fn Navigator_global_privacy_control(rt: js.Runtime) -> bool { ua_bool(rt, "shield") }
 
 test "windows share a few screens" {
     assert common_screen(base.Size { w: 1083.0, h: 789.0 }) == base.Size { w: 1920.0, h: 1080.0 }

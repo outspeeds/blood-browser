@@ -22,7 +22,15 @@ pub struct Shields {
     pub sites: Vec<(str, Guard)> = []
 }
 
-/// Said of a request the switches stopped. The page counts these.
+/// Starts a `Cmd.LoadCache` name that asks about protection.
+pub const SHIELD_ASK: str = "shield:"
+
+pub const PAGE_ON: u8 = 1
+pub const PAGE_NO_SCRIPTS: u8 = 2
+/// Answer alike on every computer.
+pub const PAGE_UNIFORM: u8 = 4
+
+/// Said of a request the switches stopped.
 pub const SHIELDED: str = "stopped by protection"
 
 priv fn digit(s: str, i: u64) -> bool { i < s.len() && s.byte(i) == '1' }

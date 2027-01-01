@@ -130,7 +130,12 @@ pub linear struct Io {
     /// Hosts that only answer unencrypted, and requests to send there.
     plain: Set<str> = Set.new()
     retry: Vec<net.ReqId> = []
-    spared: (str, u32) = ("", 0)
+    spared_top: str = ""
+    spared: u32 = 0
+    /// Requests of the page so far, how many protection stopped, and what it hides, by document.
+    asked: u32 = 0
+    stopped: u32 = 0
+    hiding: Map<u64, Hiding> = Map.new()
     issuers: Vec<Issuer> = []
     rng: Entropy
     now: u64
@@ -301,7 +306,7 @@ priv fn refuse_all(cmds: std.sync.Channel<net.Cmd>, events: std.sync.Sink<net.Ev
             .BeginPage {id,..} => { let _ = events.send(.Done {id,bytes:[]}) }
             .SnapshotHttp(id) => { let _ = events.send(.Done { id, bytes: [] }) }
             .AllCookies(id) | .CookieChanges(id) => { let _ = events.send(.CookieList { id, cookies: [] }) }
-            .LoadCache { id, .. } | .PageShield { id, .. } | .NameShield { id, .. } => { let _ = events.send(.Done { id, bytes: [] }) }
+            .LoadCache { id, .. } => { let _ = events.send(.Done { id, bytes: [] }) }
             .ListFonts(id) | .CheckFonts { id, .. } => { let _ = events.send(.Fonts { id, files: [] }) }
             _ => {}
         }
@@ -514,7 +519,7 @@ priv fn Io.command(mut io: Io, move c: net.Cmd)
                 .None => io.emit(.Failed { id, kind: .NotFound, message: "can't read $path" })
             }
         }
-        .LoadCache { id, name } => { let bytes = load_profile(io.config, name); io.emit(.Done { id, bytes: move bytes }) }
+        .LoadCache { id, name } => { let bytes = if name.starts_with(SHIELD_ASK) { io.shield_ask(name) } else { load_profile(io.config, name) }; io.emit(.Done { id, bytes: move bytes }) }
         .SaveCache { name, bytes } => save_profile(io.config, name, bytes)
         .ListFonts(id) => io.request_fonts(id, io.now + 2_000_000_000)
         .FinishFonts(id) => {
@@ -553,9 +558,6 @@ priv fn Io.command(mut io: Io, move c: net.Cmd)
             io.config.insecure = ignore
         }
         .SetHeaders(h) => { io.config.headers = move h }
-        .SetShields(s) => io.set_shields(move s)
-        .PageShield { id, url, top } => { let bytes = io.page_shield(url, top); io.emit(.Done { id, bytes: move bytes }) }
-        .NameShield { id, url, names } => { let bytes = io.name_shield(url, names); io.emit(.Done { id, bytes: move bytes }) }
         .Quit => { io.quit = true }
     }
 }
