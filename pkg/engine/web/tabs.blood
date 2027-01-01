@@ -7,7 +7,7 @@ pub fn Tools.held(mut t: Tools) { if !t.person() { t.sessions.push(ToolSession {
 pub fn Tools.person(t: Tools) -> bool { !t.on && !t.sessions.is_empty() && t.sessions[0].sid == "window" }
 
 /// Somebody takes `Tools.popups`.
-priv fn Tools.opens_tabs(t: Tools) -> bool { t.on || t.person() }
+pub fn Tools.opens_tabs(t: Tools) -> bool { t.on || t.person() }
 
 /// Report a popup that nobody asked for. Its window is `NO_SLOT`.
 priv fn popup_stopped(mut h: Host, url: str) {
