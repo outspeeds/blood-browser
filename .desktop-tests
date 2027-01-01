@@ -2,3 +2,6 @@ pkg/engine/web/webapi_tests.blood
 pkg/engine/web/settle_tests.blood
 pkg/engine/web/csp_nonce_tests.blood
 pkg/css/sharing_tests.blood
+pkg/css/shadow_tests.blood
+pkg/css/restyle_fuzz_tests.blood
+pkg/css/append_rules_tests.blood

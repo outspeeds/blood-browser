@@ -539,6 +539,11 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
                 masks.push(child)
             } else { subject = own_bits(doc,doc.at(n)) }
             collect(e, doc, n, universal, tree, masks[level], subject, ordinal, st, mut hits, mut left, mut work)
+            if e.index.trees.len() != 0 {
+                for t in shadow_trees(doc, n, tree) {
+                    if e.index.trees.get_view(t) is .Some(rs) { collect(e, doc, n, rs.view_of(), tree, masks[level], subject, ordinal, st, mut hits, mut left, mut work) }
+                }
+            }
             if e.index.tags.get_view(doc.atoms.text(el.name)) is .Some(rs) {
                 if rs.len() >= 12 && rs.len() <= remaining && !by_tag.contains(el.name.ix) {
                     remaining -= rs.len()
