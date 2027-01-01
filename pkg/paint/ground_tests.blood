@@ -1,0 +1,20 @@
+namespace paint
+
+test "a picture drawn in the memory of an older one is the same as a fresh one" {
+    for body in [base.Color { r: 250, g: 240, b: 200, a: 255 }, base.Color { r: 0, g: 90, b: 0, a: 128 }, base.TRANSPARENT] {
+        for backdrop in [base.WHITE, base.TRANSPARENT, base.Color { r: 9, g: 8, b: 7, a: 200 }] {
+            let pg = page(60.0, 40.0)
+            let b = add_box(mut pg, 1, "div", rect(0.0, 0.0, 60.0, 40.0), body)
+            add_box(mut pg, b, "div", rect(4.0, 4.0, 20.0, 20.0), rgb(200, 30, 40))
+            let o = Options { clip: rect(0.0, 0.25, 60.0, 40.0), scale: 1.25, backdrop }
+            let fresh = render(pg.t, pg.d, pg.s, mut pg.db, pg.im, o)
+            let cache = Cache.new()
+            let old = raster.Bitmap { w: fresh.w, h: fresh.h, px: Vec.filled(fresh.px.len(), 77) }
+            cache.reuse(move old)
+            assert render_with(mut cache, pg.t, pg.d, pg.s, mut pg.db, pg.im, o).px == fresh.px
+            // Memory of another size is no use.
+            cache.reuse(raster.Bitmap { w: 1, h: 1, px: [1, 2, 3, 4] })
+            assert render_with(mut cache, pg.t, pg.d, pg.s, mut pg.db, pg.im, o).px == fresh.px
+        }
+    }
+}

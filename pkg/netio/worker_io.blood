@@ -9,7 +9,7 @@ priv fn reusable_policy(a:Config,b:Config) -> bool {
     a.allow_private == b.allow_private && a.allow_file == b.allow_file && a.http2 == b.http2 &&
     a.user_agent == b.user_agent && a.accept_language == b.accept_language &&
     a.host_rules == b.host_rules && a.block_hosts == b.block_hosts && a.block == b.block &&
-    a.block_requests == b.block_requests && a.cache_bytes == b.cache_bytes &&
+    a.block_requests == b.block_requests && a.shields == b.shields && a.cache_bytes == b.cache_bytes &&
     a.cache_dir.is_empty() && b.cache_dir.is_empty()
 }
 
@@ -73,6 +73,7 @@ priv fn begin_page(mut io:Io,id:ReqId,previous:u64,move config:Config)
     config.profile_dir = io.config.profile_dir.clone()
     config.font_dirs = io.config.font_dirs.clone()
     io.config = move config
+    io.blocked = HostSet.from_list(io.config.block_hosts)
     let seed = io.random32()
     let bytes:Vec<u8> = [if hit {1u8} else {0u8}]
     bytes.push_bytes(seed)

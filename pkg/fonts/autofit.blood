@@ -436,7 +436,12 @@ pub fn FontDb.autofit(mut db: FontDb, f: FaceId, mut fitter: Fitter, glyph: u32,
     if !db_ready(mut db, f) { return .None }
     let face = db.faces[f.ix.to_u64()]
     if !has(face.font.tabs.glyf) || size <= 0.0 { return .None }
-    let d: [u8] = db.files[face.file.to_u64()].data
+    let data: [u8] = db.files[face.file.to_u64()].data
+    let raw = base.map_of(data)
+    if raw != 0 { std.hot.with_box<std.ReadMap, Option<raster.Path>>(raw, { m => autofit_at(m.view_of(), face, mut fitter, glyph, size) }) } else { autofit_at(data, face, mut fitter, glyph, size) }
+}
+
+priv fn autofit_at(d: [u8], face: Face, mut fitter: Fitter, glyph: u32, size: f32) -> Option<raster.Path> {
     let list = fit_scripts()
     if fitter.scripts.is_empty() {
         fitter.scripts.insert(0, 255)

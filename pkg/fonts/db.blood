@@ -15,7 +15,8 @@ priv struct FontFile {
     web: bool = false
     /// Nothing usable in it.
     bad: bool = false
-    /// FontDb.version when bytes arrived that weren't there from the start.
+    /// FontDb.version when bytes arrived that weren't there from the start. With AWAY, they were dropped while the
+    /// page rests: rest.blood. A field of its own would take `js.Runtime` over what Blood can analyse.
     stamp: u64 = 0
 }
 
@@ -91,7 +92,10 @@ pub fn FontDb.new() -> FontDb {
 pub fn FontDb.add_file(mut db: FontDb, path: str, move bytes: Vec<u8>) {
     if (db.by_path.lookup_str(path)) is .Some(ix) {
         let f = ix.to_u64()
+        let same = db.files[f].stamp & AWAY != 0 && bytes.len() == db.files[f].size
+        db.files[f].stamp &= ~AWAY
         db.files[f].data = move bytes
+        if same { return }
         db.files[f].wanted = false
         db.words.clear()
         db.version += 1
@@ -265,6 +269,12 @@ pub fn FontDb.missing(mut db: FontDb) -> Vec<str> {
     out
 }
 
+priv fn open_at(d: [u8], base: u64, axes: Vec<Axis>, coords: Vec<f32>) -> Font {
+    let font = open_font(d, base)
+    normalize_axes(d, axes, coords, mut font)
+    font
+}
+
 /// Make sure the face is parsed. False when its bytes aren't here (they're then wanted) or are bad.
 priv fn db_ready(mut db: FontDb, f: FaceId) -> bool {
     let i = f.ix.to_u64()
@@ -275,9 +285,10 @@ priv fn db_ready(mut db: FontDb, f: FaceId) -> bool {
         if !db.files[file].bad { db.files[file].wanted = true }
         return false
     }
-    let font = open_font(db.files[file].data, db.faces[i].base)
+    let data: [u8] = db.files[file].data
+    let raw = base.map_of(data)
     let e = db.faces[i].entry
-    normalize_axes(db.files[file].data, db.entries[e].info.axes, db.faces[i].coords, mut font)
+    let font = if raw != 0 { std.hot.with_box<std.ReadMap, Font>(raw, { m => open_at(m.view_of(), db.faces[i].base, db.entries[e].info.axes, db.faces[i].coords) }) } else { open_at(data, db.faces[i].base, db.entries[e].info.axes, db.faces[i].coords) }
     db.faces[i].font = move font
     db.faces[i].parsed = true
     db.faces[i].plans.clear()
@@ -374,25 +385,17 @@ pub fn FontDb.metrics(mut db: FontDb, f: FaceId, size: f32) -> Metrics {
     let xh = um.x_height.to_f32() * k
     let ch = um.cap_height.to_f32() * k
     if ok {
-        let data = db.files[face.file.to_u64()].data.view_of()
-        let g = glyph_for(data, face.font, '0')
-        if g != 0 { zero = scale_advance(units_advance(data, face.font, g), advance_scale(size, face.font.upem)) }
-        if xh <= 0.0 {
-            let xt = db.faces[i].font.x_top
-            if xt < 0.0 {
-                xt = glyph_top(data, db.faces[i].font, 'x')
-                db.faces[i].font.x_top = xt
-            }
-            xh = xt * k
-        }
-        if ch <= 0.0 {
-            let ct = db.faces[i].font.cap_top
-            if ct < 0.0 {
-                ct = glyph_top(data, db.faces[i].font, 'H')
-                db.faces[i].font.cap_top = ct
-            }
-            ch = ct * k
-        }
+        let data: [u8] = db.files[face.file.to_u64()].data
+        let raw = base.map_of(data)
+        let x_top = face.font.x_top
+        let cap_top = face.font.cap_top
+        let look = Tops { x: if xh <= 0.0 && x_top < 0.0 { 'x' } else { 0 }, cap: if ch <= 0.0 && cap_top < 0.0 { 'H' } else { 0 } }
+        let seen = if raw != 0 { std.hot.with_box<std.ReadMap, Tops>(raw, { m => look_at(m.view_of(), face.font, look) }) } else { look_at(data, face.font, look) }
+        if seen.zero >= 0.0 { zero = scale_advance(seen.zero, advance_scale(size, face.font.upem)) }
+        if look.x != 0 { x_top = seen.x_top; db.faces[i].font.x_top = x_top }
+        if look.cap != 0 { cap_top = seen.cap_top; db.faces[i].font.cap_top = cap_top }
+        if xh <= 0.0 { xh = x_top * k }
+        if ch <= 0.0 { ch = cap_top * k }
     }
     if xh <= 0.0 { xh = a * 0.56 }
     if ch <= 0.0 { ch = a }
@@ -402,6 +405,18 @@ pub fn FontDb.metrics(mut db: FontDb, f: FaceId, size: f32) -> Metrics {
         underline_thickness: um.underline_size.to_f32() * k
         strike_offset: um.strike_pos.to_f32() * k
     }
+}
+
+/// What `metrics` takes from the glyphs: the advance of '0', negative without one, and the height of two characters.
+priv struct Tops { x: u32 = 0, cap: u32 = 0, zero: f32 = -1.0, x_top: f32 = 0.0, cap_top: f32 = 0.0 }
+
+priv fn look_at(d: [u8], f: Font, look: Tops) -> Tops {
+    let out = look
+    let g = glyph_for(d, f, '0')
+    if g != 0 { out.zero = units_advance(d, f, g) }
+    if look.x != 0 { out.x_top = glyph_top(d, f, look.x) }
+    if look.cap != 0 { out.cap_top = glyph_top(d, f, look.cap) }
+    out
 }
 
 /// Highest point of a character's outline, in font units.
@@ -450,7 +465,10 @@ priv fn font_outline(d: [u8], f: Font, g: u32, k: f32, mut out: raster.Path) {
 pub fn FontDb.advance(mut db: FontDb, f: FaceId, glyph: u32, size: f32) -> f32 {
     if !db_ready(mut db, f) { return size * 0.5 }
     let face = db.faces[f.ix.to_u64()]
-    units_advance(db.files[face.file.to_u64()].data, face.font, glyph) * size * face.size_adjust / face.font.upem.to_f32()
+    let data: [u8] = db.files[face.file.to_u64()].data
+    let raw = base.map_of(data)
+    let units = if raw != 0 { std.hot.with_box<std.ReadMap, f32>(raw, { m => units_advance(m.view_of(), face.font, glyph) }) } else { units_advance(data, face.font, glyph) }
+    units * size * face.size_adjust / face.font.upem.to_f32()
 }
 
 /// The glyph's outline with 1.0 for one em and `y` up: scale by the font size to draw it.
@@ -460,7 +478,9 @@ pub fn FontDb.outline(mut db: FontDb, f: FaceId, glyph: u32) -> raster.Path {
     if !db_ready(mut db, f) { return p }
     let face = db.faces[f.ix.to_u64()]
     let k = face.size_adjust / face.font.upem.to_f32()
-    font_outline(db.files[face.file.to_u64()].data, face.font, glyph, k, mut p)
+    let data: [u8] = db.files[face.file.to_u64()].data
+    let raw = base.map_of(data)
+    if raw != 0 { std.hot.with_box<std.ReadMap, ()>(raw, { m => font_outline(m.view_of(), face.font, glyph, k, mut p) }) } else { font_outline(data, face.font, glyph, k, mut p) }
     p
 }
 
@@ -471,7 +491,9 @@ pub fn FontDb.fitted_outline(mut db: FontDb, f: FaceId, glyph: u32, size: f32) -
     if !has(face.font.tabs.cff) || has(face.font.tabs.glyf) { return .None }
     let p = raster.Path.new()
     let k = face.size_adjust / face.font.upem.to_f32()
-    cff_outline(db.files[face.file.to_u64()].data, face.font, glyph, k, size * face.size_adjust, mut p)
+    let data: [u8] = db.files[face.file.to_u64()].data
+    let raw = base.map_of(data)
+    if raw != 0 { std.hot.with_box<std.ReadMap, ()>(raw, { m => cff_outline(m.view_of(), face.font, glyph, k, size * face.size_adjust, mut p) }) } else { cff_outline(data, face.font, glyph, k, size * face.size_adjust, mut p) }
     if face.size_adjust != 1.0 { for q in mut p.pts { q.x *= face.size_adjust; q.y *= face.size_adjust } }
     .Some(p)
 }
@@ -480,7 +502,9 @@ pub fn FontDb.fitted_outline(mut db: FontDb, f: FaceId, glyph: u32, size: f32) -
 pub fn FontDb.glyph(mut db: FontDb, f: FaceId, c: u32) -> u32 {
     if !db_ready(mut db, f) { return 0 }
     let face = db.faces[f.ix.to_u64()]
-    glyph_for(db.files[face.file.to_u64()].data, face.font, c)
+    let data: [u8] = db.files[face.file.to_u64()].data
+    let raw = base.map_of(data)
+    if raw != 0 { std.hot.with_box<std.ReadMap, u32>(raw, { m => glyph_for(m.view_of(), face.font, c) }) } else { glyph_for(data, face.font, c) }
 }
 
 /// Does the face have a glyph for `c`? Answers from the index when the bytes aren't here.
@@ -489,7 +513,10 @@ pub fn FontDb.has_glyph(db: FontDb, f: FaceId, c: u32) -> bool {
     if i >= db.faces.len() { return false }
     let face = db.faces[i]
     if face.parsed && face.font.ok {
-        return glyph_for(db.files[face.file.to_u64()].data, face.font, c) != 0
+        let data: [u8] = db.files[face.file.to_u64()].data
+        let raw = base.map_of(data)
+        let g = if raw != 0 { std.hot.with_box<std.ReadMap, u32>(raw, { m => glyph_for(m.view_of(), face.font, c) }) } else { glyph_for(data, face.font, c) }
+        return g != 0
     }
     entry_covers(db, face.entry.to_u64(), c)
 }

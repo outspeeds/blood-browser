@@ -16,6 +16,26 @@ priv fn read_local_file(path: str, sample: Option<FileSample>) -> std.bytes.Byte
     move data
 }
 
+/// Reading every page's own copy of a large font would cost each page process that much memory.
+priv const MAP_FROM: u64 = 1_048_576
+
+/// A large file as `base.mapped_bytes`, shared with every process that maps it. `.None` when it's small or can't be mapped.
+priv fn map_local_file(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let m = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return .None }
+    let size = m.len()
+    if size < MAP_FROM {
+        m.close() catch { _ => () }
+        return .None
+    }
+    match move std.hot.try_box_new_shared(move m) {
+        .Ok(at) => .Some(base.mapped_bytes(at, size))
+        .Err(m) => {
+            m.close() catch { _ => () }
+            .None
+        }
+    }
+}
+
 /// Capture host defaults on the owning thread before calling run or run_cycle.
 pub fn host_paths(config: Config) -> Config needs { std.sys.Env } {
     let c = config.clone()
@@ -163,6 +183,7 @@ priv fn list_fonts(c: Config, mut watch: Watch) -> Vec<FontFile> needs { std.sys
             // Recheck ambiguous entries and symlinks. Skip the stat only for
             // ordinary files we know we could not use (e.g. X11 bitmaps).
             if !supported && item.kind is .File { continue }
+            if c.shields.usual.prints && std.os.target() is .Windows && supported && !common_font(n) { continue }
             let path = std.path.join(dir, item.name)
             let .Some(s) = (try std.sys.Fs.stat(path)).ok() else { watch.valid = false; continue }
             if s.kind is .Dir { dirs.push(move path); continue }

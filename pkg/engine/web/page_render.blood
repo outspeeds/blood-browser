@@ -778,6 +778,7 @@ pub fn Host.repaint_for_fonts(mut h: Host) -> bool {
 /// outputs in device-aligned bands with a shared glyph and bitmap cache.
 priv fn bands_once(mut h: Host, clip: base.Rect, backdrop: base.Color) -> raster.Bitmap {
     paint_selection(mut h)
+    mark_field(mut h)
     let scale = h.o.scale
     let w = std.num.max(std.f32.ceil(clip.w * scale - 0.01).to_u32(), 1)
     let rows = std.num.max(std.f32.ceil(clip.h * scale - 0.01).to_u32(), 1)

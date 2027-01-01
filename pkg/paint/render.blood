@@ -29,6 +29,16 @@ pub fn Cache.forget_scene(mut c: Cache) {
     c.scene_armed = false
 }
 
+/// Hands over a picture that's done with. The next one of its size is drawn in its memory, which the system then
+/// needn't take away, clear and hand out again for every picture. It waits among the decoded pictures, under a number
+/// that none of them has: with one more field here, the page's type is larger than Blood can check.
+pub fn Cache.reuse(mut c: Cache, move b: raster.Bitmap) { c.decoded.insert(NONE, move b) }
+
+priv fn Cache.spare(mut c: Cache) -> Vec<u8> {
+    if move c.decoded.remove(NONE) is .Some(b) { return move b.px }
+    []
+}
+
 /// Documents share a cache, and animations restyle without a new version.
 /// Opts `c` into Scene reuse; direct `render_with` callers without layout/style
 /// invalidation leave the cache unarmed and rebuild the Scene on each call.
@@ -49,6 +59,8 @@ priv struct Painter {
     foreign_budget: u64 = 524288
     c: Device
     cache: Cache
+    /// Decoded pictures this render used: decoded.blood.
+    drawn: Set<u32> = Set.new()
     /// User space to device pixels.
     m: base.Affine
     /// What can still show, in user space: anything outside is skipped.
@@ -58,6 +70,13 @@ priv struct Painter {
     /// Drawing the mask for `background-clip: text`: text only, all of it black.
     text_mask: bool
     lcd: bool = false
+    /// The picture began as the colour of `canvas_color`.
+    on_ground: bool = false
+    /// The glyphs drawn last, each at a place its key picks: text uses the same few over and over.
+    recent: Vec<(GlyphKey, u32)> = []
+    /// The last colour of text and its contrast level.
+    ink: base.Color = base.BLACK
+    ink_level: u32 = 0
 }
 
 /// Boxes nested deeper than this aren't painted, so a hostile page can't run the stack out.
@@ -128,30 +147,30 @@ pub fn render_jobs(mut cache:Cache,tree:layout.Tree,doc:dom.Document,styles:css.
     let w = clamp3(std.f32.ceil(o.clip.w * scale - 0.01), 1.0, 65_535.0).to_u32()
     let h = clamp3(std.f32.ceil(o.clip.h * scale - 0.01), 1.0, 131_072.0).to_u32()
     if w.to_u64() * h.to_u64() > MAX_PIXELS { h = (MAX_PIXELS / w.to_u64()).to_u32() }
-    if !valid_links(tree,doc,styles) {
+    let key = if cache.scene_armed { scene_cache_key(tree, doc, styles) } else { 0 }
+    let kept = key != 0 && key == cache.scene_key && cache.cached_scene.is_some()
+    // The links were good when the kept scene was built from them.
+    if !kept && !valid_links(tree,doc,styles) {
         let c = raster.Canvas.new(w,h)
         c.fill_rect(rect(0.0,0.0,w.to_f32(),h.to_f32()),o.backdrop)
         return c.finish()
     }
-    // A solid white viewport needs only one fill. Don't allocate and
-    // zero an RGBA surface, then blend an opaque rectangle over it.
-    let white = o.backdrop == base.WHITE
-    let canvas = if white {
-        raster.Canvas.over(raster.Bitmap { w, h, px: Vec.filled(w.to_u64() * h.to_u64() * 4, 255) })
-    } else { raster.Canvas.new(w, h) }
-    canvas.bound_work()
-    let key = if cache.scene_armed { scene_cache_key(tree, doc, styles) } else { 0 }
-    let scene = if key != 0 && key == cache.scene_key && cache.cached_scene.is_some() {
-        match std.mem.replace(mut cache.cached_scene, .None) {
-            .Some(sc) => move sc
-            .None => build(tree, doc, styles)
-        }
-    } else {
-        cache.cached_scene = .None
-        build(tree, doc, styles)
+    if !kept { cache.cached_scene = .None }
+    let scene = match std.mem.replace(mut cache.cached_scene, .None) {
+        .Some(sc) => move sc
+        .None => build(tree, doc, styles)
     }
     let v = View { tree, doc, css: styles, images, scene, scale }
+    // A transparent or explicit non-white backdrop is a caller override.
+    let backdrop = if scene.dark_canvas && o.backdrop == base.WHITE {
+        css.resolve_color(.Kw(css.kw.CANVAS), css.ColorCtx { dark: true }).c
+    } else { o.backdrop }
+    // The picture starts out in the page's own colour, if that hides all below it.
+    let ground = canvas_color(v)
+    let canvas = raster.Canvas.over(raster.Bitmap.solid(w, h, ground ?? backdrop, cache.spare()))
+    canvas.bound_work()
     let p = Painter {
+        on_ground: ground.is_some()
         c: Device { canvas: move canvas }, cache: std.mem.replace(mut cache, Cache.new()), m: base.IDENTITY
         cull: rect(0.0, 0.0, w.to_f32(), h.to_f32()), states: [], depth: 0, text_mask: false, lcd:o.lcd && o.backdrop.a == 255
     }
@@ -168,16 +187,12 @@ pub fn render_jobs(mut cache:Cache,tree:layout.Tree,doc:dom.Document,styles:css.
             }
         }
     }
-    // A transparent or explicit non-white backdrop is a caller override.
-    let backdrop = if scene.dark_canvas && o.backdrop == base.WHITE {
-        css.resolve_color(.Kw(css.kw.CANVAS), css.ColorCtx { dark: true }).c
-    } else { o.backdrop }
-    if !white || scene.dark_canvas { p.c.fill_rect(grow(page, 1.0), backdrop) }
     if tree.boxes.len() > 0 {
         paint_canvas(mut p, mut db, v, page)
         paint_item(mut p, mut db, v, 0, 0)
     }
     p.cache.pending.clear()
+    shed_decoded(mut p.cache.decoded, p.drawn, DECODED_KEPT)
     cache = move p.cache
     if key != 0 {
         cache.scene_key = key

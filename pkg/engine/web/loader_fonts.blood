@@ -208,7 +208,8 @@ priv fn read_font_file(mut h: Host, ix: u32, sampled: bool = false) {
     let sample: Option<net.FileSample> = if sampled {
         .Some(net.FileSample { size: h.font.files[ix].size, head: FONT_HEAD, tail: FONT_TAIL })
     } else { .None }
-    h.io.send(.ReadFile { id, path: h.font.files[ix].path.clone(), sample })
+    let map = !sampled && h.db.has_file(h.font.files[ix].path)
+    h.io.send(.ReadFile { id, path: h.font.files[ix].path.clone(), sample, map })
 }
 
 pub fn Host.font_file_arrived(mut h: Host, read: FontRead, move bytes: Option<Vec<u8>>) {

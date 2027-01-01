@@ -9,6 +9,14 @@ priv linear struct RootCheck {
     child: std.sys.IoChild
 }
 
+/// A chain to ask Windows about, for a process that may not start another: each certificate after its
+/// length, leaf first.
+pub struct RootAsk { pub id: u64, pub chain: Vec<u8> }
+@derive(Copy)
+pub struct RootSaid { pub id: u64, pub trusted: bool }
+@derive(Copy)
+priv struct RootWait { id: u64, group: u32, until_ns: u64 }
+
 pub fn Io.check_root(mut io: Io, ci: u32, der: Vec<u8>) -> bool
     needs { std.sys.Process, std.sys.Net, std.sys.Poll } {
     let c = ci.to_u64()
@@ -20,6 +28,17 @@ pub fn Io.check_root(mut io: Io, ci: u32, der: Vec<u8>) -> bool
     let fingerprint = std.crypto.sha256(der)
     if io.groups[gi].root_attempts.len() >= 3 || io.groups[gi].root_attempts.contains(fingerprint) { return false }
     if io.root_checks.len_linear() >= 8 || io.groups[gi].waiting.is_empty() { return false }
+    if io.config.root_line {
+        if io.root_waits.len() >= 8 { return false }
+        let id = std.sync.next_unique_id()
+        io.root_asks.push(RootAsk { id, chain: der.clone() })
+        // A download by Windows was seen to take 3 to 4 s on a busy PC.
+        io.root_waits.push(RootWait { id, group: g, until_ns: io.now + 8 * SEC })
+        io.groups[gi].root_attempts.push(fingerprint)
+        io.groups[gi].root_pending = true
+        io.conn_shut(ci, false)
+        return true
+    }
     let exe = std.sys.Process.self_path() ?? return false
     let cmd = std.sys.argv_command([move exe, "__windows_root", std.enc.base64_str(der, .Standard)])
     let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: false }
@@ -62,4 +81,32 @@ pub fn Io.poll_roots(mut io: Io) needs { std.sys.Process, std.sys.Fs, std.sys.Tl
         io.touch(g)
     }
     Vec.drain_with(move pending, { move item => { let RootCheck { child, .. } = move item; child.abort() } })
+}
+
+/// Sends new chains on their way and takes in the answers.
+pub fn Io.poll_asked(mut io: Io, asks: std.sync.Sink<RootAsk>, said: std.sync.Channel<RootSaid>) needs { std.sys.Fs, std.sys.TlsRoots } {
+    for a in std.mem.replace(mut io.root_asks, []) { let _ = asks.send(a.clone()) }
+    let answers: Vec<RootSaid> = []
+    while move said.try_recv() is .Ok(s) { answers.push(s) }
+    let refresh = false
+    for w in std.mem.replace(mut io.root_waits, []) {
+        let done = io.now >= w.until_ns
+        for s in answers { if s.id == w.id { done = true; if s.trusted { refresh = true } } }
+        if !done {
+            io.soon(std.num.min(w.until_ns, io.now + 10000000))
+            io.root_waits.push(w)
+            continue
+        }
+        io.groups[w.group.to_u64()].root_pending = false
+        io.touch(w.group)
+    }
+    if refresh {
+        let store = io.read_roots()
+        io.roots[0].replace_roots(move store)
+    }
+}
+
+/// The other end: asks about one chain after another until the line closes.
+pub fn answer_roots(asks: std.sync.Channel<RootAsk>, said: std.sync.Sink<RootSaid>, trusted: ([u8]) -> bool) {
+    while move (try asks.recv()) is .Ok(a) { let _ = said.send(RootSaid { id: a.id, trusted: trusted(a.chain.view_of()) }) }
 }

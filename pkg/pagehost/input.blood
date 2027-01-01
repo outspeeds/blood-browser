@@ -1,0 +1,525 @@
+/// The mouse, the keyboard and the clipboard of the person at the window, and what the window shows for
+/// them: the cursor, the caret, drop-down lists, and what a right click is on.
+///
+/// | Op | Text | `delta` |
+/// |---|---|---|
+/// | 3 Hover, 70 Point | | what in bits 0 and 1: 0 moved, 1 pressed, 2 released, 3 left the page. Bits 2 and 3: the button, 0 left, 1 middle, 2 right. Bits 4 to 7: Shift 1, Ctrl 2, Alt 4. Bits 8 to 10: held buttons, left 1, right 2, middle 4. From bit 12: which press in a row |
+/// | 71 Key | its name, as `Control+a` | 0 pressed, 1 released, 2 held down |
+/// | 72 Compose | what an input method shows so far | 0 more to come, 1 settled |
+/// | 73 Paste | the system's clipboard | 1 for the keys, 0 for a menu |
+/// | 74 Focus | | 1 when the window has the keyboard, 0 when it lost it |
+/// | 75 Pick | | an entry of the open list, -1 for none |
+/// | 52 Look | `menu` or `tab` | |
+/// | 54 Copy | `copy`, `cut`, `all`, `undo`, `redo` or `delete` | |
+///
+/// Notes go to the window in an answer's error text: the byte 1, a name, a line break and JSON.
+/// `copy` {"text"} is for the system's clipboard, `list` {"x", "y", "w", "h", "at", "items"} opens a
+/// drop-down list, `caret` {"x", "y", "h"} is where text is being composed, and `look` tells what is at a point.
+namespace pagehost
+
+priv const BLINK_NS: u64 = 530_000_000
+
+/// The mouse and the keyboard as the window last told them.
+pub struct Hand {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// The mouse is over the page.
+    here: bool = false
+    cursor: u32 = 0
+    /// Held buttons and keys, as in `Pointer`.
+    held: u32 = 0
+    over: u32 = 0
+    pressed: Option<(u32, base.NodeId)> = .None
+    /// The window has the keyboard.
+    awake: bool = true
+    composing: Option<web.Composing> = .None
+    list: Option<(u32, base.NodeId)> = .None
+    items: Vec<web.DropItem> = []
+    notes: Vec<str> = []
+    /// When the caret last had to be seen, whether it was in the last picture, and if there is one.
+    since_ns: u64 = 0
+    lit: bool = false
+    caret: bool = false
+}
+
+priv fn Hand.say(mut m: Hand, name: str, json: str) { m.notes.push("\u{1}$name\n$json") }
+
+/// The next note, or "".
+pub fn Hand.note(mut m: Hand) -> str { if m.notes.is_empty() { "" } else { m.notes.remove(0) ?? "" } }
+
+priv fn quoted(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len() + 2)
+    std.json.push_str(mut b, s)
+    b.to_str() ?? "\"\""
+}
+
+/// Does what an op of this file asks for. False when it is another's.
+pub fn Hand.act(mut m: Hand, mut p: web.Page, op: u32, x: f32, y: f32, delta: i32, text: str) -> bool {
+    if op == 4 { m.x = x; m.y = y; m.here = true }
+    // Another page: what was pressed, open or being composed is gone.
+    if op is 1 | 6 | 7 | 8 { m.pressed = .None; m.list = .None; m.composing = .None }
+    if !(op is 3 | 52 | 54 | 70 | 71 | 72 | 73 | 74 | 75) { return false }
+    if p.host.view.phase is .Empty { return true }
+    let how = std.num.max(delta, 0).to_u32()
+    if op != 3 { m.since_ns = std.perf.now_ns() }
+    if !(op is 3 | 72) { m.settle(mut p, "") }
+    match op {
+        3 | 70 => m.point(mut p, x, y, how)
+        71 => {
+            let k = web.key_named(text)
+            k.repeat = how == 2
+            m.key(mut p, k, how)
+        }
+        72 => {
+            let doc = key_doc(mut p)
+            if p.open_heap(doc) is .Some(h) {
+                m.composing = web.user_compose(mut p.runtimes[h.ix], m.composing, text, delta == 1)
+                p.close_heap(h)
+            }
+            reveal(mut p)
+            if delta != 1 { m.place(mut p) }
+        }
+        73 => m.paste(mut p, text, delta == 1)
+        74 => m.awake = delta == 1
+        75 => m.pick(mut p, delta)
+        52 => m.look(mut p, x, y, text)
+        _ => {
+            let doc = key_doc(mut p)
+            if p.open_heap(doc) is .Some(h) { web.user_edit(mut p.runtimes[h.ix], text); p.close_heap(h) }
+            reveal(mut p)
+        }
+    }
+    m.follow_clipboard(mut p)
+    true
+}
+
+/// Tells where the caret is, for the window of an input method.
+priv fn Hand.place(mut m: Hand, mut p: web.Page) {
+    let doc = key_doc(mut p)
+    p.host.enter(doc)
+    let found = web.caret_box(mut p.host)
+    p.host.enter(p.top)
+    if found is .Some(c) {
+        let r = outward(mut p, doc, c.0)
+        m.say("caret", "{\"x\":${r.x},\"y\":${r.y},\"h\":${r.h}}")
+    }
+}
+
+/// An input method that is given up leaves what it showed.
+priv fn Hand.settle(mut m: Hand, mut p: web.Page, text: str) {
+    if m.composing.is_none() { return }
+    let doc = key_doc(mut p)
+    if p.open_heap(doc) is .Some(h) {
+        let _ = web.user_compose(mut p.runtimes[h.ix], m.composing, text, true)
+        p.close_heap(h)
+    }
+    m.composing = .None
+}
+
+/// Something the page copied goes to the system when a person did something just before.
+pub fn Hand.follow_clipboard(mut m: Hand, mut p: web.Page) {
+    let doc = key_doc(mut p)
+    p.host.enter(doc)
+    let text = web.take_clipboard(mut p.host)
+    p.host.enter(p.top)
+    if text != "" { m.say("copy", "{\"text\":${quoted(text)}}") }
+}
+
+priv fn Hand.point(mut m: Hand, mut p: web.Page, x: f32, y: f32, how: u32) {
+    let what = how & 3
+    let mods = how >> 4 & 15
+    m.x = x
+    m.y = y
+    m.here = what != 3
+    m.held = how & 0xff0
+    let q = web.Pointer {
+        at: base.Point { x, y }, button: (how >> 2 & 3).to_i16(), buttons: (how >> 8 & 7).to_u16(), count: (how >> 12).to_i32()
+        shift: mods & 1 != 0, ctrl: mods & 2 != 0, alt: mods & 4 != 0
+    }
+    let (doc, n, at) = under(mut p, x, y)
+    // Until the button is let go the mouse belongs to the document it was pressed in.
+    if m.pressed is .Some(was) && was.0 != doc && what != 1 {
+        if was.0 >= p.host.documents() { m.pressed = .None; return }
+        doc = was.0
+        n = base.NO_NODE
+        at = within(mut p, doc, q.at)
+    }
+    q.at = at
+    if m.over != doc && m.over < p.host.documents() {
+        if p.open_heap(m.over) is .Some(h) { web.user_move(mut p.runtimes[h.ix], base.NO_NODE, q); p.close_heap(h) }
+    }
+    m.over = doc
+    let .Some(h) = p.open_heap(doc) else { return }
+    let list = base.NO_NODE
+    match what {
+        1 => {
+            m.pressed = .Some((doc, n))
+            let go = web.user_press(mut p.runtimes[h.ix], n, q)
+            if go && q.button == 0 { list = web.drop_down(p.runtimes[h.ix].host, n) }
+        }
+        2 => {
+            if q.buttons == 0 { m.pressed = .None }
+            web.user_up(mut p.runtimes[h.ix], n, q)
+        }
+        3 => web.user_move(mut p.runtimes[h.ix], base.NO_NODE, q)
+        _ => web.user_move(mut p.runtimes[h.ix], n, q)
+    }
+    p.close_heap(h)
+    if what == 1 { follow_focus(mut p, doc) }
+    if what is 0 && q.buttons & 1 != 0 { m.pull(mut p, y) }
+    if list.is_some() { m.open_list(mut p, doc, list) }
+}
+
+/// A selection dragged past the edge of the view takes the page along.
+priv fn Hand.pull(mut m: Hand, mut p: web.Page, y: f32) {
+    let tall = p.host.view.size.h
+    let by = if y < 0.0 { y } else if y > tall { y - tall } else { return }
+    if m.pressed is .Some(was) { let _ = web.scroll_around(mut p.host, base.NO_NODE, std.num.clamp(by * 0.3, -60.0, 60.0)) }
+}
+
+/// What to do on a turn without input: a drag that stays past the edge goes on. True when the page moved.
+pub fn Hand.rest(mut m: Hand, mut p: web.Page) -> bool {
+    m.follow_clipboard(mut p)
+    if m.pressed.is_none() || m.held & 0x100 == 0 || m.y >= 0.0 && m.y <= p.host.view.size.h { return false }
+    let before = p.host.view.scroll.y
+    m.point(mut p, m.x, m.y + if m.y < 0.0 { -0.01 } else { 0.01 }, m.held)
+    p.host.view.scroll.y != before
+}
+
+priv fn Hand.key(mut m: Hand, mut p: web.Page, k: web.Key, how: u32) {
+    let doc = key_doc(mut p)
+    let .Some(h) = p.open_heap(doc) else { return }
+    if how == 1 { web.user_key_up(mut p.runtimes[h.ix], k); p.close_heap(h); return }
+    let turn: web.KeyTurn = web.key_turn(p.runtimes[h.ix].host, k)
+    if !web.user_key_press(mut p.runtimes[h.ix], k) { turn = .Nothing }
+    p.close_heap(h)
+    p.follow_tab(doc, k.shift)
+    match turn {
+        .Nothing => reveal(mut p)
+        .List(n) => m.open_list(mut p, doc, n)
+        .Scroll(dy) => {
+            let from = if m.pressed is .Some(was) && was.0 == doc { was.1 } else { base.NO_NODE }
+            p.host.enter(doc)
+            let moved = web.scroll_around(mut p.host, from, dy)
+            p.host.enter(p.top)
+            if !moved { p.wheel_outer(doc, 0.0, dy) }
+        }
+    }
+}
+
+/// The page sees the system's clipboard only now, and only in its `paste` event.
+priv fn Hand.paste(mut m: Hand, mut p: web.Page, text: str, keys: bool) {
+    let doc = key_doc(mut p)
+    if p.open_heap(doc) is .Some(h) {
+        web.set_page_clipboard(mut p.runtimes[h.ix], text)
+        if keys { let _ = web.user_key_press(mut p.runtimes[h.ix], web.key_named("Control+v")) } else { web.user_edit(mut p.runtimes[h.ix], "paste") }
+        web.set_page_clipboard(mut p.runtimes[h.ix], "")
+        p.close_heap(h)
+    }
+    reveal(mut p)
+}
+
+priv fn Hand.open_list(mut m: Hand, mut p: web.Page, doc: u32, n: base.NodeId) {
+    p.host.enter(doc)
+    let (items, at) = web.drop_items(p.host, n)
+    let r = web.bounding_rect(mut p.host, n)
+    p.host.enter(p.top)
+    let r = outward(mut p, doc, r)
+    let rows: Vec<str> = []
+    for i in items { rows.push("{\"label\":${quoted(i.label)},\"off\":${i.off},\"head\":${i.head}}") }
+    m.say("list", "{\"x\":${r.x},\"y\":${r.y},\"w\":${r.w},\"h\":${r.h},\"at\":$at,\"items\":[${std.text.join(rows, ",")}]}")
+    m.items = move items
+    m.list = .Some((doc, n))
+}
+
+priv fn Hand.pick(mut m: Hand, mut p: web.Page, index: i32) {
+    let .Some((doc, n)) = m.list else { return }
+    m.list = .None
+    if doc >= p.host.documents() || index < 0 || index.to_u64() >= m.items.len() || m.items[index.to_u64()].off { return }
+    let option = m.items[index.to_u64()].node
+    if p.open_heap(doc) is .Some(h) { web.drop_pick(mut p.runtimes[h.ix], n, option); p.close_heap(h) }
+}
+
+/// A right click for a `menu`, which the page may keep to itself, or only what link is there for a `tab`.
+priv fn Hand.look(mut m: Hand, mut p: web.Page, x: f32, y: f32, why: str) {
+    let (doc, n, at) = under(mut p, x, y)
+    let .Some(h) = p.open_heap(doc) else { return }
+    let own = false
+    if why == "menu" {
+        let q = web.Pointer { at, button: 2, buttons: 2, count: 1 }
+        own = !web.user_press(mut p.runtimes[h.ix], n, q)
+        q.buttons = 0
+        web.user_up(mut p.runtimes[h.ix], n, q)
+    }
+    let u = web.user_look(mut p.runtimes[h.ix], n)
+    p.close_heap(h)
+    if why == "menu" { follow_focus(mut p, doc) }
+    m.say("look", "{\"why\":${quoted(why)},\"link\":${quoted(u.link)},\"text\":${quoted(u.text)},\"image\":${quoted(u.image)},\"selected\":${quoted(u.selected)},\"editable\":${u.editable},\"own\":$own}")
+}
+
+// -- The cursor and the caret -------------------------------------------------------------------------------
+
+/// The cursor for bits 8 to 15 of an answer's flags. `look` when the mouse or the page may have moved.
+pub fn Hand.shape(mut m: Hand, mut p: web.Page, look: bool) -> u32 {
+    if m.here && look && !(p.host.view.phase is .Empty | .Requested | .Failed) { m.cursor = if m.held & 0x100 != 0 && m.pressed is .Some(_) { m.cursor } else { spot(mut p, m.x, m.y) } }
+    m.cursor << 8
+}
+
+priv fn spot(mut p: web.Page, x: f32, y: f32) -> u32 {
+    let at = base.Point { x, y }
+    let doc = p.top
+    let shape: u32 = 1
+    for _ in 0..32 {
+        p.host.enter(doc)
+        let (n, here) = web.cursor_at(mut p.host, at.x, at.y)
+        shape = here
+        let .Some(d) = p.host.view.frames.lookup(n.ix) else { break }
+        let .Some(inner) = web.into_frame(mut p.host, n, at) else { break }
+        at = inner
+        doc = d
+    }
+    p.host.enter(p.top)
+    shape
+}
+
+priv fn Hand.glows(m: Hand) -> bool { m.awake && ((std.perf.now_ns() - m.since_ns) / BLINK_NS) % 2 == 0 }
+
+/// Whether the picture needs the caret drawn or taken away.
+pub fn Hand.blinks(m: Hand) -> bool { m.caret && m.glows() != m.lit }
+
+/// Draws the caret into a picture of `clip`, in page points.
+pub fn Hand.draw_caret(mut m: Hand, mut p: web.Page, mut map: raster.Bitmap, clip: base.Rect) {
+    let doc = key_doc(mut p)
+    p.host.enter(doc)
+    let found = web.caret_box(mut p.host)
+    if found is .Some(c) && web.caret_covered(mut p.host, c.0) { found = .None }
+    p.host.enter(p.top)
+    m.caret = found.is_some()
+    m.lit = m.glows()
+    let .Some((r, color)) = found else { return }
+    if !m.lit || map.w == 0 { return }
+    let r = outward(mut p, doc, r)
+    let k = p.host.o.scale
+    let left = ((r.x + p.host.view.scroll.x - clip.x) * k).round().to_i32()
+    let top = ((r.y + p.host.view.scroll.y - clip.y) * k).round().to_i32()
+    let wide = std.num.max((r.w * k).round().to_i32(), 1)
+    let high = (r.h * k).round().to_i32()
+    for y in std.num.max(top, 0)..std.num.min(top + high, map.h.to_i32()) {
+        for x in std.num.max(left, 0)..std.num.min(left + wide, map.w.to_i32()) {
+            let i = (y.to_u64() * map.w.to_u64() + x.to_u64()) * 4
+            map.px[i] = color.r
+            map.px[i + 1] = color.g
+            map.px[i + 2] = color.b
+            map.px[i + 3] = 255
+        }
+    }
+}
+
+/// Typing brings the caret into view, in its field and on the page.
+priv fn reveal(mut p: web.Page) {
+    let doc = key_doc(mut p)
+    p.host.enter(doc)
+    web.reveal_caret(mut p.host)
+    let tall = p.host.view.size.h
+    if web.caret_box(mut p.host) is .Some(c) {
+        let by = if c.0.y < 0.0 { c.0.y - tall * 0.3 } else if c.0.bottom() > tall { c.0.bottom() - tall * 0.7 } else { 0.0 }
+        if by != 0.0 { let _ = web.scroll_around(mut p.host, base.NO_NODE, by) }
+    }
+    p.host.enter(p.top)
+}
+
+// -- Documents in documents ---------------------------------------------------------------------------------
+
+/// The innermost document and element at a point of the view, and the point in that document's own.
+priv fn under(mut p: web.Page, x: f32, y: f32) -> (u32, base.NodeId, base.Point) {
+    let at = base.Point { x, y }
+    let doc = p.top
+    let node = base.NO_NODE
+    for _ in 0..32 {
+        p.host.enter(doc)
+        node = web.pointer_hit(mut p.host, at.x, at.y)
+        // Between the boxes of a page lies its root element.
+        if node.is_none() { node = web.root_element(p.host.doc); break }
+        let .Some(d) = p.host.view.frames.lookup(node.ix) else { break }
+        let .Some(inner) = web.into_frame(mut p.host, node, at) else { break }
+        at = inner
+        doc = d
+    }
+    p.host.enter(p.top)
+    (doc, node, at)
+}
+
+/// The frame elements from the page down to document `doc`, each with the document it is in.
+priv fn frames_to(mut p: web.Page, doc: u32) -> Vec<(u32, base.NodeId)> {
+    let out: Vec<(u32, base.NodeId)> = []
+    let d = doc
+    while d != p.top && out.len() < 32 {
+        p.host.enter(d)
+        let up = p.host.view.parent
+        if up == web.NO_SLOT { break }
+        out.push((up, p.host.view.owner))
+        d = up
+    }
+    p.host.enter(p.top)
+    out.reverse()
+    out
+}
+
+/// A point of the view as document `doc` sees it, also from outside of its frame.
+priv fn within(mut p: web.Page, doc: u32, at: base.Point) -> base.Point {
+    let q = at
+    for f in frames_to(mut p, doc) {
+        p.host.enter(f.0)
+        if web.frame_matrix(mut p.host, f.1) is .Some(t) && t.a != 0.0 && t.d != 0.0 { q = base.Point { x: (q.x - t.e) / t.a, y: (q.y - t.f) / t.d } }
+    }
+    p.host.enter(p.top)
+    q
+}
+
+/// A rectangle of document `doc`'s viewport in the view.
+priv fn outward(mut p: web.Page, doc: u32, r: base.Rect) -> base.Rect {
+    let out = r
+    let list = frames_to(mut p, doc)
+    list.reverse()
+    for f in list {
+        p.host.enter(f.0)
+        if web.frame_matrix(mut p.host, f.1) is .Some(t) { out = base.Rect { x: out.x * t.a + t.e, y: out.y * t.d + t.f, w: out.w * t.a, h: out.h * t.d } }
+    }
+    p.host.enter(p.top)
+    out
+}
+
+/// The document that has the keyboard: the innermost frame whose element has the focus.
+priv fn key_doc(mut p: web.Page) -> u32 {
+    let doc = p.top
+    for _ in 0..8 {
+        p.host.enter(doc)
+        let n = p.host.html_api.focused.lookup(doc) ?? base.NO_NODE
+        let next: Option<u32> = if n.is_some() { p.host.view.frames.lookup(n.ix) } else { .None }
+        p.host.enter(p.top)
+        let .Some(d) = next else { break }
+        doc = d
+    }
+    doc
+}
+
+/// Gives the keyboard to the frame that was pressed in, also when nothing in it takes the focus.
+priv fn follow_focus(mut p: web.Page, doc: u32) {
+    for f in frames_to(mut p, doc) { p.host.html_api.focused.insert(f.0, f.1) }
+}
+
+priv fn test_markup(body: str) -> str { "<style>body{margin:0}input,textarea,select{position:absolute;left:0;top:0;margin:0;width:200px;height:30px}</style>$body" }
+
+priv fn test_page(body: str) -> web.Page fails { std.sys.IoError } {
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { visuals: false, scripts: true, width: 400.0, height: 300.0 })
+    let _ = p.set_content(test_markup(body), "https://a.test/")
+    move p
+}
+
+priv fn press(mut m: Hand, mut p: web.Page, x: f32, y: f32, count: i32) {
+    let _ = m.act(mut p, 70, x, y, 1 | 1 << 8 | count << 12, "")
+    let _ = m.act(mut p, 70, x, y, 2 | count << 12, "")
+}
+
+test "typing, pasting, lists and input methods" {
+    let p = test_page("<input id=x>")?
+    defer p.close()
+    let m = Hand {}
+    press(mut m, mut p, 20.0, 15.0, 1)
+    for k in ["h", "Shift+E", "y", " ", "é"] { let _ = m.act(mut p, 71, 0.0, 0.0, 0, k); let _ = m.act(mut p, 71, 0.0, 0.0, 1, k) }
+    assert p.evaluate("x.value")? == "\"hEy é\""
+    let map = raster.Bitmap { w: 400, h: 300, px: Vec.filled(480_000, 255) }
+    m.draw_caret(mut p, mut map, base.Rect { x: 0.0, y: 0.0, w: 400.0, h: 300.0 })
+    assert m.caret && m.lit && map.px.any({ b => b == 0 })
+    let _ = m.act(mut p, 71, 0.0, 0.0, 0, "Control+Shift+ArrowLeft")
+    m.draw_caret(mut p, mut map, base.Rect { x: 0.0, y: 0.0, w: 400.0, h: 300.0 })
+    assert !m.caret
+    let _ = m.act(mut p, 54, 0.0, 0.0, 0, "cut")
+    assert p.evaluate("x.value")? == "\"hEy \"" && m.note() == "\u{1}copy\n{\"text\":\"é\"}"
+
+    // Only a paste shows the page the clipboard.
+    let _ = p.set_content(test_markup("<input id=x>"), "https://a.test/")
+    m = Hand {}
+    let _ = p.evaluate("var got='';x.addEventListener('paste',e=>{got=e.clipboardData.getData('text/plain')})")?
+    press(mut m, mut p, 20.0, 15.0, 1)
+    let _ = m.act(mut p, 73, 0.0, 0.0, 1, "one two")
+    assert p.evaluate("x.value+'|'+got")? == "\"one two|one two\"" && m.note() == ""
+    assert web.take_clipboard(mut p.host) == ""
+    press(mut m, mut p, 5.0, 15.0, 2)
+    let _ = m.act(mut p, 71, 0.0, 0.0, 0, "Control+c")
+    assert m.note() == "\u{1}copy\n{\"text\":\"one\"}"
+
+    // A drop-down list opens, and takes what is picked.
+    let _ = p.set_content(test_markup("<select id=x><option>One<optgroup label=More><option value=2>Two<option disabled>Three</optgroup></select>"), "https://a.test/")
+    m = Hand {}
+    let _ = p.evaluate("var heard='';x.onchange=()=>{heard+=x.value}")?
+    press(mut m, mut p, 20.0, 15.0, 1)
+    let note = m.note()
+    assert note.starts_with("\u{1}list\n{\"x\":0") && note.contains("\"at\":0") && note.contains("{\"label\":\"More\",\"off\":true,\"head\":true}")
+    let _ = m.act(mut p, 75, 0.0, 0.0, 2, "")
+    assert p.evaluate("heard+x.selectedIndex")? == "\"21\""
+    let _ = m.act(mut p, 71, 0.0, 0.0, 0, " ")
+    assert m.note().contains("\"at\":2")
+    let _ = m.act(mut p, 75, 0.0, 0.0, 3, "")
+    assert p.evaluate("heard")? == "\"2\""
+
+    // An input method shows its text before it settles.
+    let _ = p.set_content(test_markup("<input id=x value=ab>"), "https://a.test/")
+    m = Hand {}
+    let _ = p.evaluate("var log='';for(let k of ['compositionstart','compositionupdate','compositionend'])x.addEventListener(k,e=>{log+=k[11]+e.data+' '})")?
+    press(mut m, mut p, 150.0, 15.0, 1)
+    for (t, last) in [("に", 0i32), ("にほ", 0i32), ("日本", 1i32)] { let _ = m.act(mut p, 72, 0.0, 0.0, last, t) }
+    assert m.note().starts_with("\u{1}caret\n{\"x\":")
+    assert p.evaluate("x.value+' '+log")? == "\"ab日本 s uに uにほ u日本 e日本 \""
+}
+
+test "the mouse: its cursor, a right click, and choosing words" {
+    let p = test_page("<a href=/x>A link with words</a>")?
+    defer p.close()
+    let m = Hand {}
+    assert m.shape(mut p, true) == 0
+    let _ = m.act(mut p, 3, 20.0, 8.0, 0, "")
+    assert m.shape(mut p, true) == 0x200
+    let _ = p.evaluate("document.querySelector('a').style.cursor='wait'")?
+    assert m.shape(mut p, false) == 0x200
+    assert m.shape(mut p, true) == 0x600
+
+    // A right click tells what it is on, and whether the page has a menu of its own.
+    let _ = p.set_content(test_markup("<a href=/to>Some words</a>"), "https://a.test/")
+    m = Hand {}
+    let _ = m.act(mut p, 52, 20.0, 8.0, 0, "menu")
+    assert m.note() == "\u{1}look\n{\"why\":\"menu\",\"link\":\"https://a.test/to\",\"text\":\"Some words\",\"image\":\"\",\"selected\":\"\",\"editable\":false,\"own\":false}"
+    let _ = p.evaluate("oncontextmenu=e=>e.preventDefault()")?
+    let _ = m.act(mut p, 52, 20.0, 8.0, 0, "menu")
+    assert m.note().ends_with("\"own\":true}")
+
+    // Words are chosen with the mouse, but not where the page forbids it.
+    let _ = p.set_content(test_markup("<p id=a style='margin:0'>alpha beta gamma</p><p id=b style='margin:0;user-select:none'>delta</p>"), "https://a.test/")
+    m = Hand {}
+    press(mut m, mut p, 10.0, 8.0, 2)
+    assert p.evaluate("''+getSelection()")? == "\"alpha\""
+    let _ = m.act(mut p, 70, 0.0, 8.0, 1 | 1 << 8 | 1 << 12, "")
+    let _ = m.act(mut p, 3, 390.0, 8.0, 1 << 8, "")
+    let _ = m.act(mut p, 70, 390.0, 8.0, 2 | 1 << 12, "")
+    assert p.evaluate("''+getSelection()")? == "\"alpha beta gamma\""
+    let _ = p.evaluate("getSelection().removeAllRanges()")?
+    press(mut m, mut p, 10.0, 28.0, 2)
+    assert p.evaluate("''+getSelection()")? == "\"\""
+}
+
+test "keys scroll the page unless something takes them" {
+    let p = test_page("<textarea id=x></textarea><div style='height:3000px'></div>")?
+    defer p.close()
+    let m = Hand {}
+    let _ = m.act(mut p, 71, 0.0, 0.0, 0, " ")
+    assert p.evaluate("scrollY")? == "262.5"
+    let _ = m.act(mut p, 71, 0.0, 0.0, 0, "End")
+    assert p.evaluate("scrollY")? == "2700"
+    let _ = m.act(mut p, 71, 0.0, 0.0, 0, "Home")
+    press(mut m, mut p, 20.0, 15.0, 1)
+    let _ = m.act(mut p, 71, 0.0, 0.0, 0, " ")
+    assert p.evaluate("scrollY+x.value")? == "\"0 \""
+    let _ = p.evaluate("x.blur();onkeydown=e=>e.preventDefault()")?
+    let _ = m.act(mut p, 71, 0.0, 0.0, 0, "PageDown")
+    assert p.evaluate("scrollY")? == "0"
+}
