@@ -276,3 +276,40 @@ test "normal and important shadow part declarations order all forwarding levels"
     assert computed_text(st,item,.None,"color") == "rgb(0, 128, 0)"
     assert computed_text(st,item,.None,"background-color") == "rgb(0, 128, 0)"
 }
+
+test "a shadow tree's rules reach its own elements, its host and what it is given, through two slots as well" {
+    let d = dom.Document.new()
+    let a = d.create_element("x-a")
+    d.append(d.root,a)
+    let light = d.create_element("b")
+    d.append(a,light)
+    let outer = d.create_shadow(a,0)
+    let b = d.create_element("x-b")
+    d.append(outer,b)
+    let given = d.create_element("slot")
+    d.append(b,given)
+    let inner = d.create_shadow(b,0)
+    let slot = d.create_element("slot")
+    d.append(inner,slot)
+    let p = d.create_element("p")
+    d.append(inner,p)
+    let other = d.create_element("p")
+    d.append(d.root,other)
+    let from_outer = parse_sheet("::slotted(b){padding:3px} :host{width:10px} *{margin:1px}","")
+    from_outer.in_tree(outer)
+    let from_inner = parse_sheet("::slotted(b){height:4px} :host{width:20px} *{margin:2px}","")
+    from_inner.in_tree(inner)
+    let e = Engine.new(Media {})
+    e.set_sheets([move from_outer, move from_inner])
+    let st = e.style_all(mut d)
+    assert e.trees.len() == 2
+    assert computed_text(st,light,.None,"padding") == "3px"
+    assert computed_text(st,light,.None,"height") == "4px"
+    assert computed_text(st,light,.None,"margin") == "0px"
+    assert computed_text(st,a,.None,"width") == "10px"
+    assert computed_text(st,b,.None,"width") == "20px"
+    assert computed_text(st,b,.None,"margin") == "1px"
+    assert computed_text(st,p,.None,"margin") == "2px"
+    assert computed_text(st,other,.None,"padding") == "0px"
+    assert computed_text(st,other,.None,"margin") != "2px"
+}
