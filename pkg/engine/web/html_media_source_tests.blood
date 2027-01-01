@@ -6,7 +6,8 @@ priv const PIECE_A: str = "0000006c6d6f6f66000000106d666864000000000000000100000
 priv const PIECE_B: str = "0000006c6d6f6f66000000106d6668640000000000000002000000547472616600000018746668640002002800000001000000280001000000000010746664740000000000000078000000247472756e000002050000000300000074000000000000000600000006000000060000001a6d646174000000026500000000026501000000026502"
 
 priv fn source_page() -> Page fails { std.sys.IoError } {
-    media_page("""<body style='margin:0'><video></video><script>
+    media_page("""
+<body style='margin:0'><video></video><script>
 const hex = s => new Uint8Array(s.match(/../g).map(x => parseInt(x, 16)));
 const ms = new MediaSource(), log = [];
 let sb;
@@ -14,7 +15,8 @@ for (const k of ['sourceopen', 'sourceended']) ms.addEventListener(k, () => log.
 function begin(type) { sb = ms.addSourceBuffer(type); for (const k of ['updatestart', 'update', 'updateend', 'error']) sb.addEventListener(k, () => log.push(k + sb.updating)) }
 function fails(f) { try { f(); return 'no' } catch (e) { return e.name } }
 const TYPE = 'video/mp4; codecs="avc1.64001e"';
-</script>""")?
+</script>
+""")?
 }
 
 priv fn hand_over(mut p: Page, piece: str) fails { ScriptError } {

@@ -49,9 +49,9 @@ priv fn Studio.feed_of(s: Studio, h: Handle) -> Option<u32> {
 }
 
 /// Queues event `kind` at an object of a source: 's' the source, 'b' a buffer, 'l' the list.
-priv fn source_event(mut s: Studio, mut h: Host, player: u32, letter: str, ix: u32, kind: str) { if player != NO_SLOT { media_event(mut s, mut h, player, "($letter$ix:$kind") } }
+priv fn tell_source(mut s: Studio, mut h: Host, player: u32, letter: str, ix: u32, kind: str) { if player != NO_SLOT { media_event(mut s, mut h, player, "($letter$ix:$kind") } }
 
-/// Fires what `source_event` queued.
+/// Fires what `tell_source` queued.
 priv fn fire_at_source(mut p: Page, kind: str) {
     let colon = kind.find(":") ?? return
     let ix = std.num.parse_u32(kind[2..colon]) ?? return
@@ -80,7 +80,7 @@ priv fn attach_source(mut s: Studio, mut h: Host, i: u32, k: u32) -> bool {
     s.players[i].source = k
     h.html_api.media[i].network = 2
     let ix = s.sources[k].ix
-    source_event(mut s, mut h, i, "s", ix, "sourceopen")
+    tell_source(mut s, mut h, i, "s", ix, "sourceopen")
     true
 }
 
@@ -93,7 +93,7 @@ priv fn detach_source(mut s: Studio, mut h: Host, i: u32) {
     s.sources[k].feeds.clear()
     s.sources[k].state = 0
     let ix = s.sources[k].ix
-    source_event(mut s, mut h, i, "s", ix, "sourceclose")
+    tell_source(mut s, mut h, i, "s", ix, "sourceclose")
     s.sources[k].player = NO_SLOT
     s.sources[k].length = std.f64.NAN
 }
@@ -134,7 +134,7 @@ priv fn resend_from(mut s: Studio, i: u32, was: Vec<i64>) {
 }
 
 /// A track came or went: the decoder process has to begin again.
-priv fn reopen(mut s: Studio, i: u32) {
+priv fn begin_again(mut s: Studio, i: u32) {
     if s.players[i].opened { media.say(mut s.out, media.M_CLOSE, i, 0, []) }
     s.players[i].opened = false
     s.players[i].placed = false
@@ -177,7 +177,7 @@ priv fn append_to(mut s: Studio, mut h: Host, f: u32, bytes: [u8]) -> str {
         s.sources[k].state = 1
         mark_done(mut s, i, false)
         let ix = s.sources[k].ix
-        source_event(mut s, mut h, i, "s", ix, "sourceopen")
+        tell_source(mut s, mut h, i, "s", ix, "sourceopen")
     }
     let was = sent_until(s, i)
     let all = bytes.len()
@@ -203,14 +203,14 @@ priv fn append_to(mut s: Studio, mut h: Host, f: u32, bytes: [u8]) -> str {
             s.feeds[f].lanes.push(s.players[i].file.lanes.len())
             s.players[i].file.lanes.push(std.mem.replace(mut l, media.Lane.empty()))
         }
-        reopen(mut s, i)
+        begin_again(mut s, i)
     } else if s.feeds[f].lanes.len() == s.feeds[f].stream.lanes.len() { swap_lanes(mut s, f, i) } else { s.feeds[f].stream.broken = true }
     let ix = s.feeds[f].ix
     s.feeds[f].updating = true
-    source_event(mut s, mut h, i, "b", ix, "updatestart")
+    tell_source(mut s, mut h, i, "b", ix, "updatestart")
     if s.feeds[f].stream.broken {
-        source_event(mut s, mut h, i, "b", ix, "error")
-        source_event(mut s, mut h, i, "b", ix, "updateend")
+        tell_source(mut s, mut h, i, "b", ix, "error")
+        tell_source(mut s, mut h, i, "b", ix, "updateend")
         s.feeds[f].updating = false
         media_broken(mut s, mut h, i, 3)
         return ""
@@ -227,8 +227,8 @@ priv fn append_to(mut s: Studio, mut h: Host, f: u32, bytes: [u8]) -> str {
     for l in s.players[i].file.lanes { let n = l.units.len(); if n > 0 { end = std.num.max(end, l.units[n - 1].pts + l.units[n - 1].length.to_i64()) } }
     if end.to_f64() / 1e6 > s.sources[k].length + 0.001 { set_length(mut s, mut h, k, end.to_f64() / 1e6) }
     media_event(mut s, mut h, i, "progress")
-    source_event(mut s, mut h, i, "b", ix, "update")
-    source_event(mut s, mut h, i, "b", ix, "updateend")
+    tell_source(mut s, mut h, i, "b", ix, "update")
+    tell_source(mut s, mut h, i, "b", ix, "updateend")
     if source_known(s, i) {
         s.players[i].has_file = true
         s.players[i].file.stage = .Ready
@@ -307,7 +307,7 @@ pub fn MediaSource_add_source_buffer(mut rt: js.Runtime, this: Handle, kind: str
         s.feeds.push(Feed { ix: made.ix, source: k })
         s.sources[k].feeds.push(s.feeds.len().to_u32() - 1)
         let (i, list) = (s.sources[k].player, s.sources[k].list)
-        source_event(mut s, mut rt.host, i, "l", list, "addsourcebuffer")
+        tell_source(mut s, mut rt.host, i, "l", list, "addsourcebuffer")
     }
     put_studio(rt.host, move s)
     made
@@ -330,9 +330,9 @@ pub fn MediaSource_remove_source_buffer(mut rt: js.Runtime, this: Handle, buffer
     s.feeds[f].updating = false
     s.feeds[f].stream = media.Stream.new()
     s.sources[k].feeds.retain({ x => x != f })
-    reopen(mut s, i)
+    begin_again(mut s, i)
     let list = s.sources[k].list
-    source_event(mut s, mut rt.host, i, "l", list, "removesourcebuffer")
+    tell_source(mut s, mut rt.host, i, "l", list, "removesourcebuffer")
     put_studio(rt.host, move s)
 }
 
@@ -344,7 +344,7 @@ pub fn MediaSource_end_of_stream(mut rt: js.Runtime, this: Handle, error: Option
     let i = s.sources[k].player
     s.sources[k].state = 2
     let ix = s.sources[k].ix
-    source_event(mut s, mut rt.host, i, "s", ix, "sourceended")
+    tell_source(mut s, mut rt.host, i, "s", ix, "sourceended")
     match error {
         .Some(why) => media_broken(mut s, mut rt.host, i, if why is .Network { 2 } else { 3 })
         .None => {
@@ -471,7 +471,7 @@ pub fn SourceBuffer_remove(mut rt: js.Runtime, this: Handle, start: f64, end: f6
         for at in s.feeds[f].lanes.clone() { s.players[i].file.lanes[at].forget(signed_micros(start), if end < 1e12 { signed_micros(end) } else { std.i64.MAX }) }
         resend_from(mut s, i, was)
         s.feeds[f].updating = true
-        for kind in ["updatestart", "update", "updateend"] { source_event(mut s, mut rt.host, i, "b", this.ix, kind) }
+        for kind in ["updatestart", "update", "updateend"] { tell_source(mut s, mut rt.host, i, "b", this.ix, kind) }
     }
     put_studio(rt.host, move s)
 }
