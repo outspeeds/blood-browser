@@ -1,0 +1,99 @@
+/// Getting pages on screen sooner: what a process does between the window's requests, and a report of where a load's
+/// time goes.
+namespace pagehost
+
+pub shareable extern service Pipe {
+    @target(os: "windows")
+    fn asked() -> i32 = "pagehost_asked";
+}
+
+/// What every page needs, asked for before there is an address.
+pub fn prepare(mut p: web.Page) { p.host.start_fonts() }
+
+/// Goes on with a page that is loading, or with getting ready for one, until the window asks for something. Says
+/// whether the page did anything.
+pub fn meanwhile(mut p: web.Page) -> bool needs { Pipe } {
+    let ran = false
+    if std.os.target() is .Windows {
+        while unfinished(p) && Pipe.asked() == 0 {
+            if p.pump(std.perf.now_ns() + 2_000_000) { ran = true }
+        }
+    }
+    ran
+}
+
+priv fn unfinished(p: web.Page) -> bool {
+    p.host.view.phase is .Requested | .Loading | .Interactive || p.host.font.phase is .Listing | .Indexing
+}
+
+/// At least this many colours are a picture with something on it. Plain blocks have fewer, smoothed letters more.
+priv const TELLING: u64 = 16
+
+pub fn tells(px: [u8]) -> bool {
+    let seen: Vec<u32> = []
+    let i: u64 = 0
+    while i + 4 <= px.len() {
+        let c = std.bytes.load_u32_le(px, i)
+        if !seen.contains(c) {
+            seen.push(c)
+            if seen.len() >= TELLING { return true }
+        }
+        i += 4
+    }
+    false
+}
+
+/// Opens a page as a window with a process at hand does, and says when things happened, in ms after the address came.
+priv fn load_report(move io: net.Handle, url: str) -> u8 needs { std.sys.Stdio } {
+    let p = web.Page.open(move io, web.PageOptions { scripts: true, visuals: true, observe_wait: true })
+    defer p.close()
+    p.host.o.timings = true
+    p.host.o.trace_turns = true
+    let born = std.perf.now_ns()
+    prepare(mut p)
+    // The window has such a process ready long before.
+    while std.perf.now_ns() < born + 700_000_000 { let _ = p.pump(born + 700_000_000) }
+    let t = std.perf.now_ns()
+    let opened = try { p.goto(url)? }
+    if opened is .Err(e) { std.sys.Stdio.eprintln("failed: ${e.message}"); return 1 }
+    std.sys.Stdio.eprintln("first answer ${ms(std.perf.now_ns() - t)}")
+    let next = t
+    let seen = false
+    let pictures: u64 = 0
+    while std.perf.now_ns() < t + 30_000_000_000 {
+        let _ = p.pump(std.perf.now_ns() + 12_000_000)
+        let at = std.perf.now_ns()
+        let over = !(p.host.view.phase is .Requested | .Loading | .Interactive)
+        if !seen && !web.awaits_styles(p) && (at >= next || over) {
+            let shot = try { p.screenshot(web.ShotOptions {})? }
+            pictures += 1
+            let done = std.perf.now_ns()
+            next = done + std.num.max(30_000_000, (done - at) * 2)
+            if move shot is .Ok(b) && tells(b.px) {
+                seen = true
+                std.sys.Stdio.eprintln("first picture ${ms(done - t)}, the ${pictures}. try, which took ${ms(done - at)}")
+            }
+        }
+        if over {
+            std.sys.Stdio.eprintln("finished ${ms(std.perf.now_ns() - t)}")
+            break
+        }
+    }
+    for i in 0..p.host.clock.names.len() {
+        if !p.host.clock.names[i].contains("#") { std.sys.Stdio.eprintln("spent ${p.host.clock.names[i]} ${ms(p.host.clock.us[i] * 1000)}") }
+    }
+    // wire.REQUEST.SERVER.SOCKET.RANK.PARALLEL.REUSED.RESUMED.CROSS.H2.HOPS.STEP, then ms after the address came.
+    let zero = std.u64.MAX
+    for x in p.host.clock.turns { if x.0.ends_with(".queue") { zero = std.num.min(zero, x.1) } }
+    for x in p.host.clock.turns { if x.1 >= zero { std.sys.Stdio.eprintln("${x.0} ${ms((x.1 - zero) * 1000)}") } }
+    0
+}
+
+test "letters tell, a plain page and a few blocks don't" {
+    let px = Vec.filled<u8>(4000, 255)
+    assert !tells(px)
+    for i in 0..15u64 { px[i * 4] = i.to_u8() }
+    assert tells(px)
+    px[0] = 255
+    assert !tells(px)
+}

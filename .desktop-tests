@@ -1,9 +1,2 @@
-pkg/engine/web/input_cursor_tests.blood
-pkg/net
-pkg/netio/shield_tests.blood
-pkg/netio/policy_tests.blood
-pkg/netio/jar_tests.blood
-pkg/netio/headers_tests.blood
-pkg/engine/web/shield.blood
-pkg/raster
-pkg/paint
+pkg/netio/names.blood
+pkg/netio/io_tests.blood

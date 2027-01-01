@@ -10,7 +10,7 @@ pub shareable extern service Windows {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, Windows, Lock } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Windows, Lock, Pipe } {
         let args = std.os.args()
         if lock(mut args) is .Some(code) { return code }
         let config = net.Config { allow_file: false, windows_roots: std.os.target() is .Windows }
@@ -32,7 +32,12 @@ pub fn main() -> u8 {
             let out = args[2].clone()
             return with_io(config, { move io => probe(move io, url, out) })
         }
-        std.sys.Stdio.eprintln("usage: pagehost serve [--block FILE] | pagehost probe URL OUT.png | pagehost probe-sandbox")
+        if args.len() == 2 && args[0] == "trace" {
+            let url = args[1].clone()
+            config.trace_transport = true
+            return with_io(config, { move io => load_report(move io, url) })
+        }
+        std.sys.Stdio.eprintln("usage: pagehost serve [--block FILE] | pagehost probe URL OUT.png | pagehost trace URL | pagehost probe-sandbox")
         2
     }
 }
@@ -185,13 +190,15 @@ pub fn next_gap(gap: u64, cost: u64, changed: bool, loading: bool) -> u64 {
 
 priv fn nothing() -> raster.Bitmap { raster.Bitmap { w: 0, h: 0, px: [] } }
 
-priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio, Pipe } fails { std.sys.IoError } {
     let p = web.Page.open(move io, web.PageOptions { scripts: true, visuals: true, observe_wait: true })
     defer p.close()
+    prepare(mut p)
     let shield = Shielding {}
     let d = Drawing { last: nothing(), stale: false, gap_ns: SHORTEST_GAP, next_ns: 0, opened_ns: 0 }
     let hand = Hand {}
     loop {
+        if meanwhile(mut p) { d.stale = true }
         let b = receive(32)?
         if b.len() != 32 { return 0 }
         let op = std.bytes.load_u32_le(b.view_of(), 0)
@@ -246,7 +253,10 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.I
             d.gap_ns = next_gap(d.gap_ns, done - now, changed, loading)
             d.next_ns = done + d.gap_ns
             d.stale = false
-            if op == 10 || changed {
+            // Nothing to see yet: look again soon, rather than let the first words wait their turn.
+            let empty = loading && !tells(shot.px)
+            if empty { d.next_ns = done + std.num.max(8 * MS, done - now) }
+            if op == 10 || changed && !empty {
                 p.host.paint_cache.reuse(std.mem.replace(mut d.last, move shot))
                 bitmap = raster.Bitmap { w: d.last.w, h: d.last.h, px: [] }
             } else { p.host.paint_cache.reuse(move shot) }
