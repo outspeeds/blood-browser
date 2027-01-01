@@ -354,7 +354,9 @@ int pagehost_list(unsigned char *into, size_t size) {
     WCHAR text[32];
     DWORD n = GetEnvironmentVariableW(L"PAGEHOST_LIST", text, 32);
     if (!n || n >= 32) return -1;
-    HANDLE h = (HANDLE)(ULONG_PTR)wcstoull(text, NULL, 10);
+    ULONG_PTR value = 0;
+    for (DWORD i = 0; i < n; i++) value = value * 10 + (text[i] - L'0');
+    HANDLE h = (HANDLE)value;
     if (!ReadFile(h, into, size > 65536 ? 65536 : (DWORD)size, &n, NULL)) return -1;
     return (int)n;
 }
