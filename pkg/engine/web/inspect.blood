@@ -231,6 +231,9 @@ pub fn Tools.close(move t: Tools) {
 @derive(Copy)
 pub struct Heap { pub ix: u32, pub doc: u32, priv back: u32, priv realm: u32 }
 
+/// How long a page may take over something a person did: a key, a click, a turn of the wheel, a new size.
+const USER_TASK_MS: u64 = 5_000
+
 /// Open the heap of document `doc`, making it when no script has run there yet. `None` when scripts
 /// are off or the heap can't be made. Each needs its `close_heap`; they don't nest.
 pub fn Page.open_heap(mut p: Page, doc: u32) -> Option<Heap> {
@@ -251,8 +254,8 @@ pub fn Page.open_heap(mut p: Page, doc: u32) -> Option<Heap> {
         return .None
     }
     // A client may take its time. What a person did must end. The heap has the page's state by now, `p.host` is a stand-in.
-    let o = (p.runtimes[0].host.o.live, p.runtimes[0].host.o.settle_ms)
-    p.runtimes[0].set_deadline(if o.0 { deadline_in(o.1) } else { 0 })
+    let person = p.runtimes[0].host.o.live
+    p.runtimes[0].set_deadline(if person { deadline_in(USER_TASK_MS) } else { 0 })
     // Nothing outside of the heap holds bare values now.
     p.runtimes[0].tidy()
     p.runtimes[0].no_gc += 1
