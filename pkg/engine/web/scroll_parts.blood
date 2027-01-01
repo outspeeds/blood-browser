@@ -105,6 +105,18 @@ priv fn paint_whole(mut p: Page) -> Parts fails { LoadError } {
     Parts { whole: true, live: true, parts: [Part { left: 0.0, top: 0.0, low: 0.0 - ANYWHERE, high: ANYWHERE, map: move map, box: 0, at }] }
 }
 
+/// A picture can be the first to need a font, so this may take another round.
+priv fn paint_riders(mut h: Host, near: base.Rect, asked: [paint.ApartBox]) -> Vec<paint.Apart> {
+    let got: Vec<paint.Apart> = []
+    for _round in 0..3 {
+        h.prepare_pictures(near)
+        paint_selection(mut h)
+        got = paint.render_apart(mut h.paint_cache, h.view.tree, h.doc, h.view.styles, mut h.db, h.pictures, h.o.scale, asked)
+        if !h.repaint_for_fonts() { break }
+    }
+    got
+}
+
 /// Everything about the page that the strips of `paint_flow` don't show.
 pub fn Page.take_apart(mut p: Page) -> Parts fails { LoadError } {
     let view = view_rect(p.host)
@@ -117,13 +129,7 @@ pub fn Page.take_apart(mut p: Page) -> Parts fails { LoadError } {
     let near = base.Rect { x: view.x, y: view.y - 2.0 * view.h, w: view.w, h: 5.0 * view.h }
     if !riders.is_empty() {
         let asked: Vec<paint.ApartBox> = [paint.ApartBox { box: r.box, low: r.low, high: r.high, limit: if r.fixed { view } else { near } } for r in riders]
-        let got: Vec<paint.Apart> = []
-        for _round in 0..3 {
-            p.host.prepare_pictures(near)
-            paint_selection(mut p.host)
-            got = paint.render_apart(mut p.host.paint_cache, p.host.view.tree, p.host.doc, p.host.view.styles, mut p.host.db, p.host.pictures, p.host.o.scale, asked)
-            if !p.host.repaint_for_fonts() { break }
-        }
+        let got = paint_riders(mut p.host, near, asked)
         let room = 3.0 * view.w * view.h
         for a in got { room -= a.at.w * a.at.h }
         if got.len() > MOST_PARTS || room < 0.0 { return paint_whole(mut p)? }

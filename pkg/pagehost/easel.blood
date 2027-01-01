@@ -26,6 +26,8 @@ pub struct Easel {
     /// Changes of the page's own get at most a third of the time, and less while they don't show.
     gap_ns: u64 = SHORTEST_GAP
     next_ns: u64 = 0
+    /// A page that had nothing to show yet is looked at again then.
+    blank_ns: u64 = 0
     far_ns: u64 = 0
 }
 
@@ -74,6 +76,7 @@ fn Easel.update(mut v: Easel, mut p: web.Page, r: Request, ran: bool) -> Scene f
     if url != v.url { v.url = move url; v.begin() }
     // Without its style sheets a page is a jumble, so wait a moment for them.
     if !v.ready && loading && web.awaits_styles(p) && now < v.opened_ns + 2000 * MS { return Scene {} }
+    if !v.ready && loading && now < v.blank_ns { return Scene {} }
     if r.op == REDRAW { v.board.forget(); v.prints.clear() }
     if r.op == HOVER { v.next_ns = std.num.min(v.next_ns, now + 2 * SHORTEST_GAP) }
     if ran || r.op != IDLE { v.dirty = true }
@@ -106,8 +109,17 @@ fn Easel.update(mut v: Easel, mut p: web.Page, r: Request, ran: bool) -> Scene f
         v.board.place(0, r.h, 0)
         v.ready = true
     } else {
+        let first = !v.ready
         v.board.place(std.num.max(y, 0).to_u32(), r.h, v.tall)
         v.paint_near(mut p, r, due, now, loading, mut s)?
+        // The window goes on showing what it had, until there's something to see or nothing more to come.
+        if first && loading && v.parts.parts.is_empty() && s.strips.all({ f => is_plain(strip_pixels(s, f)) }) {
+            v.ready = false
+            v.dirty = true
+            v.blank_ns = std.perf.now_ns() + 30 * MS
+            v.board.forget()
+            return Scene {}
+        }
         if r.op == IDLE && s.strips.is_empty() && !loading { v.paint_far(mut p, r, mut s)? }
         v.hurries = !loading && v.board.far(false, 1).is_some()
         if v.board.near(true).is_some() { v.dirty = true }
@@ -117,6 +129,21 @@ fn Easel.update(mut v: Easel, mut p: web.Page, r: Request, ran: bool) -> Scene f
     s.fresh = v.board.fresh
     v.board.fresh = false
     s
+}
+
+priv fn strip_pixels(s: Scene, f: Fresh) -> [u8] from { s } {
+    let px: [u8] = s.shots[f.shot].px
+    px[f.from..f.to]
+}
+
+/// Whether every pixel is the same, as on a page that has nothing to show yet.
+pub fn is_plain(px: [u8]) -> bool {
+    let i: u64 = 4
+    while i + 4 <= px.len() {
+        if std.bytes.load_u32_le(px, i) != std.bytes.load_u32_le(px, 0) { return false }
+        i += 4
+    }
+    true
 }
 
 /// Finds out which parts look different from what the window has.
@@ -184,4 +211,11 @@ test "drawing rests while the picture stays the same, and comes back at once" {
     assert next_gap(gap, 3 * MS, true, false) == SHORTEST_GAP
     assert next_gap(SHORTEST_GAP, 30 * MS, true, false) == 60 * MS
     assert next_gap(SHORTEST_GAP, 3 * MS, true, true) == 100 * MS
+}
+
+test "a picture of one colour is plain" {
+    let px = Vec.filled<u8>(64, 255)
+    assert is_plain(px) && is_plain([])
+    px[61] = 0
+    assert !is_plain(px)
 }

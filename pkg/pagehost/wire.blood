@@ -96,13 +96,15 @@ pub struct Flags {
     taken: bool = false
     /// Drop all strips from before.
     fresh: bool = false
+    /// The shape of the pointer, 0 for the same as before. Bits 8 to 15, in every answer.
+    cursor: u32 = 0
 }
 
 pub fn Flags.word(f: Flags) -> u32 {
     let out: u32 = 0
     let bit: u32 = 1
     for on in [f.back, f.forward, f.loading, f.more, f.taken, f.fresh] { if on { out |= bit }; bit *= 2 }
-    out
+    out | (f.cursor & 255) << 8
 }
 
 /// Everything of an answer but the pixels. `news` tells which parts come with theirs.
@@ -133,10 +135,7 @@ pub fn words_of(s: Scene, flags: Flags, parts: web.Parts, news: [bool], scale: f
 priv fn send(b: std.bytes.Bytes, s: Scene, parts: web.Parts, news: [bool]) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out(b.view_of())?
     for i in 0..parts.parts.len() { if news[i] { std.sys.Stdio.write_out(parts.parts[i].map.px.view_of())? } }
-    for f in s.strips {
-        let px: [u8] = s.shots[f.shot].px
-        std.sys.Stdio.write_out(px[f.from..f.to])?
-    }
+    for f in s.strips { std.sys.Stdio.write_out(strip_pixels(s, f))? }
 }
 
 test "a request is read in page points, and nonsense is refused" {
@@ -155,9 +154,9 @@ test "a request is read in page points, and nonsense is refused" {
 test "an answer says how long it is" {
     let s = Scene { w: 2, h: 2, y: 3, room: 9, rows: 256, kept: Span { from: 1, to: 4 }, shots: [raster.Bitmap { w: 2, h: 1, px: Vec.filled<u8>(8, 1) }]
         strips: [Fresh { at: 2, rows: 1, shot: 0, from: 0, to: 8 }] }
-    let b = words_of(s, Flags { back: true, loading: true, fresh: true }, web.Parts { places: [web.WheelPlace { at: base.Rect { x: 1.0, y: 2.0, w: 3.0, h: 4.0 } }] }, [], 2.0, "a.b", "hi", "")
+    let b = words_of(s, Flags { back: true, loading: true, fresh: true, cursor: 3 }, web.Parts { places: [web.WheelPlace { at: base.Rect { x: 1.0, y: 2.0, w: 3.0, h: 4.0 } }] }, [], 2.0, "a.b", "hi", "")
     let word: Vec<u32> = [std.bytes.load_u32_le(b.view_of(), i * 4) for i in 0..HEAD]
     assert word[0].to_u64() == b.len() - HEAD * 4 + 8
-    assert word[1] == 37 && word[4] == 3 && word[5] == 9 && word[9] == 1 && word[11] == 1 && word[12] == 3
+    assert word[1] == 37 + 3 * 256 && word[4] == 3 && word[5] == 9 && word[9] == 1 && word[11] == 1 && word[12] == 3
     assert std.bytes.load_u32_le(b.view_of(), 64 + 5 + 4) == 4
 }
