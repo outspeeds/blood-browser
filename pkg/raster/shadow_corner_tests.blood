@@ -1,0 +1,83 @@
+namespace raster
+
+/// The plain way to take a corner out of a row, which `Corner.cut` must match to the last bit.
+priv fn wedge(k: Kernel, mut row: [f32], origin: i32, y: i32, x0: f32, y0: f32, sx: f32, sy: f32, rad: base.Size, stride: i32) {
+    let w = rad.w * sx
+    let h = rad.h * sy
+    if w == 0.0 || h == 0.0 { return }
+    let reach = k.r.to_f32()
+    let fy = y.to_f32()
+    let lo = max32(fy - reach, min32(y0, y0 + h))
+    let hi = min32(fy + reach + 1.0, max32(y0, y0 + h))
+    if hi <= lo { return }
+    let end = origin + row.len().to_i32()
+    let a = imax(origin, to_px(min32(x0, x0 + w).floor()) - k.r)
+    let b = imin(end, to_px(max32(x0, x0 + w).ceil()) + k.r)
+    if a >= b { return }
+    let step = max32(0.25, (hi - lo) / 32.0)
+    let sparse: Vec<f32> = if stride > 1 { Vec.filled(((b - a - 1) / stride + 2).to_u64(), 0.0) } else { [] }
+    let from = lo
+    for _ in 0..34 {
+        if from >= hi { break }
+        let to = min32(hi, from + step)
+        let weight = 255.0 * (k.cdf(to - fy) - k.cdf(from - fy))
+        let v = 1.0 - ((from + to) * 0.5 - y0) / h
+        let edge = x0 + w * (1.0 - max32(0.0, 1.0 - v * v).sqrt())
+        let l = min32(edge, x0)
+        let r = max32(edge, x0)
+        if stride > 1 {
+            for i in 0..sparse.len() {
+                let x = (a + i.to_i32() * stride).to_f32()
+                sparse[i] += weight * (k.cdf(r - x) - k.cdf(l - x))
+            }
+        } else {
+            for i in 0..(b - a).to_u32() {
+                let x = a + i.to_i32()
+                row[(x - origin).to_u64()] -= weight * (k.cdf(r - x.to_f32()) - k.cdf(l - x.to_f32()))
+            }
+        }
+        from = to
+    }
+    if stride > 1 {
+        for i in 0..(b - a).to_u64() {
+            let at = i / stride.to_u64()
+            let part = (i % stride.to_u64()).to_f32() / stride.to_f32()
+            row[(a - origin).to_u64() + i] -= sparse[at] + (sparse[at + 1] - sparse[at]) * part
+        }
+    }
+}
+
+test "a corner cut eight columns at a time is the same to the last bit" {
+    for sigma in [0.7f32, 1.5, 4.0, 11.3, 20.0, 64.0] {
+        let k = kernel(sigma)
+        for stride in [1i32, corner_stride(k)] {
+            let back = k.backwards(stride)
+            for rad in [0.4f32, 3.0, 12.0, 90.5] {
+                for x0 in [20.25f32, 1037.6, 3.0] {
+                    for sx in [1.0f32, -1.0, 1.25] {
+                        for origin in [-40i32, 17, 1000] {
+                            let len: u64 = 133
+                            let size = base.Size { w: rad, h: rad * 0.8 }
+                            let got: Vec<Corner> = []
+                            if corner(k, back, origin, len, x0, 204.3, sx, 0.0 - sx, size, stride) is .Some(c) { got.push(move c) }
+                            for y in 190i32..215 {
+                                let want: Vec<f32> = [(i % 200).to_f32() for i in 0..len]
+                                let row = want.clone()
+                                wedge(k, mut want, origin, y, x0, 204.3, sx, 0.0 - sx, size, stride)
+                                for c in mut got { c.cut(k, back, mut row, origin, y) }
+                                for i in 0..len { assert row[i].to_bits() == want[i].to_bits() }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "coverage is rounded as one number at a time is" {
+    let row: Vec<f32> = [-3.0, -0.5, -0.2, 0.0, 0.49, 0.5, 1.49999, 1.5, 2.5, 126.5, 127.49, 254.4, 254.5, 255.0, 255.49, 255.6, 300.0, 7.0]
+    let cov: Vec<u8> = Vec.filled(row.len(), 9)
+    to_coverage(row, mut cov)
+    for i in 0..row.len() { assert cov[i] == (row[i] + 0.5).to_u8() }
+}
