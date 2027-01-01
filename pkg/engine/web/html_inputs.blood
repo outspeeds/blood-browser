@@ -183,7 +183,7 @@ priv fn field_set(mut h: Host, n: base.NodeId, move v: str, changed: bool) {
         h.html_api.data[i].end = end
         h.html_api.data[i].direction = "none"
     }
-    if changed || h.html_api.data[i].user_edited || h.html_api.data[i].bad_input { h.doc.note_state(n) }
+    if changed || h.html_api.data[i].user_edited || h.html_api.data[i].bad_input { h.doc.note_state(n, false, dom.SEES_REST) }
     h.html_api.data[i].dirty = true
     h.html_api.data[i].user_edited = false
     h.html_api.data[i].bad_input = false

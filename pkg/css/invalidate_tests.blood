@@ -525,6 +525,35 @@ test "a hovered element concerns those inside of it by the name that the rule gi
     assert computed_text(st,cell,.None,"height") == "auto"
 }
 
+test "hovering and typing leave alone what only the focus changes" {
+    let d = dom.Document.new()
+    let x = d.create_element("main")
+    let field = d.create_element("input")
+    let cell = d.create_element("i")
+    d.append(d.root,x)
+    d.append(x,field)
+    d.append(x,cell)
+    let e = Engine.new(Media {})
+    e.set_sheets([parse_sheet(":focus-visible ~ i { width:5px } .a:focus-within i { height:6px } :checked ~ i { order:7 }","")])
+    let st = e.style_all(mut d)
+    d.log_mutations = true
+    e.explaining = true
+    let _ = e.explain(mut st)
+    d.nodes[x.ix].flags |= dom.F_HOVER
+    d.note_state(x,true,dom.SEES_HOVER)
+    e.restyle(mut d,mut st)
+    // Nobody was picked by name.
+    assert e.explain(mut st).1 == [0u64,0,0,0,1]
+    d.nodes[field.ix].flags |= dom.F_FOCUS
+    d.note_state(field,true,dom.SEES_FOCUS)
+    e.restyle(mut d,mut st)
+    assert computed_text(st,cell,.None,"width") == "5px" && computed_text(st,cell,.None,"order") == "0"
+    d.nodes[field.ix].flags |= dom.F_CHECKED
+    d.note_state(field,false,dom.SEES_REST)
+    e.restyle(mut d,mut st)
+    assert computed_text(st,cell,.None,"width") == "5px" && computed_text(st,cell,.None,"order") == "7"
+}
+
 test "a text change before it does not hide from the slots that a child of the host came or went" {
     let d = dom.Document.new()
     let host = d.create_element("div")

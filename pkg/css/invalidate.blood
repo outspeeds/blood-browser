@@ -23,9 +23,19 @@ priv fn may_escape(m:Escapes, name:str) -> bool {
     }
     true
 }
-/// Attributes that a pseudo-class reads. STATE stands for everything that isn't an attribute:
-/// focus, hover, checkedness, `:defined` and the like, which the DOM logs as `Change.State`.
+/// Attributes that a pseudo-class reads. These stand for everything that isn't an attribute, which the DOM
+/// logs as `Change.State`: hovering and pressing, the focus, and checkedness, `:defined` and the like.
+/// Apart, because a page has the first all the time and often has rules about the second for most elements.
+priv const HOVERS: str = ":hovers"
+priv const FOCUSES: str = ":focuses"
 priv const STATE: str = ":state"
+priv fn state_names(sees:u8) -> Vec<str> {
+    let out:Vec<str> = []
+    if sees & dom.SEES_HOVER != 0 { out.push(HOVERS) }
+    if sees & dom.SEES_FOCUS != 0 { out.push(FOCUSES) }
+    if sees & dom.SEES_REST != 0 { out.push(STATE) }
+    out
+}
 /// The name under which `reads` has who looks at the focus, hovering or pressing of elements with this one:
 /// `tr:hover td` is nothing to a hovered <main>.
 priv fn state_on(name:u32) -> u32 { hash_lower(STATE) ^ name.wrapping_mul(31) }
@@ -45,7 +55,9 @@ priv fn collect_reads(mut m:Vec<str>, k:u16) {
         kw.DIR => add_all(mut m,["dir","type","value"])
         kw.PART => add_all(mut m,["part","exportparts"])
         kw.HAS_SLOTTED => add_all(mut m,["slot","name"])
-        kw.HOVER | kw.ACTIVE | kw.FOCUS | kw.FOCUS_VISIBLE | kw.FOCUS_WITHIN | kw.DEFINED | kw.POPOVER_OPEN | kw.MODAL => add_all(mut m,[STATE])
+        kw.HOVER | kw.ACTIVE => add_all(mut m,[HOVERS])
+        kw.FOCUS | kw.FOCUS_VISIBLE | kw.FOCUS_WITHIN => add_all(mut m,[FOCUSES])
+        kw.DEFINED | kw.POPOVER_OPEN | kw.MODAL => add_all(mut m,[STATE])
         _ => {}
     }
 }
@@ -429,7 +441,9 @@ priv fn names_of(d:dom.Document, n:base.NodeId, mut out:Set<u32>) {
     if el.id != base.NO_ATOM { out.insert(hash_lower(d.atoms.text(el.id))) }
     for cl in el.classes { out.insert(hash_lower(d.atoms.text(cl))) }
     for at in el.attrs { out.insert(hash_lower(d.atoms.text(at.name))) }
-    if el.flags & (dom.F_HOVER | dom.F_FOCUS | dom.F_ACTIVE | dom.F_POPOVER_OPEN | dom.F_MODAL | dom.F_CHECKED | dom.F_CHECKED_DIRTY) != 0 || d.mixed.contains(n.ix) { let _ = out.insert(hash_lower(STATE)) }
+    if el.flags & (dom.F_HOVER | dom.F_ACTIVE) != 0 { let _ = out.insert(hash_lower(HOVERS)) }
+    if el.flags & dom.F_FOCUS != 0 { let _ = out.insert(hash_lower(FOCUSES)) }
+    if el.flags & (dom.F_POPOVER_OPEN | dom.F_MODAL | dom.F_CHECKED | dom.F_CHECKED_DIRTY) != 0 || d.mixed.contains(n.ix) { let _ = out.insert(hash_lower(STATE)) }
 }
 
 /// The names of a subtree, and of its shadow trees: the focus shows through those.
@@ -462,7 +476,7 @@ priv fn concerned(e:Engine, d:dom.Document, changes:[dom.Change]) -> Concerned {
                     if d.attr(target,name) is .Some(v) { word_names(v,mut names) }
                 }
             }
-            .State { .. } => names.insert(hash_lower(STATE))
+            .State { sees,.. } => for name in state_names(sees) { names.insert(hash_lower(name)) }
             .Text { .. } => structural = true
             .Children { added,removed,.. } => {
                 structural = true
@@ -621,10 +635,10 @@ priv fn change_root(e:Engine, d:dom.Document, c:dom.Change, w:Concerned, mut tur
                 if name == base.atom.SLOT && d.at(up).shadow.is_some() { n = up }
             }
         }
-        .State { target,.. } => {
+        .State { target,sees,.. } => {
             n = target
             turns = false
-            family = may_escape(e.escapes,STATE)
+            family = state_names(sees).any({ name => may_escape(e.escapes,name) })
         }
         .Text { target,.. } => n = d.at(target).parent
         .Children { target,.. } => n = target
@@ -779,14 +793,16 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
                 if !(ns is .None) || !attr_names(d,target,name,old,mut names) { deep = true; plan.why |= W_MEANING }
                 if name == base.atom.SRCSET && d.is_element(target,base.atom.SOURCE) { deep = true }
             }
-            .State { target,.. } => {
+            .State { target,sees,.. } => {
                 plan.forced.insert(target.ix)
                 here = target
                 if d.at(target).shadow.is_some() { deep = true; plan.why |= W_HOST }
-                let own:Set<u32> = Set.new()
-                names_of(d,target,mut own)
-                for name in own.items_view() { names.insert(state_on(name)) }
-                names.insert(hash_lower(STATE))
+                if sees & (dom.SEES_HOVER | dom.SEES_FOCUS) != 0 {
+                    let own:Set<u32> = Set.new()
+                    names_of(d,target,mut own)
+                    for name in own.items_view() { names.insert(state_on(name)) }
+                }
+                for name in state_names(sees) { names.insert(hash_lower(name)) }
             }
             .Text { target,.. } => { here = d.at(target).parent; structural = true }
             .Children { target,added,.. } => {

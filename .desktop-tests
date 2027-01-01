@@ -7,3 +7,5 @@ pkg/netio/headers_tests.blood
 pkg/engine/web/shield.blood
 pkg/raster
 pkg/paint
+pkg/css/invalidate_tests.blood
+pkg/css/restyle_fuzz_tests.blood
