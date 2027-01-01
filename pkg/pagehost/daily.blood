@@ -352,10 +352,10 @@ test "links and scripts open tabs after a click, and only then" {
     defer p.close()
     let d = Daily.start(mut p)
     let _ = p.set_content("""
-        <a id=l target=_blank href='/two?a=1&b=2'>two</a><button id=b onclick="w = open('/three', '', 'noopener')">three</button>
-        <button id=c onclick="w = open(''); w.location = '/four'; w.location = '/five'">four</button>
-        <button id=e onclick="w = open('/six'); again = open('/seven')">six</button>
-        <form target=_blank action='/find'><input name=q value=x><button id=f>go</button></form><script>var w = open('/ad'), again</script>
+        <a id=l target=_blank href='/two?a=1&b=2'>two</a><button id=b onclick="w = window.open('/three', '', 'noopener')">three</button>
+        <button id=c onclick="w = window.open(''); w.location = '/four'; w.location = '/five'">four</button>
+        <button id=e onclick="w = window.open('/six'); again = window.open('/seven')">six</button>
+        <form target=_blank action='/find'><input name=q value=x><button id=f>go</button></form><script>var w = window.open('/ad'), again</script>
         """, "https://a.test/one")
     let _ = p.evaluate("l.click()")?
     assert heard(mut p, mut d) == "blocked {\"url\":\"https://a.test/ad\"} blocked {\"url\":\"https://a.test/two?a=1&b=2\"}"
