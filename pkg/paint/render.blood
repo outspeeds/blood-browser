@@ -94,9 +94,10 @@ pub fn render_with(mut cache: Cache, tree: layout.Tree, doc: dom.Document, style
 }
 
 /// Fast invariant fingerprint for reusing `Scene` across top-level scroll frames.
-/// Returns `0` when caching is unsafe (synthetic fixtures with `doc.version == 0` or active animations).
+/// Returns `0` for synthetic fixtures with `doc.version == 0`. Animations need no care: each of their samples is a new
+/// style pass, and `scene_for` drops the scene then.
 priv fn scene_cache_key(tree: layout.Tree, doc: dom.Document, styles: css.Styles) -> u64 {
-    if doc.version == 0 || styles.motion != 0 { return 0 }
+    if doc.version == 0 { return 0 }
     let h: u64 = 0x9E37_79B9_7F4A_7C15
     h = (h ^ doc.version).wrapping_mul(0xBF58_476D_1CE4_E5B9)
     h = (h ^ doc.root.ix.to_u64()).wrapping_mul(0xBF58_476D_1CE4_E5B9)

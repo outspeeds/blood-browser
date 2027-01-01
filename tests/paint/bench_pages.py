@@ -70,7 +70,12 @@ def image_page(r):
 .sky{{height:90px;background:linear-gradient(160deg,#3a6df0,#9fd0ff 60%,#fff)}}</style>{''.join(cells)}'''
 
 
+def hover_page(r):
+    """The article with a transition on its links, as most sites have: nothing moves until the pointer does."""
+    return text_page(r).replace('</style>', 'a{transition:color .1s}</style>', 1)
+
+
 out = pathlib.Path(sys.argv[1])
 out.mkdir(parents=True, exist_ok=True)
-for name, make in (('text', text_page), ('shadows', shadow_page), ('images', image_page)):
+for name, make in (('text', text_page), ('shadows', shadow_page), ('images', image_page), ('hover', hover_page)):
     (out / f'{name}.html').write_text(make(random.Random(7)), encoding='utf-8', newline='\n')

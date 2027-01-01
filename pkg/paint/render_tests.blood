@@ -442,7 +442,7 @@ test "the letter at a position in text that isn't all valid" {
     assert letter_at(b, 10) == 0xFFFD && letter_at(b, 11) == 0xFFFD && letter_at(b, 12) == 32
 }
 
-test "scene cache key invalidates on viewport, motion, scroll, and awake changes" {
+test "scene cache key invalidates on viewport, scroll, and awake changes, and style passes drop the scene" {
     let pg = page(80.0, 60.0)
     let b = add_box(mut pg, 1, "div", rect(4.0, 4.0, 20.0, 20.0), rgb(200, 30, 40))
     // Synthetic doc.version == 0 never caches.
@@ -463,10 +463,8 @@ test "scene cache key invalidates on viewport, motion, scroll, and awake changes
     pg.t.all_awake = false
     let k_awake = scene_cache_key(pg.t, pg.d, pg.s)
     assert k_awake != 0 && k_awake != k_scroll
-    // Active motion disables scene caching.
+    // A page that only has a transition somewhere keeps its scene too.
     pg.s.motion = 1
-    assert scene_cache_key(pg.t, pg.d, pg.s) == 0
-    pg.s.motion = 0
 
     // Reusing cached Scene across two renders produces identical pixels once armed via scene_for.
     let cache = Cache.new()
@@ -476,6 +474,12 @@ test "scene cache key invalidates on viewport, motion, scroll, and awake changes
     assert cache.cached_scene.is_some()
     let second = render_with(mut cache, pg.t, pg.d, pg.s, mut pg.db, pg.im, o)
     assert second.px == first.px
+    // What an animation changes comes with a new style pass.
+    pg.s.pool[b].opacity = 0.5
+    cache.scene_for(0, 2)
+    assert cache.cached_scene.is_none()
+    let third = render_with(mut cache, pg.t, pg.d, pg.s, mut pg.db, pg.im, o)
+    assert third.px != first.px && third.px == render(pg.t, pg.d, pg.s, mut pg.db, pg.im, o).px
 }
 
 test "render_with keeps same-page image relayout consistent with fresh paint" {
