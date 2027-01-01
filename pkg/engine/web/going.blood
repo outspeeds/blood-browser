@@ -1,0 +1,125 @@
+/// A tab on its way: the page stays and works until the next one answers. A link to a file, an answer without
+/// content and a stop leave it as it was. Only for a person's window (`Tools.person`).
+namespace web
+
+priv const API_GOING: u32 = 0x474f494e
+/// `View.refresh` holds where the page goes, with a delay that never passes.
+priv const GOING: f64 = 1.0e18
+
+/// The request for the next page, and its address.
+pub fn Host.going(h: Host) -> Option<(net.ReqId, str)> {
+    let .Some(to) = frame_view(h, 0).refresh else { return .None }
+    if to.0 != GOING { return .None }
+    let id: Option<u64> = .None
+    h.loads.for_each { k, q => if q.what is .Bound { api, .. } && api == API_GOING { id = .Some(k) } }
+    if id is .Some(raw) { .Some((net.ReqId { raw }, to.1.clone())) } else { .None }
+}
+
+priv fn stop_going(mut h: Host) {
+    let ids: Vec<u64> = []
+    h.loads.for_each { k, q => if q.what is .Bound { api, .. } && api == API_GOING { ids.push(k) } }
+    for raw in ids { h.io.cancel(net.ReqId { raw }); let _ = finish_load(mut h, raw) }
+    if h.view.refresh is .Some(to) && to.0 == GOING { h.view.refresh = .None; h.view.arrival = .Auto }
+}
+
+/// Whether the current document, a tab's, can wait for its successor.
+priv fn can_wait(p: Page, url: str) -> bool {
+    p.host.tools.person() && p.host.at == 0 && !(p.host.view.phase is .Empty | .Requested) && !(p.host.view.arrival is .Traverse)
+        && (url.starts_with("https://") || url.starts_with("http://"))
+}
+
+priv fn start_going(mut p: Page, url: str, source: NavigationSource, move form: Option<net.Request>) {
+    let how = p.host.view.arrival
+    stop_going(mut p.host)
+    p.host.view.refresh = .Some((GOING, base.own(url), source.clone()))
+    p.host.view.arrival = how
+    let req = match move form {
+        .Some(f) => move f
+        .None => net.Request { url: base.own(url), dest: .Document, mode: .Navigate, stream: true, referrer: source.url.clone(), referer_policy: source.policy.clone() }
+    }
+    let token = ((now() - p.host.io.epoch_ns) / 1_000_000).to_u32()
+    let id = if service_route(mut p.host, req) != NO_SLOT { p.host.start_control_navigation(move req) } else { start_page(mut p.host, move req) }
+    p.host.loads.insert(id.raw, Pending { doc: p.host.at, what: .Bound { api: API_GOING, token } })
+    p.host.active += 1
+}
+
+/// Something came for the next page.
+priv fn going_event(mut p: Page, move e: BoundEvent) {
+    let raw = event_id(e.event)
+    let .Some(to) = frame_view(p.host, 0).refresh.clone() else { return }
+    if to.0 != GOING || p.host.at != 0 { return }
+    let BoundEvent { token, event, .. } = move e
+    let start_ns = p.host.io.epoch_ns + token.to_u64() * 1_000_000
+    match move event {
+        .Head { head, .. } => {
+            if head.status is 204 | 205 { stop_going(mut p.host); return }
+            if offer_file(mut p.host, head) { stop_going(mut p.host); return }
+            // What follows this head may be here already.
+            let rest: Vec<net.Event> = []
+            let all = std.mem.take(mut p.host.bound)
+            for b in move all {
+                if b.api != API_GOING || event_id(b.event) != raw { p.host.bound.push(move b); continue }
+                let BoundEvent { event, .. } = move b
+                rest.push(move event)
+            }
+            rest.append_move(std.mem.take(mut p.host.backlog))
+            arrive(mut p, raw, to.1)
+            p.host.view.referrer = head.navigation_referrer.clone() ?? document_referrer_policy(to.2.url, to.1, to.2.policy)
+            p.host.commit_control_navigation(raw)
+            p.host.timing_control_navigation(raw, net.Request { url: to.1.clone(), dest: .Document, mode: .Navigate }, start_ns)
+            p.host.loads.insert(raw, Pending { doc: p.host.at, what: .Document })
+            p.host.active += 1
+            p.host.on_event(.Head { id: net.ReqId { raw }, head: move head })
+            p.host.backlog.append_move(move rest)
+        }
+        .Failed { kind, message, .. } => {
+            arrive(mut p, raw, to.1)
+            p.host.view.phase = .Failed
+            p.host.view.error = .Some(LoadError { kind: .Net(kind), message: move message })
+        }
+        _ => {}
+    }
+}
+
+/// The page before goes, and an empty one is there for what comes.
+priv fn arrive(mut p: Page, raw: u64, url: str) {
+    let _ = finish_load(mut p.host, raw)
+    p.host.view.refresh = .None
+    restart_window(mut p, url)
+    p.host.clock.start()
+    p.host.view.phase = .Requested
+    p.host.view.referer_policy = ""
+    p.host.doc.url = base.own(url)
+    // How often this tab got another page.
+    p.host.tools.windows = p.host.tools.windows.wrapping_add(1)
+}
+
+/// What a browser saves instead of showing. True when it was one, which waits in `Tools.downloads` now.
+priv fn offer_file(mut h: Host, head: net.Head) -> bool {
+    let how = header(head, "content-disposition").trim()
+    let attached = std.text.eq_ignore_ascii_case(how[..how.find(";") ?? how.len()].trim(), "attachment")
+    if !attached && !net.download_type(head.headers) || head.status < 200 || head.status > 299 { return false }
+    if h.tools.downloads.len() < 128 { h.tools.downloads.push((head.url.clone(), file_name(head, head.url), .None)) }
+    true
+}
+
+/// Like `goto`, without waiting for the answer: whoever pumps the page sees it come or fail.
+pub fn Page.set_out(mut p: Page, url: str) fails { LoadError } {
+    let target = absolute(url)?
+    p.hops = 0
+    p.host.view.arrival = .Auto
+    if can_wait(p, target) { start_going(mut p, target, NavigationSource {}, .None); return }
+    stop_going(mut p.host)
+    if p.host.view.phase is .Empty { journal_begin(mut p.host, p.host.at, target, .None) } else { restart_window(mut p, target) }
+    p.host.navigate(target, "")
+}
+
+/// Stop going elsewhere, or else loading what shows.
+pub fn Page.stop(mut p: Page) {
+    if p.host.going().is_some() { stop_going(mut p.host); return }
+    if p.host.view.phase is .Requested | .Empty { stop_document(mut p.host); return }
+    if p.open_heap(p.top) is .Some(heap) {
+        Window_stop(mut p.runtimes[heap.ix])
+        p.close_heap(heap)
+    } else { stop_document(mut p.host) }
+}

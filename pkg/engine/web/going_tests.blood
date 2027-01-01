@@ -1,0 +1,86 @@
+namespace web
+
+priv fn going_answer(mut p: Page, id: net.ReqId, url: str, status: u16, headers: Vec<(str, str)>, body: str) {
+    let list: Vec<net.Header> = []
+    for x in headers { list.push(net.Header { name: x.0.clone(), value: x.1.clone() }) }
+    p.host.on_event(.Head { id, head: net.Head { url: base.own(url), status, status_text: "", protocol: "h2", redirected: false, headers: move list } })
+    if !body.is_empty() { p.host.on_event(.Data { id, bytes: std.bytes.of_str(body) }) }
+    p.host.on_event(.Done { id, bytes: [] })
+}
+
+priv fn turn(mut p: Page) { let _ = p.pump(deadline_in(30)) }
+
+test "going: a page stays until the next one answers, and a file leaves it there" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    p.host.tools.held()
+    let _ = p.set_content("<title>one</title><p>here", "https://a.test/one")
+    p.set_out("https://a.test/file.zip")?
+    let .Some(to) = p.host.going() else { assert false; return }
+    assert to.1 == "https://a.test/file.zip" && p.title() == "one"
+    going_answer(mut p, to.0, "https://a.test/file.zip", 200, [("content-type", "application/zip")], "PK")
+    for _ in 0..4 { turn(mut p) }
+    assert p.host.going().is_none() && p.title() == "one" && p.evaluate("document.body.textContent")? == "\"here\""
+    assert p.host.tools.downloads.len() == 1 && p.host.tools.downloads[0].0 == "https://a.test/file.zip" && p.host.tools.downloads[0].1 == "file.zip"
+    p.set_out("https://a.test/none")?
+    let .Some(none) = p.host.going() else { assert false; return }
+    going_answer(mut p, none.0, "https://a.test/none", 204, [], "")
+    for _ in 0..4 { turn(mut p) }
+    assert p.host.going().is_none() && p.title() == "one"
+    p.set_out("https://a.test/never")?
+    p.stop()
+    assert p.host.going().is_none() && p.title() == "one"
+}
+
+test "going: a script's link leads on, and back is there" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    p.host.tools.held()
+    let _ = p.set_content("<title>one</title><p>here", "https://a.test/one")
+    p.wait(.Load, 1000)?
+    let _ = p.evaluate("location.href = '/two#x'; 1")?
+    turn(mut p)
+    let .Some(to) = p.host.going() else { assert false; return }
+    assert to.1 == "https://a.test/two#x" && p.title() == "one"
+    going_answer(mut p, to.0, "https://a.test/two", 200, [("content-type", "text/html")], "<title>two</title><script>from = document.referrer</script>")
+    for _ in 0..6 { turn(mut p) }
+    assert p.title() == "two" && p.host.doc.url == "https://a.test/two#x" && p.evaluate("from")? == "\"https://a.test/one\""
+    let (entries, at) = p.host.page_history(0)
+    assert entries.len() == 2 && at == 1
+    let _ = p.evaluate("location.href = 'https://gone.test/'; 1")?
+    turn(mut p)
+    let .Some(gone) = p.host.going() else { assert false; return }
+    p.host.on_event(.Failed { id: gone.0, kind: .Dns, message: "no such place" })
+    for _ in 0..4 { turn(mut p) }
+    assert p.host.view.error is .Some(e) && e.message == "no such place" && p.host.doc.url == "https://gone.test/"
+}
+
+priv fn named_head(how: str) -> net.Head {
+    net.Head { url: "", status: 200, status_text: "", protocol: "", redirected: false, headers: [net.Header { name: "content-disposition", value: base.own(how) }] }
+}
+
+test "saving: names are only names" {
+    assert file_name(named_head("attachment; filename=\"a; \\\"b\\\".txt\"; size=3"), "") == "a; _b_.txt"
+    assert file_name(named_head("attachment; filename=x.txt; filename*=UTF-8''na%C3%AFve.txt"), "") == "naïve.txt"
+    assert file_name(named_head("inline"), "https://a.test/dir/r%C3%A9sum%C3%A9.pdf?x=1") == "résumé.pdf"
+    assert tidy_name("../../etc/passwd") == ".._.._etc_passwd" && tidy_name("a.txt:evil") == "a.txt_evil" && tidy_name("con.txt") == "_con.txt" && tidy_name("x.exe. .") == "x.exe"
+    assert tidy_name("photo\u{202e}gpj.exe") == "photogpj.exe" && tidy_name("") == "download" && tidy_name("console") == "console"
+}
+
+test "saving: a file comes in order and its end last, also when the page goes" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    p.host.tools.held()
+    let _ = p.set_content("<p>x", "https://a.test/")
+    let key = p.host.save("https://a.test/big.bin")
+    let id = net.ReqId { raw: key.to_u64() }
+    p.host.on_event(.Head { id, head: net.Head { url: "https://a.test/big.bin", status: 200, status_text: "", protocol: "h2", redirected: false, headers: [net.Header { name: "content-length", value: "4" }] } })
+    p.host.on_event(.Data { id, bytes: std.bytes.of_str("ab") })
+    let _ = p.set_content("<p>y", "https://b.test/")
+    p.host.on_event(.Data { id, bytes: std.bytes.of_str("cd") })
+    p.host.on_event(.Done { id, bytes: [] })
+    let all = p.host.take_saved()
+    assert all.len() == 4 && all.all({ x => x.0 == key })
+    assert all[0].1 is .Head { size } && size == .Some(4u64) && all[1].1 is .Piece(a) && a == std.bytes.of_str("ab") && all[2].1 is .Piece(b) && b == std.bytes.of_str("cd") && all[3].1 is .End(why) && why == ""
+    assert p.host.take_saved().is_empty()
+}

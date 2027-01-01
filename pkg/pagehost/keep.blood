@@ -9,8 +9,15 @@ namespace pagehost
 pub const GATHER: u32 = 100
 pub const MERGE: u32 = 101
 pub const NEED: u32 = 102
+/// Begin a file: {"id","folder","name","url"}. Each of these three gives `saved` {"id","path","state"}, whose
+/// state is running, done or failed.
+pub const SAVE: u32 = 103
+/// A page's `piece`, to add to its file.
+pub const PIECE_OF: u32 = 104
+/// {"id","ok"}: the file is whole and gets its name, or it goes.
+pub const CLOSE: u32 = 105
 pub const FORGET: u32 = 106
-pub const KEEPER_OPS: str = "50 100 101 102 106"
+pub const KEEPER_OPS: str = "50 100 101 102 103 104 105 106"
 
 /// See `apps/desktop/keep.c`.
 pub shareable extern service Keeping {
@@ -22,13 +29,29 @@ pub shareable extern service Keeping {
     fn enter() -> i32 = "pagehost_keep_enter";
     @target(os: "windows")
     fn leave() -> i32 = "pagehost_keep_leave";
+    /// Mark a file as one from the internet, and give it its name unless another has it.
+    @target(os: "windows")
+    fn finish(from: [u8], to: [u8]) -> i32 = "pagehost_finish_file";
 }
 
 pub struct Keeper {
     folder: str
     /// Cookies without a date end with the window, as in other browsers.
     session: Vec<net.Cookie> = []
+    files: Vec<Incoming> = []
 }
+
+/// A file that isn't whole yet. Until then its name ends in `.part`, so nobody opens it by mistake.
+pub struct Incoming { id: str, folder: str, name: str, part: str }
+
+@derive(std.Json)
+priv struct Saving { id: str, folder: str, name: str, url: str }
+@derive(std.Json)
+priv struct PieceOf { id: str, data: str }
+@derive(std.Json)
+priv struct Closing { id: str, ok: bool }
+
+const MOST_NAMES: u32 = 1000
 
 @derive(std.Json)
 priv struct Place { url: str }
@@ -146,6 +169,37 @@ priv fn clear_folder(path: str) needs { std.sys.Fs } {
     if list is .Ok(all) { for e in all { let _ = try std.sys.Fs.remove(std.path.join(path, e.name)) } }
 }
 
+/// `a.zip`, then `a (1).zip`.
+pub fn numbered(name: str, n: u32) -> str {
+    if n == 0 { return net.own(name) }
+    let dot = (try name.rfind(".")).ok() ?? name.len()
+    if dot == 0 { dot = name.len() }
+    "${name[..dot]} ($n)${name[dot..]}"
+}
+
+priv fn saved(id: str, path: str, state: str) -> str {
+    note_of("saved", "{\"id\":${std.json.encode<str>(id)},\"path\":${std.json.encode<str>(path)},\"state\":\"$state\"}")
+}
+
+priv fn add_to(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Append)?
+    let wrote = try std.sys.Fs.write_all(file, data)
+    std.sys.Fs.close(move file)?
+    if wrote is .Err(_) { fail std.sys.io(.Other { code: 5 }, path) }
+}
+
+priv fn named(from: str, to: str) -> bool needs { std.sys.Fs, Keeping } {
+    if std.os.target() is .Windows { return Keeping.finish(std.bytes.of_str(from), std.bytes.of_str(to)) == 1 }
+    (try std.sys.Fs.rename(from, to)) is .Ok(_)
+}
+
+/// Forget a file that won't be whole.
+priv fn Keeper.drop_file(mut k: Keeper, i: u64) -> str needs { std.sys.Fs } {
+    let .Ok(f) = try k.files.remove(i) else { return "" }
+    let _ = try std.sys.Fs.remove(f.part)
+    saved(f.id, "", "failed")
+}
+
 /// The note that answers a request, "" for none.
 fn Keeper.answer(mut k: Keeper, r: Request, now: i64) -> str needs { std.sys.Fs, Keeping } {
     match r.op {
@@ -163,6 +217,39 @@ fn Keeper.answer(mut k: Keeper, r: Request, now: i64) -> str needs { std.sys.Fs,
             news.site = ""
             news.shelves = []
             note_of("share", std.json.encode(news))
+        }
+        SAVE => {
+            let s = std.json.decode<Saving>(r.text) ?? return ""
+            let name = web.tidy_name(s.name)
+            for i in 0..MOST_NAMES {
+                let part = std.path.join(s.folder, "${numbered(name, i)}.part")
+                let made = try std.sys.Fs.open(part, .CreateNew)
+                if move made is .Ok(file) {
+                    let _ = try std.sys.Fs.close(move file)
+                    k.files.push(Incoming { id: s.id.clone(), folder: s.folder.clone(), name, part: part.clone() })
+                    return saved(s.id, part, "running")
+                }
+            }
+            saved(s.id, "", "failed")
+        }
+        PIECE_OF => {
+            let x = std.json.decode<PieceOf>(r.text) ?? return ""
+            let i = k.files.find_index({ f => f.id == x.id }) ?? return saved(x.id, "", "failed")
+            let part = k.files[i].part.clone()
+            let .Some(data) = std.enc.base64_decode_vec(x.data, .Standard) else { return k.drop_file(i) }
+            if add_to(part, data) is .Ok(_) { saved(x.id, part, "running") } else { k.drop_file(i) }
+        }
+        CLOSE => {
+            let x = std.json.decode<Closing>(r.text) ?? return ""
+            let i = k.files.find_index({ f => f.id == x.id }) ?? return saved(x.id, "", "failed")
+            if !x.ok { return k.drop_file(i) }
+            let .Ok(f) = try k.files.remove(i) else { return "" }
+            for n in 0..MOST_NAMES {
+                let path = std.path.join(f.folder, numbered(f.name, n))
+                let there = (try std.sys.Fs.stat(path)) is .Ok(_)
+                if !there && named(f.part, path) { return saved(f.id, path, "done") }
+            }
+            saved(f.id, f.part, "failed")
         }
         FORGET => {
             let f = std.json.decode<Forget>(r.text) ?? return ""
@@ -184,6 +271,7 @@ priv fn keep(folder: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock
         let empty = Scene {}
         send(words_of(empty, Flags {}, none, [], 1.0, "", "", note), empty, none, [])?
     }
+    while !k.files.is_empty() { let _ = k.drop_file(0) }
     0
 }
 
@@ -199,6 +287,10 @@ test "a page gets the cookies of its site only, and not the old ones" {
 
 priv fn change(key: Option<str>, value: Option<str>, first: bool) -> web.ShelfChange {
     web.ShelfChange { origin: "https://a.test", url: "", key: key.clone(), value: value.clone(), first }
+}
+
+test "a name that is taken gets a number" {
+    assert numbered("a.tar.gz", 0) == "a.tar.gz" && numbered("a.zip", 2) == "a (2).zip" && numbered("read", 1) == "read (1)" && numbered(".env", 1) == ".env (1)"
 }
 
 test "changes of local storage keep the order of the keys" {

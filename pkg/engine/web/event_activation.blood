@@ -126,7 +126,7 @@ priv fn post_activate(mut rt: js.Runtime, a: Activation, allowed: bool, trusted:
                     let name = base.own(ha(rt.host.doc, n, "download"))
                     if !(navigate_turn(mut rt, NavAsk { url: url.clone(), source: n, user: trusted, download: .Some(move name) }) ?? false) { return }
                 }
-                if rt.host.tools.on && rt.host.doc.has_attr(n, base.atom.DOWNLOAD) {
+                if rt.host.tools.opens_tabs() && rt.host.doc.has_attr(n, base.atom.DOWNLOAD) {
                     if rt.host.tools.downloads.len() >= 128 { return }
                     let snapshot: Option<Vec<u8>> = .None
                     if url.starts_with("blob:") {

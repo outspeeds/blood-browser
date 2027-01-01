@@ -141,6 +141,13 @@ priv fn on_head(mut h: Host, id: u64, move head: net.Head) {
         refuse_frame(mut h, id, head.url, "Failed to load '${head.url}' as a plugin: the server answered ${head.status.to_u32()}.")
         return
     }
+    if h.tools.person() && h.at == 0 && offer_file(mut h, head) {
+        // The first address of a tab was a file's: nothing else was here.
+        h.io.cancel(net.ReqId { raw: id })
+        let _ = finish_load(mut h, id)
+        h.set_content("", "about:blank")
+        return
+    }
     csp_document(mut h, head)
     key_cluster(mut h, head)
     if h.at == 0 { h.clock.mark("first byte") }

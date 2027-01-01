@@ -49,12 +49,13 @@ priv fn start_page(mut h: Host, move req: net.Request) -> net.ReqId {
 
 /// Whether the event was news of cookies, or a redirect to follow.
 priv fn kept_event(mut h: Host, ev: net.Event) -> bool {
+    if saving_event(mut h, ev) { return true }
     match ev {
         .CookieList { cookies, .. } => {
-            if !cookies.is_empty() { h.tools.wire.push(std.bytes.of_str(std.json.encode(cookies))) }
+            if !cookies.is_empty() { hand_out(mut h, 'c', 0, std.bytes.of_str(std.json.encode(cookies))) }
             true
         }
-        .CookieBatch(cookies) => { h.tools.wire.push(std.bytes.of_str(std.json.encode(cookies))); true }
+        .CookieBatch(cookies) => { hand_out(mut h, 'c', 0, std.bytes.of_str(std.json.encode(cookies))); true }
         .Head { id, head } => {
             if head.hop.is_empty() { return false }
             if h.loads.contains(id.raw) { page_goes(mut h, id, head.hop[0].clone()) }
@@ -118,20 +119,12 @@ pub fn Host.take_changes(mut h: Host) -> Option<Kept> {
     if !h.tools.keeps() { return .None }
     let out = Kept { site: "", cookies: [], shelves: [], changes: [] }
     for list in std.mem.take(mut h.tools.wire) {
-        let cookies = std.json.decode_bytes<Vec<net.Cookie>>(list) ?? continue
+        if list[0] != 'c' { h.tools.wire.push(list.clone()); continue }
+        let cookies = std.json.decode_bytes<Vec<net.Cookie>>(list[5..]) ?? continue
         for c in cookies { if h.keeps_cookie(c) { out.cookies.push(c.clone()) } }
     }
     for m in h.take_storage_mutations() {
         if h.tools.knows(kept_site(m.origin)) { out.changes.push(ShelfChange { origin: m.origin.clone(), url: m.url.clone(), key: m.key.clone(), value: m.value.clone(), first: m.remove_first }) }
     }
     if out.cookies.is_empty() && out.changes.is_empty() { .None } else { .Some(move out) }
-}
-
-/// Like `goto`, without waiting for the answer: whoever pumps the page sees it come or fail.
-pub fn Page.set_out(mut p: Page, url: str) fails { LoadError } {
-    let target = absolute(url)?
-    p.hops = 0
-    p.host.view.arrival = .Auto
-    if p.host.view.phase is .Empty { journal_begin(mut p.host, p.host.at, target, .None) } else { restart_window(mut p, target) }
-    p.host.navigate(target, "")
 }

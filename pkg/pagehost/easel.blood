@@ -67,7 +67,7 @@ fn Easel.fit(mut v: Easel, mut p: web.Page, r: Request) {
 /// Brings the picture up to date after request `r`. `ran` says whether the page did something meanwhile.
 fn Easel.update(mut v: Easel, mut p: web.Page, r: Request, ran: bool) -> Scene fails { web.LoadError } {
     let now = std.perf.now_ns()
-    if r.op is OPEN | RELOAD | BACK | FORWARD { v.opened_ns = now; v.begin() }
+    if r.op is BACK | FORWARD { v.opened_ns = now; v.begin() }
     if p.host.view.phase is .Requested && v.ready { v.opened_ns = now; v.begin() }
     v.hurries = false
     if p.host.view.phase is .Empty | .Requested | .Failed { return Scene {} }

@@ -1,0 +1,164 @@
+/// Files for the person rather than the page. This process can't write them: what comes is handed out in
+/// pieces through `Tools.wire`. `Tools.frame_names` has the requests, which outlive the page they began on.
+namespace web
+
+/// News of a file: its head, a piece, or the end with what went wrong.
+pub enum SavedNews { Head { size: Option<u64> }, Piece(Vec<u8>), End(str) }
+
+/// The name a server or an address suggests, without a place in it. `hint` is a link's `download`.
+pub fn file_name(head: net.Head, url: str, hint: str = "") -> str {
+    let given = named_by(header(head, "content-disposition"))
+    if !given.is_empty() { return tidy_name(given) }
+    let name = base.own(hint)
+    if name.is_empty() {
+        if std.url.parse(url) is .Ok(u) && u.scheme is "http" | "https" {
+            let parts = u.path.split("/")
+            std.enc.push_percent_decode_lossy(mut name, parts[parts.len() - 1])
+        }
+    }
+    name = tidy_name(name)
+    if name.contains(".") { return name }
+    let end = match essence(header(head, "content-type")) {
+        "application/pdf" => ".pdf", "application/zip" => ".zip", "application/json" => ".json", "application/gzip" | "application/x-gzip" => ".gz"
+        "text/plain" => ".txt", "text/csv" => ".csv", "text/html" => ".html", "image/png" => ".png", "image/jpeg" => ".jpg", "image/gif" => ".gif"
+        "image/webp" => ".webp", "image/avif" => ".avif", "image/svg+xml" => ".svg", "audio/mpeg" => ".mp3", "video/mp4" => ".mp4", "video/webm" => ".webm", _ => ""
+    }
+    "$name$end"
+}
+
+/// `filename*` comes before `filename` in a content-disposition.
+priv fn named_by(how: str) -> str {
+    let plain = ""
+    let rest = base.own(how)
+    while rest.find(";") is .Some(at) {
+        rest = base.own(rest[at + 1..].trim())
+        let eq = rest.find("=") ?? break
+        let key = lower(rest[..eq].trim())
+        let value = base.own(rest[eq + 1..].trim())
+        let text = ""
+        if value.starts_with("\"") {
+            // Up to the quote that isn't escaped.
+            let skip = false
+            let end = value.len()
+            for i in 1..value.len() {
+                let c = value.byte(i)
+                if skip { skip = false } else if c == '\\' { skip = true } else if c == '"' { end = i; break }
+            }
+            text = value[1..end].replace("\\\"", "\"")
+            rest = base.own(value[std.num.min(end + 1, value.len())..])
+        } else {
+            let end = value.find(";") ?? value.len()
+            text = base.own(value[..end].trim())
+            rest = base.own(value[end..])
+        }
+        if key == "filename*" && lower(text).starts_with("utf-8'") {
+            let from = text[6..].find("'") ?? continue
+            let out = ""
+            std.enc.push_percent_decode_lossy(mut out, text[6 + from + 1..])
+            if !out.is_empty() { return out }
+        }
+        if key == "filename" && plain.is_empty() { std.enc.push_percent_decode_lossy(mut plain, text) }
+    }
+    plain
+}
+
+/// A name that is only a name: no folder, no stream, no device, nothing invisible that hides its real ending.
+pub fn tidy_name(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if out.len() >= 200 { break }
+        let x: u32 = 0u32 + c
+        if x < 32 || x == 127 || x >= 0x200b && x <= 0x200f || x >= 0x202a && x <= 0x202e || x >= 0x2060 && x <= 0x2069 || x == 0xfeff { continue }
+        if c is '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' { out.push("_") } else { out.push_scalar(c) }
+    }
+    let t = base.own(out.trim())
+    // Windows drops dots and spaces at the end.
+    while t.ends_with(".") || t.ends_with(" ") { t = base.own(t[..t.len() - 1]) }
+    if t.is_empty() { return "download" }
+    let stem = lower(t.split(".")[0].trim())
+    let port = stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt"))
+    if stem is "con" | "prn" | "aux" | "nul" | "conin$" | "conout$" || port { "_$t" } else { t }
+}
+
+priv fn hand_out(mut h: Host, kind: u8, id: u32, data: [u8]) {
+    let b = std.bytes.Bytes.with_capacity(data.len() + 5)
+    b.push_byte(kind)
+    b.push_u32_le(id)
+    b.push_bytes(data)
+    h.tools.wire.push(std.bytes.Bytes.into_vec(move b))
+}
+
+/// Get a file, with the cookies a click would send. Its number is for `take_saved` and `stop_saving`.
+pub fn Host.save(mut h: Host, url: str) -> u32 {
+    let key = strip_fragment(url)
+    if url.starts_with("blob:") {
+        let id = h.io.fresh_id().raw.to_u32()
+        match h.blob_bytes(key) {
+            .Some(all) => h.hand_over(id, all)
+            .None => hand_out(mut h, 'e', id, std.bytes.of_str("the page no longer has this file"))
+        }
+        return id
+    }
+    let id = h.io.fresh_id()
+    h.tools.frame_names.insert(id.raw.to_u32(), "file")
+    let referrer = if h.doc.url.starts_with("http") { h.doc.url.clone() } else { "" }
+    h.io.send(.Start { id, req: net.Request { url: base.own(url), dest: .Other, mode: .Navigate, stream: true, cache: .NoStore, referrer: move referrer, referer_policy: h.view.referer_policy.clone() } })
+    id.raw.to_u32()
+}
+
+/// A file that is here already.
+pub fn Host.hand_over(mut h: Host, id: u32, all: [u8]) {
+    hand_out(mut h, 'h', id, std.bytes.of_str("${all.len()}"))
+    hand_out(mut h, 'd', id, all)
+    hand_out(mut h, 'e', id, [])
+}
+
+pub fn Host.stop_saving(mut h: Host, id: u32) {
+    if h.tools.frame_names.remove(id).is_some() { h.io.send(.Cancel(net.ReqId { raw: id.to_u64() })) }
+}
+
+priv fn saving_event(mut h: Host, ev: net.Event) -> bool {
+    let raw = event_id(ev)
+    if raw > 0xffff_ffff || !h.tools.frame_names.contains(raw.to_u32()) { return false }
+    let id = raw.to_u32()
+    match ev {
+        .Head { head, .. } => {
+            if head.status >= 400 {
+                h.stop_saving(id)
+                hand_out(mut h, 'e', id, std.bytes.of_str("the server answered ${head.status.to_u32()}"))
+                return true
+            }
+            // The length counts what travels, not what it unpacks to.
+            let size = if header(head, "content-encoding").is_empty() { base.own(header(head, "content-length")) } else { "" }
+            hand_out(mut h, 'h', id, std.bytes.of_str(size))
+        }
+        .Data { bytes, .. } => hand_out(mut h, 'd', id, bytes)
+        .Done { bytes, .. } => {
+            if !bytes.is_empty() { hand_out(mut h, 'd', id, bytes) }
+            let _ = h.tools.frame_names.remove(id)
+            hand_out(mut h, 'e', id, [])
+        }
+        .Failed { message, .. } => {
+            let _ = h.tools.frame_names.remove(id)
+            hand_out(mut h, 'e', id, std.bytes.of_str(message))
+        }
+        _ => {}
+    }
+    true
+}
+
+/// What came of files since the last time.
+pub fn Host.take_saved(mut h: Host) -> Vec<(u32, SavedNews)> {
+    let out: Vec<(u32, SavedNews)> = []
+    if h.tools.wire.is_empty() { return out }
+    for x in std.mem.take(mut h.tools.wire) {
+        if x.len() < 5 || x[0] == 'c' { h.tools.wire.push(x.clone()); continue }
+        let id = std.bytes.load_u32_le(x, 1)
+        let data: [u8] = x
+        let rest = data[5..]
+        let text = if x[0] == 'd' { "" } else { std.text.from_utf8_lossy(rest) }
+        let news: SavedNews = if x[0] == 'd' { .Piece(rest.to_vec()) } else if x[0] == 'e' { .End(text) } else { .Head { size: (try std.num.parse_u64(text)).ok() } }
+        out.push((id, move news))
+    }
+    out
+}

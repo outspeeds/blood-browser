@@ -154,8 +154,11 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.I
         easel.fit(mut p, r)
         let why = ""
         if r.op is CLICK | PRESS { p.user_gesture() }
+        if r.op is OPEN | RELOAD { daily.opening = true }
         let did = try { obey(mut p, r)? }
         if did is .Err(e) { if r.op is OPEN | RELOAD { why = e.message.clone() } }
+        if r.op == FETCH { daily.fetch(mut p, r.text) }
+        if r.op == STOP { if r.text.is_empty() { p.stop() } else { daily.stop(mut p, r.text) } }
         if r.op == FIND { daily.find(mut p, r.text, r.amount) }
         if r.op == CAN { daily.say("can", "{\"ops\":\"$OPS\"}") }
         // The user's own doings are answered before the page's work goes on.
@@ -163,7 +166,8 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.I
         let ran = false
         while std.perf.now_ns() < end && p.pump_ready(end) == 0 { ran = true }
         // Nothing else to do until the answer comes.
-        while p.host.view.phase is .Requested && p.host.awaits_site().is_none() && p.pump(end) { ran = true }
+        while daily.waits(p) && p.pump(end) { ran = true }
+        if daily.arrived(p) { easel.begin(); easel.opened_ns = std.perf.now_ns() }
         if p.host.view.error is .Some(e) { why = e.message.clone() }
         let scene = Scene {}
         if why.is_empty() {
@@ -174,20 +178,21 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.I
             }
         }
         daily.listen(mut p, ran)
-        // One note at a time, in the place of an error.
-        let note: Option<str> = if why.is_empty() { daily.next() } else { .None }
+        // One note at a time, in the place of an error. The page's own error comes again with the next answer.
+        let note: Option<str> = if did is .Ok(_) { daily.next() } else { .None }
         if note is .Some(n) { why = n.clone() }
+        let address = daily.address(p)
         let (entries, at) = p.host.page_history(p.host.window_of(p.top))
         let flags = Flags {
-            back: at > 0, forward: at + 1 < entries.len(), loading: p.host.view.phase is .Requested | .Loading | .Interactive
-            more: easel.hurries || !daily.notes.is_empty() || p.host.view.phase is .Requested && p.host.awaits_site().is_none(), taken: easel.parts.taken || easel.parts.whole, fresh: scene.fresh
+            back: at > 0, forward: at + 1 < entries.len(), loading: p.host.view.phase is .Requested | .Loading | .Interactive || p.host.going().is_some()
+            more: easel.hurries || daily.hurries() || daily.waits(p), taken: easel.parts.taken || easel.parts.whole, fresh: scene.fresh
         }
         if scene.w == 0 {
             let none = web.Parts {}
-            send(words_of(scene, flags, none, [], r.scale, p.host.doc.url, p.title(), why), scene, none, [])?
+            send(words_of(scene, flags, none, [], r.scale, address, p.title(), why), scene, none, [])?
             continue
         }
-        send(words_of(scene, flags, easel.parts, easel.news, r.scale, p.host.doc.url, p.title(), why), scene, easel.parts, easel.news)?
+        send(words_of(scene, flags, easel.parts, easel.news, r.scale, address, p.title(), why), scene, easel.parts, easel.news)?
         easel.sent()
     }
     0

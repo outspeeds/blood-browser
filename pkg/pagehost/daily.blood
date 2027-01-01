@@ -3,16 +3,22 @@
 ///
 /// `can {"ops"}` answers `CAN`. `open {"url","front"}` is a page for a new tab, and `blocked {"url"}` one that
 /// a script wanted to open by itself. `need {"url"}` is a site whose cookies the page waits for, and `keep`
-/// what it changed: both for the keeper.
+/// what it changed: both for the keeper. `offer {"url","name"}` is a file that the window may get with `FETCH`.
 namespace pagehost
 
 /// Which requests besides the first ones does this engine know?
 pub const CAN: u32 = 50
 /// Their numbers. Whoever adds one adds it here.
-pub const OPS: str = "50 51 92"
+pub const OPS: str = "50 51 55 56 92"
 /// Find the text in the page, or stop when there is none: the amount is 0 to start, 1 for the next match and
 /// -1 for the one before. The note `found` {"at","of"} counts from 1.
 pub const FIND: u32 = 51
+/// Get a file: the window's name for it, a line feed and its address. It comes as notes `piece` {"id","data"}
+/// with base64 of at most 512 KB, in order, and `fetch` {"id","got","size","state","why"}, whose state is
+/// running, done, failed or stopped. The last one comes after the last piece.
+pub const FETCH: u32 = 55
+/// Stop loading, or getting the file with this name.
+pub const STOP: u32 = 56
 /// What the keeper (keep.blood) has of a site, as JSON.
 pub const KEEP: u32 = 92
 
@@ -29,7 +35,31 @@ pub struct Daily {
     looks: u32 = 0
     /// What was found last, and which of it is shown.
     at: u64 = 0
+    saves: Vec<Save> = []
+    /// Files that a page made itself, by address: it may take them back before the window asks.
+    made: Vec<(str, Vec<u8>)> = []
+    /// The person opened an address, and how many pages this tab had.
+    opening: bool = false
+    pages: u32 = 0
 }
+
+/// A file on its way to the window.
+pub struct Save {
+    id: str
+    key: u32
+    got: u64 = 0
+    size: Option<u64> = .None
+    /// What the window doesn't have yet, from `at` on.
+    parts: Vec<Vec<u8>> = []
+    at: u64 = 0
+    ready: u64 = 0
+    /// How it ended: done, failed or stopped.
+    state: str = ""
+    why: str = ""
+    told_ns: u64 = 0
+}
+
+const PIECE: u64 = 524_288
 
 const LOOK_NS: u64 = 400_000_000
 const PATIENCE_NS: u64 = 1_500_000_000
@@ -46,11 +76,117 @@ pub fn Daily.say(mut d: Daily, name: str, body: str) {
 
 pub fn note_of(name: str, body: str) -> str { "\u{1}$name\n$body" }
 
-pub fn Daily.next(mut d: Daily) -> Option<str> { (try d.notes.remove(0)).ok() }
+pub fn Daily.next(mut d: Daily) -> Option<str> {
+    if !d.notes.is_empty() { return (try d.notes.remove(0)).ok() }
+    let now = std.perf.now_ns()
+    for i in 0..d.saves.len() {
+        if d.saves[i].full(now) { return .Some(d.saves[i].piece(now)) }
+        if d.saves[i].state.is_empty() { continue }
+        let end = d.saves[i].report()
+        let _ = try d.saves.remove(i)
+        return .Some(end)
+    }
+    .None
+}
+
+/// There is more to tell at once.
+pub fn Daily.hurries(d: Daily) -> bool { !d.notes.is_empty() || d.saves.any({ s => s.ready >= PIECE || !s.state.is_empty() }) }
+
+/// Whether a piece is worth sending.
+fn Save.full(s: Save, now: u64) -> bool { s.ready >= PIECE || s.ready > 0 && (!s.state.is_empty() || now > s.told_ns + 200_000_000) }
+
+fn Save.piece(mut s: Save, now: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(std.num.min(s.ready, PIECE))
+    while s.at < s.parts.len() && out.len() + s.parts[s.at].len() <= PIECE {
+        out.push_bytes(s.parts[s.at])
+        s.parts[s.at] = []
+        s.at += 1
+    }
+    if s.at == s.parts.len() { s.parts = []; s.at = 0 }
+    s.ready -= out.len()
+    s.told_ns = now
+    note_of("piece", "{\"id\":${std.json.encode<str>(s.id)},\"data\":\"${std.enc.base64_str(out.view_of(), .Standard)}\"}")
+}
+
+fn Save.report(s: Save) -> str {
+    let size = if s.size is .Some(n) { "$n" } else { "null" }
+    let state = if s.state.is_empty() { "running" } else { s.state.clone() }
+    note_of("fetch", "{\"id\":${std.json.encode<str>(s.id)},\"got\":${s.got},\"size\":$size,\"state\":\"$state\",\"why\":${std.json.encode<str>(s.why)}}")
+}
+
+/// Cut what came into parts that fit in a piece.
+fn Save.take(mut s: Save, data: [u8]) {
+    let from: u64 = 0
+    while from < data.len() {
+        let to = std.num.min(from + PIECE, data.len())
+        s.parts.push(data[from..to].to_vec())
+        from = to
+    }
+    s.got += data.len()
+    s.ready += data.len()
+}
+
+fn Daily.fetch(mut d: Daily, mut p: web.Page, text: str) {
+    let lines = text.split("\n")
+    if lines.len() < 2 || lines[1].is_empty() { return }
+    let url = lines[1].trim()
+    let key: u32 = 0
+    if d.made.find_index({ m => m.0 == url }) is .Some(i) {
+        key = p.host.io.fresh_id().raw.to_u32()
+        p.host.hand_over(key, d.made[i].1)
+        let _ = try d.made.remove(i)
+    } else { key = p.host.save(url) }
+    d.saves.push(Save { id: net.own(lines[0]), key })
+}
+
+fn Daily.stop(mut d: Daily, mut p: web.Page, id: str) {
+    for s in mut d.saves {
+        if s.id != id || !s.state.is_empty() { continue }
+        p.host.stop_saving(s.key)
+        s.parts = []
+        s.at = 0
+        s.ready = 0
+        s.state = "stopped"
+    }
+}
+
+/// The page waits for the network and has nothing else to do that can't wait as well.
+fn Daily.waits(d: Daily, p: web.Page) -> bool {
+    (p.host.view.phase is .Requested || p.host.going().is_some()) && p.host.awaits_site().is_none()
+}
+
+/// Whether another page took the place of the last one since this was asked.
+fn Daily.arrived(mut d: Daily, p: web.Page) -> bool {
+    if p.host.going().is_none() { d.opening = false }
+    if p.host.tools.windows == d.pages { return false }
+    d.pages = p.host.tools.windows
+    true
+}
+
+/// What the address bar shows: where the person is going already, but not where a link would lead.
+fn Daily.address(d: Daily, p: web.Page) -> str {
+    if d.opening && p.host.going() is .Some(to) { return to.1.clone() }
+    p.host.doc.url.clone()
+}
 
 /// Collect what the page wants of the window.
 fn Daily.listen(mut d: Daily, mut p: web.Page, ran: bool) {
     d.look_after(mut p, ran)
+    for news in p.host.take_saved() {
+        let i = d.saves.find_index({ s => s.key == news.0 && s.state.is_empty() }) ?? continue
+        match news.1 {
+            .Head { size } => { d.saves[i].size = size; let first = d.saves[i].report(); d.notes.push(move first) }
+            .Piece(data) => d.saves[i].take(data)
+            .End(why) => { d.saves[i].state = if why.is_empty() { "done" } else { "failed" }; d.saves[i].why = why.clone() }
+        }
+    }
+    if !p.host.tools.downloads.is_empty() {
+        for x in std.mem.take(mut p.host.tools.downloads) {
+            if x.2 is .Some(all) { if d.made.len() >= 8 { let _ = try d.made.remove(0) }; d.made.push((x.0.clone(), all.clone())) }
+            let name = if x.1.is_empty() { web.file_name(net.Head { url: "", status: 200, status_text: "", protocol: "", redirected: false, headers: [] }, x.0) } else { web.tidy_name(x.1) }
+            d.say("offer", "{\"url\":${std.json.encode<str>(x.0)},\"name\":${std.json.encode<str>(name)}}")
+        }
+    }
     if p.host.tools.popups.is_empty() { return }
     for x in std.mem.take(mut p.host.tools.popups) {
         let url = std.json.encode<str>(x.url)
