@@ -11,3 +11,4 @@ pkg/netio/jar_tests.blood
 pkg/netio/policy_tests.blood
 pkg/netio/shield_tests.blood
 pkg/paint/picture_fuzz_tests.blood
+pkg/css/shadow_tests.blood
