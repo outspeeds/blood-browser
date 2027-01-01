@@ -22,7 +22,14 @@ pub fn main() -> u8 {
             return 2
         }
         let config = net.Config { allow_file: false, windows_roots: std.os.target() is .Windows }
-        if args.len() == 1 && args[0] == "serve" {
+        if args.len() == 3 && args[0] == "serve" && args[1] == "--block" {
+            let read = try { std.sys.Fs.read(args[2])? }
+            match read {
+                .Ok(list) => config.block_hosts = hosts_in(std.text.from_utf8_lossy(list))
+                .Err(_) => { std.sys.Stdio.eprintln("can't read the block list"); return 2 }
+            }
+        }
+        if args.len() > 0 && args[0] == "serve" {
             if std.os.target() is .Windows { let _ = Windows.go_first() }
             return net.with_io(config, { move io => tab(move io) ?? 1 })
         }
@@ -31,12 +38,23 @@ pub fn main() -> u8 {
             let out = args[2].clone()
             return net.with_io(config, { move io => probe(move io, url, out) })
         }
-        std.sys.Stdio.eprintln("usage: pagehost serve | pagehost probe URL OUT.png")
+        std.sys.Stdio.eprintln("usage: pagehost serve [--block FILE] | pagehost probe URL OUT.png")
         2
     }
 }
 
 priv fn ms(ns: u64) -> str { "${(ns / 10_000).to_f64() / 100.0}" }
+
+/// Names from a list with one on each line, or from a hosts file (`0.0.0.0 ads.example`).
+pub fn hosts_in(list: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in list.split("\n") {
+        let words = line.split("#")[0].trim().split(" ")
+        let name = words[words.len() - 1].trim()
+        if name.contains(".") && name != "0.0.0.0" && name != "127.0.0.1" { out.push(name.to_lower()) }
+    }
+    move out
+}
 
 /// What a window would do: open, wait, draw, then scroll and draw again. Returns 1 if nothing was drawn.
 priv fn probe(move io: net.Handle, url: str, out: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
@@ -137,7 +155,7 @@ priv fn act(mut p: web.Page, op: u32, x: f32, y: f32, delta: f32, text: str) fai
 
 /// The binary header is shared with the window's page client. Pixels
 /// stay in Blood's top-down RGBA format. No encoding, snapshot files or server.
-priv fn reply(p: web.Page, bitmap: raster.Bitmap, px: [u8], error: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn reply(p: web.Page, bitmap: raster.Bitmap, pixels: raster.Bitmap, error: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let url = p.host.doc.url.clone()
     let title = p.title()
     let (entries, at) = p.host.page_history(p.host.window_of(p.top))
@@ -152,7 +170,7 @@ priv fn reply(p: web.Page, bitmap: raster.Bitmap, px: [u8], error: str) needs { 
     b.push_str(title)
     b.push_str(error)
     std.sys.Stdio.write_out(b.view_of())?
-    if bitmap.w > 0 { std.sys.Stdio.write_out(px)? }
+    if bitmap.w > 0 { std.sys.Stdio.write_out(pixels.px.view_of())? }
 }
 
 /// When to draw. What the user does shows at once. Changes of the page's own, and the pointer moving
@@ -228,7 +246,7 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.I
                 bitmap = raster.Bitmap { w: d.last.w, h: d.last.h, px: [] }
             }
         }
-        reply(p, bitmap, if bitmap.w > 0 { d.last.px.view_of() } else { [] }, error)?
+        reply(p, bitmap, d.last, error)?
     }
 }
 
@@ -239,4 +257,9 @@ test "drawing rests while the picture stays the same, and comes back at once" {
     assert next_gap(gap, 3 * MS, true, false) == SHORTEST_GAP
     assert next_gap(SHORTEST_GAP, 30 * MS, true, false) == 60 * MS
     assert next_gap(SHORTEST_GAP, 3 * MS, true, true) == 100 * MS
+}
+
+test "a block list is names or a hosts file" {
+    let got = hosts_in("# ads\n0.0.0.0 Ads.example # old\r\n0.0.0.0 0.0.0.0\n\ntrack.test\nlocalhost\n")
+    assert got == ["ads.example", "track.test"]
 }
