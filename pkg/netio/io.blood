@@ -195,7 +195,7 @@ pub fn with_io_prepared<T,R>(config: net.Config, prepare: () -> T, body: (move n
         // of a handle without a Quit cannot leave the worker asleep.
         let wake: Option<std.sys.Waker> = match b.waker { .Some(w) => .Some(w.share()), .None => .None }
         for _ in 0..4 {
-            if wake is .Some(w) && move wakers.send(w.share()) is .Err(e) { drop_waker(move e) }
+            if wake is .Some(w) { match move wakers.send(w.share()) { .Ok(_) => {}, .Err(e) => drop_waker(move e) } }
         }
         let n1 = fork { find_names(names, found, wakers) }
         let n2 = fork { find_names(names, found, wakers) }

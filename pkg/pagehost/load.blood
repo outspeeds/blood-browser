@@ -55,8 +55,8 @@ priv fn load_report(move io: net.Handle, url: str) -> u8 needs { std.sys.Stdio }
     while std.perf.now_ns() < born + 700_000_000 { let _ = p.pump(born + 700_000_000) }
     let t = std.perf.now_ns()
     let opened = try { p.goto(url)? }
-    if opened is .Err(e) { std.sys.Stdio.println("failed: ${e.message}"); return 1 }
-    std.sys.Stdio.println("first answer ${ms(std.perf.now_ns() - t)}")
+    if opened is .Err(e) { std.sys.Stdio.eprintln("failed: ${e.message}"); return 1 }
+    std.sys.Stdio.eprintln("first answer ${ms(std.perf.now_ns() - t)}")
     let next = t
     let seen = false
     let pictures: u64 = 0
@@ -71,21 +71,21 @@ priv fn load_report(move io: net.Handle, url: str) -> u8 needs { std.sys.Stdio }
             next = done + std.num.max(30_000_000, (done - at) * 2)
             if move shot is .Ok(b) && tells(b.px) {
                 seen = true
-                std.sys.Stdio.println("first picture ${ms(done - t)}, the ${pictures}. try, which took ${ms(done - at)}")
+                std.sys.Stdio.eprintln("first picture ${ms(done - t)}, the ${pictures}. try, which took ${ms(done - at)}")
             }
         }
         if over {
-            std.sys.Stdio.println("finished ${ms(std.perf.now_ns() - t)}")
+            std.sys.Stdio.eprintln("finished ${ms(std.perf.now_ns() - t)}")
             break
         }
     }
     for i in 0..p.host.clock.names.len() {
-        if !p.host.clock.names[i].contains("#") { std.sys.Stdio.println("spent ${p.host.clock.names[i]} ${ms(p.host.clock.us[i] * 1000)}") }
+        if !p.host.clock.names[i].contains("#") { std.sys.Stdio.eprintln("spent ${p.host.clock.names[i]} ${ms(p.host.clock.us[i] * 1000)}") }
     }
     // wire.REQUEST.SERVER.SOCKET.RANK.PARALLEL.REUSED.RESUMED.CROSS.H2.HOPS.STEP, then ms after the address came.
     let zero = std.u64.MAX
     for x in p.host.clock.turns { if x.0.ends_with(".queue") { zero = std.num.min(zero, x.1) } }
-    for x in p.host.clock.turns { if x.1 >= zero { std.sys.Stdio.println("${x.0} ${ms((x.1 - zero) * 1000)}") } }
+    for x in p.host.clock.turns { if x.1 >= zero { std.sys.Stdio.eprintln("${x.0} ${ms((x.1 - zero) * 1000)}") } }
     0
 }
 
