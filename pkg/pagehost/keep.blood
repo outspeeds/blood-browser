@@ -237,7 +237,10 @@ pub fn numbered(name: str, n: u32) -> str {
     "${name[..dot]} ($n)${name[dot..]}"
 }
 
-priv fn saved(id: str, path: str, state: str) -> str {
+priv fn saved(id: str, place: str, state: str) -> str {
+    let path = net.own(place)
+    // The file manager only finds it with its own strokes.
+    if std.os.target() is .Windows { path = net.own(place.replace("/", "\\")) }
     note_of("saved", "{\"id\":${std.json.encode<str>(id)},\"path\":${std.json.encode<str>(path)},\"state\":\"$state\"}")
 }
 
