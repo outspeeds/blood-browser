@@ -12,9 +12,18 @@ let said = ''; function start() { v.play().then(() => said = 'ok', e => said = e
 
 priv fn media_page(markup: str) -> Page fails { std.sys.IoError } {
     let p = Page.open(net.Handle.offline()?, PageOptions { visuals: true, scripts: true, width: 800.0, height: 600.0 })
-    p.host.o.media = true
+    p.media_on()
     let _ = p.set_content("<!doctype html>$WATCH$markup", "https://example.test/")
     p
+}
+
+/// The request that is out, and the first and last byte it wants.
+priv fn asked(mut p: Page) -> Option<(u64, u64, u64)> {
+    let s = studio(mut p.host)
+    let out: Option<(u64, u64, u64)> = .None
+    for m in s.players { if m.fetch is .Some(w) { out = .Some((m.request, w.0, w.1)) } }
+    put_studio(p.host, move s)
+    out
 }
 
 /// Answers what the players ask for, like a server that gives pieces, and lets the page work.
@@ -25,7 +34,7 @@ priv fn feed(mut p: Page) fails { ScriptError } {
         let _ = p.media_turn()
         let id: u64 = 0
         let piece: (u64, u64) = (0, 0)
-        for m in p.host.html_api.media { if m.fetch is .Some(w) { id = m.request; piece = w } }
+        if asked(mut p) is .Some(x) { id = x.0; piece = (x.1, x.2) }
         if id != 0 {
             let to = std.num.min(piece.1 + 1, size)
             let raw = net.ReqId { raw: id }
@@ -110,7 +119,7 @@ test "the first source that can be played is taken, and a broken file is an erro
     assert p.evaluate("[v.currentSrc, v.readyState, v.canPlayType('video/webm'), v.canPlayType('video/mp4'), v.canPlayType('video/mp4; codecs=\"avc1.42E01E\"'), v.canPlayType('video/mp4; codecs=\"av01.0.05M.08\"')]")? ==
         "[\"https://example.test/v.mp4\",4,\"\",\"maybe\",\"probably\",\"\"]"
     let _ = p.evaluate("v.innerHTML = ''; v.src = '/gone.mp4'; start()")?
-    let id = net.ReqId { raw: p.host.html_api.media[0].request }
+    let id = net.ReqId { raw: match asked(mut p) { .Some(x) => x.0, .None => 0 } }
     p.host.on_event(.Done { id, bytes: [1, 2, 3] })
     let _ = p.evaluate("0")?
     assert p.evaluate("[v.networkState, v.error.code, v.paused]")? == "[3,4,false]" || p.evaluate("[v.networkState, v.error.code]")? == "[3,4]"
@@ -120,10 +129,10 @@ test "pausing breaks off a play that hasn't begun, and nothing is asked for with
     let p = media_page("<video preload=none src=/v.mp4></video>")?
     defer p.close()
     let _ = p.media_turn()
-    assert p.host.html_api.media[0].fetch.is_none()
+    assert asked(mut p).is_none()
     p.host.user_gesture()
     let _ = p.evaluate("start()")?
-    assert p.host.html_api.media[0].fetch.is_some()
+    assert asked(mut p).is_some()
     let _ = p.evaluate("v.pause()")?
     assert p.evaluate("[said, v.paused]")? == "[\"AbortError\",true]"
 }

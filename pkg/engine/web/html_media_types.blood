@@ -3,8 +3,6 @@
 /// is too old, so the answers are the ones that lead them to the player.
 namespace web
 
-pub fn HTMLMediaElement_can_play_type(rt: js.Runtime, t: str) -> str { if rt.host.o.media { can_play(rt.host, t) } else { type_answer(t) } }
-
 priv fn type_answer(t: str) -> str {
     let semi = t.find(";") ?? t.len()
     let kind = t[..semi].trim().lower()

@@ -98,3 +98,25 @@ test "broken files end, and never read past themselves" {
         f.seek(100_000)
     }
 }
+
+/// A stream of two fragments of two pictures, from one second on.
+priv fn fragments() -> Vec<u8> {
+    let whole = clip(true)
+    let .Some(f) = box_at(whole, 0) else { return [] }
+    let .Some(m) = box_at(whole, f.to) else { return [] }
+    let out = whole[..m.to].to_vec()
+    for i in 0..2u32 {
+        let run = words([0x205, 2, 0, 0, 6, 6])
+        let traf = boxed("traf", joined([boxed("tfhd", words([0x20028, 1, 40, 0x10000])), boxed("tfdt", words([0, 1000 + i * 80])), boxed("trun", run)]))
+        let moof = boxed("moof", joined([boxed("mfhd", words([0, i])), traf]))
+        // The place of the first sample, counted from the start of this box.
+        let at = moof.len() - 16
+        let to = moof.len().to_u32() + 8
+        for k in 0..4u32 { moof[at + k.to_u64()] = (to >> (24 - k * 8) & 255).to_u8() }
+        let data: Vec<u8> = []
+        for k in 0..2u32 { data.push_bytes([0u8, 0, 0, 2, 0x65, (i * 2 + k).to_u8()]) }
+        out.push_bytes(moof)
+        out.push_bytes(boxed("mdat", data))
+    }
+    out
+}

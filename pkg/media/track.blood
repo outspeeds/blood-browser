@@ -44,6 +44,10 @@ pub struct Lane {
     pub track: Track
     pub units: Vec<Unit> = []
     pub bytes: u64 = 0
+    /// For fragments that don't say when they are: where the last one ended, in ticks.
+    priv next: u64 = 0
+    /// A sample was left out, so those after it can't be decoded.
+    priv cut: bool = false
     /// No more will come.
     pub done: bool = false
 }

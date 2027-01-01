@@ -1,10 +1,9 @@
-/// Media elements: their state and where their files come from. html_media_play.blood plays them. Without a decoder
-/// process, explicit load() can read PCM WAV metadata and nothing plays.
+/// Media elements: what scripts see of them. html_media_play.blood plays them. Without a decoder process, explicit
+/// load() can read PCM WAV metadata and nothing plays.
 namespace web
 
-/// In seconds.
-pub struct TimeRanges { pub spans: Vec<(f64, f64)> = [] }
-pub struct MediaError { pub code: u16 = 4 }
+pub struct TimeRanges {}
+pub struct MediaError {}
 
 pub fn Audio_new(mut d: dom.Document, src: Option<str>) -> base.NodeId {
     let n = d.create_element("audio")
@@ -20,7 +19,7 @@ pub fn HTMLMediaElement_current_src(mut rt: js.Runtime, this: base.NodeId) -> st
 }
 pub fn HTMLMediaElement_ready_state(mut rt: js.Runtime, this: base.NodeId) -> u16 {
     let i = media_ix(mut rt.host, this)
-    if rt.host.o.media { return rt.host.html_api.media[i].ready }
+    if media_on(rt.host) { return media_now(mut rt.host, this).3 }
     if rt.host.html_api.media[i].duration.is_finite() { 1 } else { 0 }
 }
 pub fn HTMLMediaElement_network_state(rt: js.Runtime, this: base.NodeId) -> u16 { media_network_state(rt.host, this) }
@@ -29,29 +28,28 @@ priv fn media_network_state(h: Host, this: base.NodeId) -> u16 {
     0
 }
 pub fn HTMLMediaElement_error(mut rt: js.Runtime, this: base.NodeId) -> Handle {
-    if media_network_state(rt.host, this) == 3 { return add_media_error(mut rt, MediaError {}) }
-    let i = media_ix(mut rt.host, this)
-    let code = rt.host.html_api.media[i].fault
-    if code != 0 { add_media_error(mut rt, MediaError { code }) } else { NO_HANDLE }
+    let code = media_fault(mut rt.host, this)
+    if code == 0 { return NO_HANDLE }
+    let made = add_media_error(mut rt, MediaError {})
+    note_fault(mut rt.host, made, code)
+    made
 }
-pub fn MediaError_code(rt: js.Runtime, this: Handle) -> u16 { rt.host.slots.media_error.at[this.ix].code }
-pub fn MediaError_message(rt: js.Runtime, this: Handle) -> str {
-    match rt.host.slots.media_error.at[this.ix].code { 2 => "The file stopped loading", 3 => "The file can't be decoded", _ => "No supported media decoder" }
-}
-pub fn HTMLMediaElement_seeking(mut rt: js.Runtime, this: base.NodeId) -> bool { let i = media_ix(mut rt.host, this); rt.host.html_api.media[i].seeking }
-pub fn HTMLMediaElement_ended(mut rt: js.Runtime, this: base.NodeId) -> bool { let i = media_ix(mut rt.host, this); rt.host.html_api.media[i].ended }
-pub fn HTMLMediaElement_paused(mut rt: js.Runtime, this: base.NodeId) -> bool { let i = media_ix(mut rt.host, this); rt.host.html_api.media[i].paused }
+pub fn MediaError_message() -> str { "No supported media decoder" }
 pub fn HTMLMediaElement_duration(mut rt: js.Runtime, this: base.NodeId) -> f64 {
     let i = media_ix(mut rt.host, this)
     rt.host.html_api.media[i].duration
 }
 pub fn HTMLMediaElement_load(mut rt: js.Runtime, this: base.NodeId) {
-    let i = media_ix(mut rt.host, this)
-    rt.host.html_api.media[i].time = 0.0
+    if media_on(rt.host) {
+        let i = media_ix(mut rt.host, this)
+        let s = studio(mut rt.host)
+        media_start(mut s, mut rt.host, i)
+        put_studio(rt.host, move s)
+        return
+    }
+    HTMLMediaElement_set_current_time(mut rt, this, 0.0)
     media_request(mut rt.host, this)
 }
-pub fn HTMLVideoElement_video_width(mut rt: js.Runtime, this: base.NodeId) -> u32 { let i = media_ix(mut rt.host, this); rt.host.html_api.media[i].w }
-pub fn HTMLVideoElement_video_height(mut rt: js.Runtime, this: base.NodeId) -> u32 { let i = media_ix(mut rt.host, this); rt.host.html_api.media[i].h }
 pub fn HTMLMediaElement_played(mut rt: js.Runtime) -> Handle { add_time_ranges(mut rt, TimeRanges {}) }
 pub struct HtmlMedia {
     pub volume: f64 = 1.0
@@ -64,64 +62,20 @@ pub struct HtmlMedia {
     pub tracks: Option<js.Root> = .None
     pub track: Option<js.Root> = .None
     pub node: base.NodeId = base.NO_NODE
+    pub candidates: Vec<(base.NodeId, str)> = []
     pub candidate: base.NodeId = base.NO_NODE
     pub generation: u64 = 0
     /// NETWORK_EMPTY, NETWORK_IDLE, NETWORK_LOADING, NETWORK_NO_SOURCE
     pub network: u16 = 0
     pub url: str = ""
     pub duration: f64 = std.f64.NAN
-    pub doc: u32 = 0
-    /// MEDIA_ERR_*, 0 while all is well.
-    pub fault: u16 = 0
-    /// HAVE_NOTHING to HAVE_ENOUGH_DATA
-    pub ready: u16 = 0
-    pub w: u32 = 0
-    pub h: u32 = 0
-    pub paused: bool = true
-    pub ended: bool = false
-    pub seeking: bool = false
-    priv file: media.File = media.File.new()
-    priv has_file: bool = false
-    /// `preload=none`: nothing was asked for yet.
-    priv held: bool = false
-    /// The bytes that are on their way, and the request that brings them.
-    priv fetch: Option<(u64, u64)> = .None
-    priv request: u64 = 0
-    priv misses: u32 = 0
-    priv retry_ns: u64 = 0
-    /// The decoder process knows this element.
-    priv opened: bool = false
-    /// How many samples of each track it has, once it is known where to start.
-    priv sent: Vec<u64> = []
-    priv placed: bool = false
-    priv end_sent: bool = false
-    /// The number of the last jump.
-    priv serial: u32 = 0
-    /// `time` was true at `time_ns`, and goes on while `running`.
-    priv time_ns: u64 = 0
-    priv running: bool = false
-    priv waiting: bool = false
-    priv loaded: bool = false
-    /// Its pictures can be seen, as item `picture` of the page's pictures.
-    priv showing: bool = false
-    priv picture: u32 = 0
-    /// A script or the user went somewhere, so the poster has had its time.
-    priv touched: bool = false
-    /// Paused by a script or the user, so `autoplay` doesn't count any more.
-    priv stopped: bool = false
-    priv near: bool = false
-    priv inside: bool = false
-    priv shown: u32 = 0
-    priv dropped: u32 = 0
-    /// Promises of `play()`.
-    priv plays: Vec<js.Root> = []
 }
 priv fn media_ix(mut h: Host, n: base.NodeId) -> u32 {
     let key = html_key(h, n)
     if h.html_api.media_ix.get_view(key) is .Some(i) { return i.to_owned() }
     let i = h.html_api.media.len().to_u32()
     h.html_api.media_ix.insert(key, i)
-    h.html_api.media.push(HtmlMedia { node: n, doc: h.at, muted: has_html(h.doc, n, "muted") })
+    h.html_api.media.push(HtmlMedia { node: n, muted: has_html(h.doc, n, "muted") })
     i
 }
 pub fn HTMLMediaElement_volume(mut rt: js.Runtime, this: base.NodeId) -> f64 {
@@ -133,7 +87,7 @@ pub fn HTMLMediaElement_set_volume(mut rt: js.Runtime, this: base.NodeId, value:
     let i = media_ix(mut rt.host, this)
     if rt.host.html_api.media[i].volume != value {
         rt.host.html_api.media[i].volume = value
-        media_gain(mut rt.host, i)
+        media_tuned(mut rt.host, i, .None)
         let _ = html_event(mut rt, this, "volumechange", false, false)
     }
 }
@@ -145,15 +99,11 @@ pub fn HTMLMediaElement_set_muted(mut rt: js.Runtime, this: base.NodeId, v: bool
     let i = media_ix(mut rt.host, this)
     if rt.host.html_api.media[i].muted != v {
         rt.host.html_api.media[i].muted = v
-        media_gain(mut rt.host, i)
+        media_tuned(mut rt.host, i, .None)
         let _ = html_event(mut rt, this, "volumechange", false, false)
     }
 }
 pub fn HTMLMediaElement_fast_seek(mut rt: js.Runtime, this: base.NodeId, time: f64) { HTMLMediaElement_set_current_time(mut rt, this, time) }
-pub fn HTMLMediaElement_current_time(mut rt: js.Runtime, this: base.NodeId) -> f64 {
-    let i = media_ix(mut rt.host, this)
-    media_time(rt.host, i)
-}
 pub fn HTMLMediaElement_playback_rate(mut rt: js.Runtime, this: base.NodeId) -> f64 {
     let i = media_ix(mut rt.host, this)
     rt.host.html_api.media[i].rate
@@ -161,11 +111,9 @@ pub fn HTMLMediaElement_playback_rate(mut rt: js.Runtime, this: base.NodeId) -> 
 pub fn HTMLMediaElement_set_playback_rate(mut rt: js.Runtime, this: base.NodeId, value: f64) {
     let i = media_ix(mut rt.host, this)
     if rt.host.html_api.media[i].rate == value { return }
-    rt.host.html_api.media[i].time = media_time(rt.host, i)
-    rt.host.html_api.media[i].time_ns = now()
+    let at = HTMLMediaElement_current_time(mut rt, this)
     rt.host.html_api.media[i].rate = value
-    media_speed(mut rt.host, i)
-    if rt.host.o.media { media_event(mut rt.host, i, "ratechange") }
+    media_tuned(mut rt.host, i, .Some(at))
 }
 pub fn HTMLMediaElement_default_playback_rate(mut rt: js.Runtime, this: base.NodeId) -> f64 {
     let i = media_ix(mut rt.host, this)
@@ -182,7 +130,6 @@ pub fn HTMLMediaElement_preserves_pitch(mut rt: js.Runtime, this: base.NodeId) -
 pub fn HTMLMediaElement_set_preserves_pitch(mut rt: js.Runtime, this: base.NodeId, value: bool) {
     let i = media_ix(mut rt.host, this)
     rt.host.html_api.media[i].pitch = value
-    media_speed(mut rt.host, i)
 }
 
 pub fn HTMLMediaElement_src_object(mut rt: js.Runtime, this: base.NodeId) -> js.Value {
@@ -203,17 +150,12 @@ pub fn HTMLMediaElement_get_start_date(mut rt: js.Runtime) -> js.Value {
     v
 }
 
-pub struct VideoPlaybackQuality { pub created: f64 = 0.0, pub dropped: u32 = 0, pub total: u32 = 0 }
+pub struct VideoPlaybackQuality { pub created: f64 = 0.0 }
 pub fn HTMLVideoElement_get_video_playback_quality(mut rt: js.Runtime, this: base.NodeId) -> Handle {
-    let i = media_ix(mut rt.host, this)
-    let dropped = rt.host.html_api.media[i].dropped
-    let total = rt.host.html_api.media[i].shown + dropped
     let created = Performance_now(rt)
-    add_video_playback_quality(mut rt, VideoPlaybackQuality { created, dropped, total })
+    add_video_playback_quality(mut rt, VideoPlaybackQuality { created })
 }
 pub fn VideoPlaybackQuality_creation_time(rt: js.Runtime, this: Handle) -> f64 { rt.host.slots.video_playback_quality.at[this.ix].created }
-pub fn VideoPlaybackQuality_dropped_video_frames(rt: js.Runtime, this: Handle) -> u32 { rt.host.slots.video_playback_quality.at[this.ix].dropped }
-pub fn VideoPlaybackQuality_total_video_frames(rt: js.Runtime, this: Handle) -> u32 { rt.host.slots.video_playback_quality.at[this.ix].total }
 pub fn VideoPlaybackQuality_corrupted_video_frames() -> u32 { 0 }
 
 pub struct TextTrack {
@@ -348,22 +290,29 @@ pub fn pcm_wav_metadata(bytes: [u8]) -> Option<WavMetadata> {
     .Some(WavMetadata { duration: data_size.to_f64() / byte_rate.to_f64(), channels, sample_rate: rate })
 }
 
-priv const FIRST_BYTES: u64 = 262_143
-
-/// Starts over with the element's `src`, or else with its first `<source>` that works.
 priv fn media_request(mut h: Host, n: base.NodeId) {
     let i = media_ix(mut h, n)
-    if h.o.media { media_reset(mut h, i) }
     h.html_api.media[i].generation += 1
     let generation = h.html_api.media[i].generation
     h.html_api.media[i].duration = std.f64.NAN
     h.html_api.media[i].url = ""
     h.html_api.media[i].network = 0
-    h.html_api.media[i].candidate = base.NO_NODE
-    if h.doc.has_attr(n, base.atom.SRC) || following_source(h, i).is_some() {
-        if h.o.media { media_event(mut h, i, "loadstart") }
-        next_media_source(mut h, i, generation)
+    // Snapshot only direct source children, in reverse so pop() tries
+    // them in document order. A present src always takes precedence.
+    let candidates: Vec<(base.NodeId, str)> = []
+    if h.doc.has_attr(n, base.atom.SRC) {
+        candidates.push((n, base.own(attr_or_empty(h.doc, n, base.atom.SRC))))
+    } else {
+        let child = h.doc.at(n).last
+        while child.is_some() {
+            if h.doc.is_element(child, base.atom.SOURCE) {
+                candidates.push((child, base.own(attr_or_empty(h.doc, child, base.atom.SRC))))
+            }
+            child = h.doc.at(child).prev
+        }
     }
+    h.html_api.media[i].candidates = move candidates
+    if !h.html_api.media[i].candidates.is_empty() { next_media_source(mut h, i, generation) }
 }
 
 priv fn source_failed(mut h: Host, i: u32, generation: u64, source: base.NodeId) {
@@ -372,33 +321,14 @@ priv fn source_failed(mut h: Host, i: u32, generation: u64, source: base.NodeId)
     }
 }
 
-/// The source after the one tried last. The element itself stands for its `src`, which has no others after it.
-priv fn following_source(h: Host, i: u32) -> base.NodeId {
-    let n = h.html_api.media[i].node
-    let last = h.html_api.media[i].candidate
-    if last == n { return base.NO_NODE }
-    if last.is_none() && h.doc.has_attr(n, base.atom.SRC) { return n }
-    let c = if last.is_none() || h.doc.at(last).parent != n { h.doc.at(n).first } else { h.doc.at(last).next }
-    while c.is_some() && !h.doc.is_element(c, base.atom.SOURCE) { c = h.doc.at(c).next }
-    c
-}
-
 priv fn next_media_source(mut h: Host, i: u32, generation: u64) {
     let n = h.html_api.media[i].node
-    loop {
-        let source = following_source(h, i)
-        if source.is_none() { break }
-        h.html_api.media[i].candidate = source
-        let src = base.own(attr_or_empty(h.doc, source, base.atom.SRC))
-        let kind = base.own(attr_or_empty(h.doc, source, base.atom.TYPE))
-        if src.is_empty() || h.o.media && source != n && !kind.is_empty() && can_play(h, kind) == "" { source_failed(mut h, i, generation, source); continue }
+    while !h.html_api.media[i].candidates.is_empty() {
+        let (source, src) = h.html_api.media[i].candidates.pop() ?? (n, "")
+        if src.is_empty() { source_failed(mut h, i, generation, source); continue }
         let .Some(url) = h.resolve(src) else { source_failed(mut h, i, generation, source); continue }
+        h.html_api.media[i].candidate = source
         h.html_api.media[i].url = url.clone()
-        if h.o.media {
-            h.html_api.media[i].held = media_waits(h, i)
-            if h.html_api.media[i].held { h.html_api.media[i].network = 1; media_event(mut h, i, "suspend") } else { media_fetch(mut h, i, 0, FIRST_BYTES) }
-            return
-        }
         h.html_api.media[i].network = 2
         let cors = h.doc.has_attr(n, base.atom.CROSSORIGIN)
         let credentials = lower(attr_or_empty(h.doc, n, base.atom.CROSSORIGIN)) == "use-credentials"
@@ -412,7 +342,6 @@ priv fn next_media_source(mut h: Host, i: u32, generation: u64) {
     }
     h.html_api.media[i].network = 3
     if h.o.scripts { h.view.scripts.media_events.push((i, generation, n, "error")) }
-    media_event(mut h, i, PLAY_FAILED)
 }
 
 priv fn media_arrived(mut h: Host, i: u32, generation: u64, bytes: Option<Vec<u8>>) {
@@ -425,6 +354,7 @@ priv fn media_arrived(mut h: Host, i: u32, generation: u64, bytes: Option<Vec<u8
             h.view.scripts.media_events.push((i, generation, n, "durationchange"))
             h.view.scripts.media_events.push((i, generation, n, "loadedmetadata"))
         }
+        h.html_api.media[i].candidates.clear()
     } else {
         let source = h.html_api.media[i].candidate
         source_failed(mut h, i, generation, source)

@@ -7,7 +7,12 @@ priv fn paint_picture(mut p: Painter, mut db: fonts.FontDb, images: Images, ix: 
     if p.c.record && images.items[ix] is .Pixels | .Encoded { p.c.ops.push(.Picture(ix, dst, part, alpha)); return }
     match images.items[ix] {
         .Pixels(bm) => draw_bitmap(mut p.c.canvas, bm, dst, part, q, alpha)
-        .Encoded(e) => {
+        // What lies under the page shows through a hole.
+        .Encoded(e) => if e.bytes.is_empty() {
+            let hole = raster.Path.new()
+            hole.rect(dst)
+            p.c.fill(hole, .NonZero, .Solid(base.BLACK), .DstOut)
+        } else {
             decode_once(mut p, ix, e, dst, part)
             if p.cache.decoded.get_view(ix) is .Some(bm) { draw_bitmap(mut p.c.canvas, bm, dst, part, q, alpha) }
         }
@@ -17,12 +22,6 @@ priv fn paint_picture(mut p: Painter, mut db: fonts.FontDb, images: Images, ix: 
             if alpha < 1.0 { p.c.pop_layer() }
         }
         .Broken => {}
-        // What lies under the page shows through.
-        .Hole(_, _) => {
-            let hole = raster.Path.new()
-            hole.rect(dst)
-            p.c.fill(hole, .NonZero, .Solid(base.BLACK), .DstOut)
-        }
     }
 }
 
@@ -330,7 +329,7 @@ pub fn picture_bitmap(mut db: fonts.FontDb, images: Images, ix: u32) -> Option<r
     match images.items[ix] {
         .Pixels(b) => return .Some(b.clone())
         .Encoded(e) => return e.decode(e.w.to_f32(), e.h.to_f32())
-        .Broken | .Hole(_, _) => return .None
+        .Broken => return .None
         .Vector(_) => {}
     }
     let size = images.items[ix].natural()

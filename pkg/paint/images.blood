@@ -8,8 +8,6 @@ pub enum Picture {
     Encoded(Encoded)
     /// An SVG image: its own document, painted at the size it's used.
     Vector(dom.Document)
-    /// Nothing, in this natural size: what the window draws under the page shows through. For video.
-    Hole(u32, u32)
     Broken
 }
 
@@ -75,13 +73,16 @@ pub fn Images.find(im: Images, url: str) -> Option<u32> {
     if im.by_url.get_view(url) is .Some(i) { .Some(i.to_owned()) } else { .None }
 }
 
+/// Nothing, `w` by `h` large: what the window draws under the page shows through. For video. It is an encoded picture
+/// without a file, which `probe` never gives.
+pub fn hole(w: u32, h: u32) -> Picture { .Encoded(Encoded { bytes: [], w, h }) }
+
 /// The natural size of a picture, for `layout.run`. A broken one has none.
 pub fn Picture.natural(p: Picture) -> layout.Replaced {
     match p {
         .Pixels(b) => sized(b.w, b.h)
         .Encoded(e) => sized(e.w, e.h)
         .Vector(d) => if stretches(d, svg_root(d)) { sized(0, 0) } else { svg_natural(d, svg_root(d)) }
-        .Hole(w, h) => sized(w, h)
         .Broken => layout.Replaced { w: 0.0, h: 0.0, ratio: 0.0 }
     }
 }

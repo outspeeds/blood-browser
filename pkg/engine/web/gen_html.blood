@@ -3150,12 +3150,12 @@ priv fn call_html_block_7(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> 
             // MediaError.code
             1909 => {
                 let this = web.bind.this_slot(mut rt, a, web.CLS_MEDIA_ERROR, web.CLS_MEDIA_ERROR)?
-                rt.ret = web.bind.int(web.MediaError_code(rt, this).to_i32())
+                rt.ret = web.bind.int(web.MediaError_code(mut rt, this).to_i32())
             }
             // MediaError.message
             1911 => {
-                let this = web.bind.this_slot(mut rt, a, web.CLS_MEDIA_ERROR, web.CLS_MEDIA_ERROR)?
-                let r = web.MediaError_message(rt, this)
+                let _ = web.bind.this_ref(mut rt, a, web.CLS_MEDIA_ERROR, web.CLS_MEDIA_ERROR)?
+                let r = web.MediaError_message()
                 rt.ret = web.bind.text(mut rt, r)
             }
             // MimeTypeArray.length
@@ -3501,7 +3501,7 @@ priv fn call_html_block_8(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> 
             // TimeRanges.length
             2058 => {
                 let this = web.bind.this_slot(mut rt, a, web.CLS_TIME_RANGES, web.CLS_TIME_RANGES)?
-                rt.ret = web.bind.uint(web.TimeRanges_length(rt, this))
+                rt.ret = web.bind.uint(web.TimeRanges_length(mut rt, this))
             }
             2060 => html_2060(mut rt, a)?
             2061 => html_2061(mut rt, a)?
@@ -3578,12 +3578,12 @@ priv fn call_html_block_8(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> 
             // VideoPlaybackQuality.droppedVideoFrames
             2090 => {
                 let this = web.bind.this_slot(mut rt, a, web.CLS_VIDEO_PLAYBACK_QUALITY, web.CLS_VIDEO_PLAYBACK_QUALITY)?
-                rt.ret = web.bind.uint(web.VideoPlaybackQuality_dropped_video_frames(rt, this))
+                rt.ret = web.bind.uint(web.VideoPlaybackQuality_dropped_video_frames(mut rt, this))
             }
             // VideoPlaybackQuality.totalVideoFrames
             2092 => {
                 let this = web.bind.this_slot(mut rt, a, web.CLS_VIDEO_PLAYBACK_QUALITY, web.CLS_VIDEO_PLAYBACK_QUALITY)?
-                rt.ret = web.bind.uint(web.VideoPlaybackQuality_total_video_frames(rt, this))
+                rt.ret = web.bind.uint(web.VideoPlaybackQuality_total_video_frames(mut rt, this))
             }
             // VideoPlaybackQuality.corruptedVideoFrames
             2094 => {
@@ -6659,7 +6659,7 @@ priv fn html_1097(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
     web.bind.need(mut rt, a, 1, "HTMLMediaElement.canPlayType")?
     let v0 = web.bind.arg(rt, a, 0)
     let x0: str = web.bind.to_text(mut rt, v0)?
-    let r = web.HTMLMediaElement_can_play_type(rt, x0)
+    let r = web.HTMLMediaElement_can_play_type(mut rt, x0)
     rt.ret = web.bind.text(mut rt, r)
 }
 
@@ -6722,7 +6722,7 @@ priv fn html_1115(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
 @inline(never)
 priv fn html_1126_do(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
     let this = web.bind.this_node(mut rt, a, web.CLS_HTML_MEDIA_ELEMENT, web.CLS_HTML_MEDIA_ELEMENT_END)?
-    rt.ret = web.HTMLMediaElement_play(mut rt, this)
+    rt.ret = web.HTMLMediaElement_play(mut rt, this)?
 }
 
 /// set HTMLMediaElement.volume
