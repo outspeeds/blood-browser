@@ -1,4 +1,4 @@
-# Temporary: can an engine build reuse the last one?
+# Temporary: what makes the compiler need less memory?
 name: Measure engine build
 on:
   push:
@@ -11,8 +11,16 @@ concurrency:
   cancel-in-progress: true
 jobs:
   measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: small pages, thp: never, jobs: '' }
+          - { name: small pages and two workers, thp: never, jobs: 2 }
+          - { name: as it is, thp: '', jobs: '' }
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 110
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
@@ -20,42 +28,28 @@ jobs:
       - name: Install
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld gcc-mingw-w64-x86-64 time zstd
+          sudo apt-get install -y -qq clang lld time
           packaging/ci/provision-compiler-memory.sh
           version=$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood)
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood-install.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
           echo "56f2d69efbca86a911f67daf073b426152a68a7cae29757f5aa83f20b8008a10  $RUNNER_TEMP/blood-install.sh" | sha256sum -c -
           sh "$RUNNER_TEMP/blood-install.sh" --version "$version"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - name: Small program
+      - name: Measure
+        timeout-minutes: 40
+        env:
+          THP: ${{ matrix.thp }}
+          JOBS: ${{ matrix.jobs }}
         run: |
-          mkdir -p "$RUNNER_TEMP/logs"
-          export BLOOD_CC=$PWD/apps/desktop/cc-windows.sh CC_LOG=$RUNNER_TEMP/logs/small-cc.log
-          cd "$RUNNER_TEMP" && blood new hello && cd hello
-          timeout 5m blood --self-profile build --target x86_64-pc-windows-msvc -o hello.exe > "$RUNNER_TEMP/logs/small.log" 2>&1 || true
-          ls -l >> "$RUNNER_TEMP/logs/small.log"
-      - uses: actions/upload-artifact@v7
-        with: { name: small-log, path: '${{ runner.temp }}/logs', retention-days: 3 }
-      - name: Engine
-        run: |
-          cat > "$RUNNER_TEMP/exe.sh" <<'X'
-          # NAME: build the engine as a program, and note what it took
-          l=$RUNNER_TEMP/logs/$1
-          export BLOOD_CC=$PWD/apps/desktop/cc-windows.sh CC_LOG=$l-cc.log
-          /usr/bin/time -f "### %e s, %U user, %S sys, %P, %M KB, %F major faults, exit %x" \
-            apps/desktop/leave-room.sh timeout 35m blood --self-profile build pagehost.main --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/$1.exe" > "$l.log" 2>&1
-          { ls -l "$RUNNER_TEMP/$1.exe"; du -sh .blood ~/.cache; du -h -d 3 .blood | sort -h | tail -5; df -h /; } >> "$l.log" 2>&1
-          tail -n 60 "$l.log"
-          X
+          lscpu | grep "Model name"
+          grep . /sys/kernel/mm/transparent_hugepage/{enabled,defrag,shmem_enabled}
+          [ -z "$THP" ] || echo "$THP" | sudo tee /sys/kernel/mm/transparent_hugepage/enabled
+          [ -z "$JOBS" ] || export BLOOD_JOBS=$JOBS BLOOD_THREADS=$JOBS
           blood pkg fetch
-          bash "$RUNNER_TEMP/exe.sh" full
-      - uses: actions/upload-artifact@v7
-        with: { name: full-log, path: '${{ runner.temp }}/logs', retention-days: 3 }
-      - name: The engine after a small change
-        run: |
-          sed -i 's/t == "number" || t == "range" }/t == "number" || t == "range" || t == "measure" }/' pkg/engine/web/html_temporal.blood
-          bash "$RUNNER_TEMP/exe.sh" small
-      - uses: actions/upload-artifact@v7
-        with: { name: changed-log, path: '${{ runner.temp }}/logs', retention-days: 3 }
-      - uses: actions/upload-artifact@v7
-        with: { name: measured-engines, path: '${{ runner.temp }}/*.exe', retention-days: 1 }
+          (while sleep 30; do echo "mem $(date +%T) $(free -m | awk '/Mem/{print "used",$3} /Swap/{print "swap",$3}' | tr '\n' ' ') huge $(awk '/AnonHuge/{print $2/1024}' /proc/meminfo)"; done) &
+          sampler=$!
+          export BLOOD_QUERY_V2_COLD=1
+          mkdir -p "$RUNNER_TEMP/ir"
+          /usr/bin/time -f "### %e s, %U user, %S sys, %P, %M KB, %F major faults, exit %x" \
+            apps/desktop/leave-room.sh blood --self-profile build pagehost.main --emit-ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/ir"
+          kill $sampler

@@ -59,20 +59,12 @@ jobs:
           blood pkg fetch
           apps/desktop/leave-room.sh blood check pagehost.main --all-errors --format=compact
       - name: Test
-        env: # Run tests in the compiler instead of building programs of the engine's size for them.
-          BLOOD_TEST_COHORT: 1
-          BLOOD_TEST_VM: 1
+        timeout-minutes: 45
         run: |
-          [ ! -f .desktop-tests ] || mapfile -t filters < .desktop-tests
-          failed=()
-          for t in pkg/pagehost "${filters[@]}"; do
-            t=${t%$'\r'}
-            [ -z "$t" ] || blood test "$t" < /dev/null || failed+=("$t")
-          done
-          if [ ${#failed[@]} -gt 0 ]; then
-            printf '::error::Tests failed: %s\n' "${failed[@]}"
-            exit 1
-          fi
+          # All in one go: every group needs a program with most of the engine in it, so build it once.
+          tests=(pkg/pagehost)
+          [ ! -f .desktop-tests ] || mapfile -t -O 1 tests < <(tr -d '\r' < .desktop-tests | grep -v '^$')
+          apps/desktop/leave-room.sh blood --self-profile test "${tests[@]}"
       - name: Keep the store
         if: ${{ !cancelled() && hashFiles('.blood/store-main/**') != '' }}
         uses: actions/cache/save@v6
