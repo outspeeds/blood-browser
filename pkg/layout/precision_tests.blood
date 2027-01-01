@@ -37,6 +37,18 @@ test "unitless line height truncates after multiplication, px rounds" {
     assert rect(t2,x).h == 38.40625
 }
 
+test "unitless line height multiplies the font size in layout units" {
+    let p = page()
+    let x = add(mut p,0,style(.Block))
+    let _ = words(mut p,x,"one")
+    for (size,number,height) in [(14.4f32,1.625f32,23.40625f32),(15.44,1.6,24.6875),(15.2,1.625,24.703125)] {
+        p.s.texts[0].size = size
+        p.s.texts[0].line_height = .Number(number)
+        let t = solve(p)
+        assert rect(t,x).h == height
+    }
+}
+
 test "outside marker preserves trailing margin collapse" {
     let p = page()
     let root = add(mut p,0,style(.Block))
