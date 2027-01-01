@@ -525,8 +525,9 @@ priv fn paint_words(mut p:Painter,mut db:fonts.FontDb,v:View,f:u32,l:u32,block:u
             let pair = selection_colors(v.doc,v.css,box.node,color)
             fg = pair.0
             let bg = pair.1
+            // On whole pixels, or a seam shows between two pieces of a line.
             if bg.a != 0 {
-                p.c.fill_rect(rect(x+span.0,band.0,span.1-span.0,band.1),bg)
+                p.c.fill_rect(snap(rect(x+span.0,band.0,span.1-span.0,band.1),v.scale),bg)
             }
             if span.0 == 0.0 && span.1 == fr.w { color = fg }
         }
