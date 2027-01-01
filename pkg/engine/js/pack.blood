@@ -1,0 +1,88 @@
+/// Arrays of texts and numbers on their way to another heap. Pages send lists of many thousands of names to a
+/// worker, and a node with a name for each of them would cost far more than the texts.
+namespace js
+
+/// The elements in order. Of a text there is only the length here; its units are next in `latin` or `wide`.
+pub struct PackedList {
+    pub kinds: Vec<u8> = []
+    pub items: Vec<Value> = []
+    pub latin: Vec<u8> = []
+    pub wide: Vec<u16> = []
+}
+
+const PACKED_SCALAR: u8 = 0
+const PACKED_LATIN: u8 = 1
+const PACKED_WIDE: u8 = 2
+
+pub fn PackedList.bytes(p: PackedList) -> u64 { p.items.len() * 9 + p.latin.len() + p.wide.len() * 2 }
+
+/// The elements of `v`, if it is an array without holes, accessors and named properties that holds only texts,
+/// numbers, booleans, null and undefined, and takes no more than `room` bytes. Runs no script.
+pub fn Runtime.pack_list(mut rt: Runtime, v: Value, room: u64) -> Option<PackedList> {
+    if rt.class_of(v) != CLASS_ARRAY { return .None }
+    let o = v.ix()
+    let n = rt.array_len(o)
+    if n == 0 || n == NIL || rt.shape_of(o) != rt.root_shape(rt.proto(P_ARRAY).ix(), CLASS_ARRAY, 1, 0) { return .None }
+    let list = rt.elems(o)
+    if list == 0 || rt.list_cap(list) < n { return .None }
+    let p = PackedList {}
+    for i in 0u32..n {
+        let x = rt.list_get(list, i)
+        if x.is_string() {
+            let c = rt.chars(x)
+            if p.bytes() + c.len.to_u64() * 2 > room { return .None }
+            p.items.push(Value.int(c.len.to_i32()))
+            if c.wide {
+                p.kinds.push(PACKED_WIDE)
+                for j in 0u32..c.len { p.wide.push(rt.unit(c, j).to_u16()) }
+            } else {
+                p.kinds.push(PACKED_LATIN)
+                p.latin.push_bytes(rt.narrow(c))
+            }
+        } else if x.is_number() || x.is_bool() || x.is_nullish() {
+            p.kinds.push(PACKED_SCALAR)
+            p.items.push(x)
+        } else { return .None }
+    }
+    if p.bytes() > room { return .None }
+    .Some(p)
+}
+
+/// A new array with the elements of `p`.
+pub fn Runtime.unpack_list(mut rt: Runtime, p: PackedList) -> Value {
+    let items: Vec<Value> = Vec.with_capacity(p.items.len())
+    let latin: u64 = 0
+    let wide: u64 = 0
+    for i in 0..p.items.len() {
+        let x = p.items[i]
+        if p.kinds[i] == PACKED_SCALAR { items.push(x); continue }
+        let n = x.ix().to_u64()
+        if p.kinds[i] == PACKED_LATIN {
+            items.push(rt.str_latin1(p.latin[latin..latin + n]))
+            latin += n
+        } else {
+            items.push(rt.str_utf16(p.wide[wide..wide + n]))
+            wide += n
+        }
+    }
+    rt.new_array(items)
+}
+
+test "a plain list survives packing, and other arrays are left alone" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let v = rt.eval_script("globalThis.a=['src/main.rs','','x','Ωmega','é'.repeat(3),'ab'+'c'.repeat(40),-0,1.5,true,null,undefined];a", "pack")?
+    let .Some(p) = rt.pack_list(v, 4096) else { assert false; return }
+    let copy = rt.unpack_list(p)
+    let k = rt.key("b")
+    let global = rt.global()
+    rt.set(global, k, copy)?
+    let same = rt.eval_script("b!==a&&b.length===11&&a.every((x,i)=>Object.is(x,b[i]))&&Object.keys(b).length===11", "pack")?
+    assert same == TRUE
+    assert rt.pack_list(v, 40).is_none()
+    for text in ["[]", "[1,,2]", "[1,{}]", "[1,Symbol()]", "[1,2n]", "Object.assign([1],{x:1})", "Array(5)", "({length:1,0:1})",
+        "Object.defineProperty([1,2],0,{get(){throw 1}})", "class L extends Array{};L.of(1)"] {
+        let x = rt.eval_script(text, "pack")?
+        assert rt.pack_list(x, 4096).is_none()
+    }
+}

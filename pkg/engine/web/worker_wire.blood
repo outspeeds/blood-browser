@@ -18,6 +18,8 @@ priv struct WireNode {
     tag: u32 = 0
     /// A WebAssembly module, or nothing.
     module: Vec<js.wasm.Module> = []
+    /// The elements of an array of texts and numbers, or nothing.
+    list: Vec<js.PackedList> = []
 }
 priv struct WireGraph {
     media: Vec<WireMedia> = []
@@ -34,7 +36,7 @@ priv struct WireGraph {
 }
 
 priv fn wire_encode(mut rt: js.Runtime, mut graph: WireGraph, v: js.Value, depth: u32) -> u32 fails { js.Throw } {
-    if depth > 128 || graph.nodes.len() >= 65536 || graph.bytes > 16777216 { fail clone_error(mut rt) }
+    if depth > 128 || graph.nodes.len() >= 262144 || graph.bytes > 16777216 { fail clone_error(mut rt) }
     if v.is_object() && graph.seen.lookup(v.ix()) is .Some(i) { return i }
     if far_object(rt, v) is .Some(r) {
         // Encode an object where it lives. What this heap has seen already means nothing there.
@@ -71,6 +73,10 @@ priv fn wire_encode(mut rt: js.Runtime, mut graph: WireGraph, v: js.Value, depth
         graph.close = true
         node.kind = 4
         node.module.push(m.clone())
+    } else if rt.pack_list(v, 16777216 - std.num.min(graph.bytes, 16777216)) is .Some(list) {
+        graph.seen.insert(v.ix(), i)
+        graph.bytes += list.bytes()
+        node.list.push(move list)
     } else if v.is_string() {
         let s = rt.chars(v)
         node.kind = 1
@@ -245,7 +251,7 @@ priv fn wire_decode_ports(mut rt: js.Runtime, mut graph: WireGraph, ports: Vec<j
                 let .Some(t) = graph.transfers.lookup(node.tag) else { fail clone_error(mut rt) }
                 receive_stream(mut rt,t)?
             }
-            js.CLASS_ARRAY => rt.new_array_sized(node.length)
+            js.CLASS_ARRAY => if node.list.is_empty() { rt.new_array_sized(node.length) } else { rt.unpack_list(node.list[0]) }
             js.CLASS_OBJECT => rt.new_object()
             js.CLASS_ARRAY_BUFFER => {
                 let bytes = std.mem.take(mut node.data)

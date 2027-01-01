@@ -10,6 +10,7 @@ ir=$(realpath "${1:?IR directory}"); out=$(realpath -m "${2:?output .profdata}")
 root=$(cd "$(dirname "$0")/../.." && pwd)
 : "${CC:=clang}"; : "${JOBS:=4}"
 merge=$(command -v "llvm-profdata-$("$CC" -dumpversion | cut -d. -f1)" || command -v llvm-profdata)
+mkdir -p "$(dirname "$out")"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 export BB_LAB=$tmp/lab
 mkdir "$tmp/lab" "$tmp/obj" "$tmp/raw"

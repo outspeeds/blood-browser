@@ -8,3 +8,6 @@ pkg/netio/headers_tests.blood
 pkg/engine/web/shield.blood
 pkg/raster
 pkg/paint
+pkg/engine/js/pack.blood
+pkg/engine/js/string_tests.blood
+pkg/engine/web/worker_tests.blood
