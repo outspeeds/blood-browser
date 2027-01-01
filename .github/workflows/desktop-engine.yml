@@ -1,0 +1,74 @@
+# The desktop browser's page host for Windows x64: cross-compiled on Linux, tried on Windows. Publishes nothing.
+name: Desktop engine
+on:
+  workflow_dispatch:
+  push:
+    branches: [desktop]
+    paths: ['pkg/**', 'apps/desktop/**', 'packaging/windows/**', 'workspace.blood', 'package.lock', '.github/workflows/desktop-engine.yml']
+permissions:
+  contents: read
+concurrency:
+  group: desktop-engine-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install the pinned Blood and a linker for Windows
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld gcc-mingw-w64-x86-64 time
+          packaging/ci/provision-compiler-memory.sh
+          version=$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood)
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood-install.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
+          # Same pin as programs.yml. Update both with the toolchain.
+          echo "56f2d69efbca86a911f67daf073b426152a68a7cae29757f5aa83f20b8008a10  $RUNNER_TEMP/blood-install.sh" | sha256sum -c -
+          sh "$RUNNER_TEMP/blood-install.sh" --version "$version"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Compile the engine
+        run: |
+          blood --version
+          blood pkg fetch
+          mkdir -p "$RUNNER_TEMP/ir"
+          export BLOOD_QUERY_V2_COLD=1
+          /usr/bin/time -v blood build pagehost.main --emit-ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/ir" 2> >(tee "$RUNNER_TEMP/time.txt" >&2)
+          grep -E "Elapsed|Maximum resident" "$RUNNER_TEMP/time.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: Link pagehost.exe
+        run: |
+          JOBS=4 bash apps/desktop/build-x64.sh "$RUNNER_TEMP/ir" "$RUNNER_TEMP/pagehost.exe"
+          ls -l "$RUNNER_TEMP/pagehost.exe" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pagehost-untested
+          path: ${{ runner.temp }}/pagehost.exe
+          retention-days: 7
+  try:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pagehost-untested
+          path: out
+      - name: Open real pages
+        shell: pwsh
+        run: |
+          ./out/pagehost.exe probe https://example.com/ out/example.png
+          if ($LASTEXITCODE -ne 0) { throw 'example.com did not open' }
+          ./out/pagehost.exe probe https://en.wikipedia.org/wiki/Web_browser out/wikipedia.png
+          if ($LASTEXITCODE -ne 0) { throw 'Wikipedia did not open' }
+          Copy-Item LICENSE, THIRD-PARTY.md, UNICODE-LICENSE.txt, pkg/fonts/OFL.txt, pkg/avif/NOTICE, packaging/blood-notices.md out/
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pagehost-windows-x64
+          path: out/
+          retention-days: 30
