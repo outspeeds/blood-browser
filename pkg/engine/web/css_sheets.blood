@@ -260,7 +260,8 @@ priv fn try_incremental_sheets(mut h: Host) -> bool {
         if cascade_index == NO_SLOT || !h.view.css.can_append_sheet(cascade_index) { return false }
         pending_sheets.push((id, cascade_index))
     }
-    if pending_sheets.is_empty() { return false }
+    // Nothing of the page's own changed. Rules that hide ads may have come.
+    if pending_sheets.is_empty() { return h.view.css.rules_wait() }
 
     // Parse and validate every pending batch before mutating css.Engine.
     let parsed_list: Vec<(u32, u32, str, css.Sheet)> = Vec.with_capacity(pending_sheets.len())

@@ -188,3 +188,53 @@ test "a sheet for a new shadow tree is indexed on its own, and the same one agai
     }
     assert !parse_sheet("@layer a { p { color: red } }", "").is_appendable() && !parse_sheet("@property --a { syntax: '*'; inherits: false }", "").is_appendable()
 }
+
+test "rules added to a user sheet hide what they match and leave the rest alone" {
+    let d = dom.Document.new()
+    let html = d.create_element("html")
+    let body = d.create_element("body")
+    let ad = d.create_element("div")
+    let inner = d.create_element("span")
+    let other = d.create_element("p")
+    d.append(d.root, html)
+    d.append(html, body)
+    d.append(body, ad)
+    d.append(ad, inner)
+    d.append(body, other)
+    d.set_attr(ad, base.atom.CLASS, "ad-box")
+    d.set_attr(inner, base.atom.CLASS, "inner")
+    d.set_attr(other, base.atom.CLASS, "text")
+    let e = Engine.new(Media { width: 800.0, height: 600.0 })
+    e.set_sheets([parse_sheet(".ad-box{display:block!important} .text{color:green}", "")])
+    let first = parse_sheet(".old{display:none!important}", "")
+    // Without a user sheet there is nothing to add to.
+    assert !e.append_user_rules([], d.quirks)
+    e.set_user_sheets([move first])
+    let st = e.style_all(mut d)
+    d.log_mutations = true
+    let kept = st.of_node[other.ix]
+    assert !e.rules_wait()
+    let more = parse_sheet(".ad-box,#none{display:none!important}", "")
+    assert e.append_user_rules(move more.rules, d.quirks) && e.rules_wait()
+    e.restyle(mut d, mut st)
+    assert !e.rules_wait()
+    assert computed_text(st, ad, .None, "display") == "none"
+    assert computed_text(st, other, .None, "display") == "block" && st.of_node[other.ix] == kept
+    assert first_difference(d, st, e.style_all(mut d)) == ""
+    // The page's own sheets can be replaced afterwards, and the added rules stay.
+    e.set_sheets([parse_sheet(".text{color:red}", "")])
+    e.restyle(mut d, mut st)
+    assert computed_text(st, ad, .None, "display") == "none" && computed_text(st, other, .None, "color") == "rgb(255, 0, 0)"
+    assert first_difference(d, st, e.style_all(mut d)) == ""
+    let inside = parse_sheet(".text ~ .x, .ad-box > .inner{display:none!important}", "")
+    assert e.append_user_rules(move inside.rules, d.quirks)
+    e.restyle(mut d, mut st)
+    assert computed_text(st, inner, .None, "display") == "none"
+    // Both before the next styling.
+    let text = parse_sheet(".text{display:none!important}", "")
+    assert e.append_user_rules(move text.rules, d.quirks)
+    e.set_sheets([parse_sheet(".text{color:blue}", "")])
+    e.restyle(mut d, mut st)
+    assert computed_text(st, other, .None, "display") == "none"
+    assert first_difference(d, st, e.style_all(mut d)) == ""
+}
