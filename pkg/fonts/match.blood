@@ -227,7 +227,7 @@ priv fn in_ranges(r: Vec<u32>, c: u32) -> bool {
 
 /// Whether to choose installed fonts as on Windows. Tests ask for it elsewhere with this path: a field for it would
 /// take the page's state over what Blood can analyse.
-priv fn FontDb.as_windows(db: FontDb) -> bool { on_windows() || db.by_path.contains_str(AS_WINDOWS) }
+pub fn FontDb.as_windows(db: FontDb) -> bool { on_windows() || db.by_path.contains_str(AS_WINDOWS) }
 
 /// The entry of a system family nearest to the query.
 priv fn FontDb.nearest(db: FontDb, folded: str, weight: f32, slant: base.Slant, stretch: f32) -> Option<u32> {
