@@ -65,7 +65,11 @@ pub fn Hand.act(mut m: Hand, mut p: web.Page, op: u32, x: f32, y: f32, delta: i3
     if !(op is 3 | 72) { m.settle(mut p, "") }
     match op {
         3 | 70 => m.point(mut p, x, y, how)
-        71 => m.key(mut p, web.key_named(text), how)
+        71 => {
+            let k = web.key_named(text)
+            k.repeat = how == 2
+            m.key(mut p, k, how)
+        }
         72 => {
             let doc = key_doc(mut p)
             if p.open_heap(doc) is .Some(h) {
@@ -173,7 +177,6 @@ priv fn Hand.key(mut m: Hand, mut p: web.Page, k: web.Key, how: u32) {
     let doc = key_doc(mut p)
     let .Some(h) = p.open_heap(doc) else { return }
     if how == 1 { web.user_key_up(mut p.runtimes[h.ix], k); p.close_heap(h); return }
-    k.repeat = how == 2
     let turn: web.KeyTurn = web.key_turn(p.runtimes[h.ix].host, k)
     if !web.user_key_press(mut p.runtimes[h.ix], k) { turn = .Nothing }
     p.close_heap(h)

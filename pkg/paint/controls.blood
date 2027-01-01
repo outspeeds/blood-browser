@@ -293,7 +293,7 @@ priv fn paint_control(mut p: Painter, mut db: fonts.FontDb, v: View, b: u32, nam
         let marks:Vec<base.Rect> = []
         let (ink,fill) = (color,base.TRANSPARENT)
         if p.cache.selection.lookup(n.ix) is .Some(bytes) {
-            marks = field_spans(mut db,FieldText { ts:ts.clone(),text:label.clone(),width:room,many:textarea,wrap },bytes.0.to_u64(),bytes.1.to_u64())
+            marks = field_spans(mut db,FieldText { ts:ts.to_owned(),text:label.clone(),width:room,many:textarea,wrap },bytes.0.to_u64(),bytes.1.to_u64())
             let (fg,bg) = selection_colors(v.doc,v.css,n,color)
             ink = fg
             fill = bg

@@ -52,6 +52,13 @@ pub fn field_caret(mut db: fonts.FontDb, f: FieldText, at: u64) -> base.Rect {
     base.Rect { x: lead + run_offset(run, std.num.min(at, rows[i].to) - rows[i].from), y: rows[i].top, w: 0.0, h: height }
 }
 
+/// Where the character that starts at byte `at` ends.
+priv fn char_end(s: str, at: u64) -> u64 {
+    let end = at + 1
+    while end < s.len() && s.floor_char_boundary(end) != end { end += 1 }
+    std.num.min(end, s.len())
+}
+
 /// The byte nearest to a point.
 pub fn field_byte(mut db: fonts.FontDb, f: FieldText, x: f32, y: f32) -> u64 {
     let (height, rows) = field_rows(mut db, f)
@@ -62,7 +69,7 @@ pub fn field_byte(mut db: fonts.FontDb, f: FieldText, x: f32, y: f32) -> u64 {
     let pos = lead
     for g in run.glyphs {
         if x < pos + g.advance * 0.5 {
-            return row.from + if run.rtl { f.text.ceil_char_boundary(row.from + g.cluster.to_u64() + 1) - row.from } else { g.cluster.to_u64() }
+            return row.from + if run.rtl { char_end(f.text, row.from + g.cluster.to_u64()) - row.from } else { g.cluster.to_u64() }
         }
         pos += g.advance
     }

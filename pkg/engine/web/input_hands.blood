@@ -161,12 +161,12 @@ pub fn key_named(name: str) -> Key {
     let text = ""
     if plain && k.character != 0 { text.push_scalar(k.character) }
     let (code, vk) = match k.key {
-        "-" | "_" => ("Minus", 189u32), "=" | "+" => ("Equal", 187), "[" | "{" => ("BracketLeft", 219), "]" | "}" => ("BracketRight", 221)
-        ";" | ":" => ("Semicolon", 186), "'" | "\"" => ("Quote", 222), "`" | "~" => ("Backquote", 192), "\\" | "|" => ("Backslash", 220)
-        "," | "<" => ("Comma", 188), "." | ">" => ("Period", 190), "/" | "?" => ("Slash", 191)
-        "!" => ("Digit1", 49), "@" => ("Digit2", 50), "#" => ("Digit3", 51), "$" => ("Digit4", 52), "%" => ("Digit5", 53)
-        "^" => ("Digit6", 54), "&" => ("Digit7", 55), "*" => ("Digit8", 56), "(" => ("Digit9", 57), ")" => ("Digit0", 48)
-        "Insert" => ("Insert", 45), _ => ("", k.vk)
+        "-" | "_" => ("Minus", 189u32), "=" | "+" => ("Equal", 187u32), "[" | "{" => ("BracketLeft", 219u32), "]" | "}" => ("BracketRight", 221u32)
+        ";" | ":" => ("Semicolon", 186u32), "'" | "\"" => ("Quote", 222u32), "`" | "~" => ("Backquote", 192u32), "\\" | "|" => ("Backslash", 220u32)
+        "," | "<" => ("Comma", 188u32), "." | ">" => ("Period", 190u32), "/" | "?" => ("Slash", 191u32)
+        "!" => ("Digit1", 49u32), "@" => ("Digit2", 50u32), "#" => ("Digit3", 51u32), "$" => ("Digit4", 52u32), "%" => ("Digit5", 53u32)
+        "^" => ("Digit6", 54u32), "&" => ("Digit7", 55u32), "*" => ("Digit8", 56u32), "(" => ("Digit9", 57u32), ")" => ("Digit0", 48u32)
+        "Insert" => ("Insert", 45u32), _ => ("", k.vk)
     }
     Key { key: k.key.clone(), code: if code == "" { k.code.clone() } else { base.own(code) }, vk, text, shift: k.shift, ctrl: k.ctrl, alt: k.alt, meta: k.meta }
 }
