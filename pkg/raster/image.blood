@@ -300,7 +300,8 @@ struct Across {
     y1: u32 = UNSET
 }
 
-/// What the rows of one shape share. Empty before each shape.
+/// What the rows of one shape share. Not kept in `Canvas`: pages hold canvases, and their type is as large as Blood can
+/// check.
 struct Taps { x: i32 = 0, n: u64 = 0, fine: Across = Across {}, coarse: Across = Across {}, near: Vec<u8> = [], far: Vec<u8> = [] }
 
 /// A row or column with nothing in it.

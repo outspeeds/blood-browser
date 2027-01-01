@@ -476,6 +476,7 @@ priv fn tile_block(mut p: Painter, mut db: fonts.FontDb, v: View, img: css.Image
     }
     p.foreign_budget = sub.foreign_budget
     p.cache = move sub.cache
+    p.recent.clear()
     let bm = sub.c.canvas.finish()
     let area = p.cull
     if !t.repeat_x { area = area.intersect(rect(at.x,area.y,at.w,area.h)) }

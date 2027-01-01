@@ -15,18 +15,12 @@ priv struct GlyphKey {
 priv struct Glyphs {
     zones: Map<u32,Zones> = Map.new()
     fitters: Map<u32,fonts.Fitter> = Map.new()
+    /// Places in `masks`, and what `crossing` keeps.
     index: Map<GlyphKey, u32>
     masks: Vec<raster.Mask>
     bytes: u64
     /// Contrast tables by level, 256 entries each, made when first used.
     curves: Vec<Vec<u8>>
-    /// The glyphs drawn last, each at a place its key picks: text uses the same few over and over.
-    recent: Vec<(GlyphKey, u32)> = []
-    /// How far glyphs reach left and right in a band, by face, glyph and the band's edges: see `crossing`.
-    crossings: Map<(u32, u32, u32, u32), (f32, f32)> = Map.new()
-    /// The last colour and its contrast level.
-    ink: base.Color = base.BLACK
-    ink_level: u32 = 0
 }
 
 /// Forget everything past this many bytes: a page that animates its font size would fill memory.
@@ -59,7 +53,7 @@ priv fn contrast_level(c: base.Color) -> u32 {
     (std.f32.pow(l, 1.0 / 1.2) * 255.0 + 0.5).to_u32() >> 5
 }
 
-/// Places in `Glyphs.recent`.
+/// Places in `Painter.recent`.
 priv const RECENT: u64 = 512
 
 @inline
@@ -68,22 +62,22 @@ priv fn recent_place(k: GlyphKey) -> u64 { ((k.glyph * 4 + k.how * 37 + k.face *
 
 /// Where the glyph's mask is, or `NONE`.
 @inline
-priv fn Glyphs.find(mut gs: Glyphs, k: GlyphKey) -> u32 {
-    if gs.recent.is_empty() { gs.recent = Vec.filled(RECENT, (k, NONE)) }
+priv fn find_glyph(mut p: Painter, k: GlyphKey) -> u32 {
+    if p.recent.is_empty() { p.recent = Vec.filled(RECENT, (k, NONE)) }
     let at = recent_place(k)
-    let (had, slot) = gs.recent[at]
+    let (had, slot) = p.recent[at]
     if slot != NONE && had == k { return slot }
-    let found = gs.index.lookup(k) ?? NONE
-    if found != NONE { gs.recent[at] = (k, found) }
+    let found = p.cache.glyphs.index.lookup(k) ?? NONE
+    if found != NONE { p.recent[at] = (k, found) }
     found
 }
 
-priv fn Glyphs.level_of(mut gs: Glyphs, c: base.Color) -> u32 {
-    if c != gs.ink {
-        gs.ink = c
-        gs.ink_level = contrast_level(c)
+priv fn level_of(mut p: Painter, c: base.Color) -> u32 {
+    if c != p.ink {
+        p.ink = c
+        p.ink_level = contrast_level(c)
     }
-    gs.ink_level
+    p.ink_level
 }
 
 /// Slant of a made-up italic, as Skia's.
@@ -209,7 +203,7 @@ priv fn lcd_size(size: f32) -> bool { size <= 48.0 }
 priv fn draw_run(mut p: Painter, mut db: fonts.FontDb, run: fonts.Run, x: f32, y: f32, color: base.Color) {
     if color.a == 0 || run.size <= 0.0 || run.size > 20_000.0 { return }
     let upright = p.m.b == 0.0 && p.m.c == 0.0 && p.m.a == p.m.d && p.m.a > 0.0
-    let level = p.cache.glyphs.level_of(color)
+    let level = level_of(mut p, color)
     let size = run.size * (if upright { p.m.a } else { scale_of(p.m) })
     if !(size > 0.05) { return }
     let style: u32 = (level << 2) | (if run.synth_bold { 32 } else { 0 }) | (if run.synth_italic { 64 } else { 0 })
@@ -240,9 +234,9 @@ priv fn draw_run(mut p: Painter, mut db: fonts.FontDb, run: fonts.Run, x: f32, y
         let ix = std.f32.floor(ax)
         let sub = ((ax - ix) * 4.0).to_u32() & 3
         let key = GlyphKey { face: run.face.ix, glyph: g.id, size: std.f32.to_bits(size), how: sub | style }
-        let slot = p.cache.glyphs.find(key)
+        let slot = find_glyph(mut p, key)
         if slot == NONE && draw_color(mut p,mut db,run,g.id,gx,y-g.dy,size,color) { continue }
-        if slot == NONE { slot = add_glyph(mut p.cache.glyphs, mut db, key, run, size, sub, level) }
+        if slot == NONE { slot = new_glyph(mut p, mut db, key, run, size, sub, level) }
         let iy = std.f32.floor(at.y + 0.5).to_i32()
         if rgb {
             let mask = p.cache.glyphs.masks[slot]
@@ -256,18 +250,24 @@ priv fn draw_run(mut p: Painter, mut db: fonts.FontDb, run: fonts.Run, x: f32, y
             // Only the glyphs touching a soft edge need grayscale. Never
             // bypass a mask or use a direct editor on a layer.
             key.how &= ~128u32
-            slot = p.cache.glyphs.find(key)
-            if slot == NONE { slot = add_glyph(mut p.cache.glyphs,mut db,key,run,size,sub,level) }
+            slot = find_glyph(mut p, key)
+            if slot == NONE { slot = new_glyph(mut p, mut db, key, run, size, sub, level) }
         }
         p.c.canvas.draw_coverage(p.cache.glyphs.masks[slot],ix.to_i32(),iy,color)
     }
 }
 
 @cold
+priv fn new_glyph(mut p: Painter, mut db: fonts.FontDb, key: GlyphKey, run: fonts.Run, size: f32, sub: u32, level: u32) -> u32 {
+    let slot = add_glyph(mut p.cache.glyphs, mut db, key, run, size, sub, level)
+    // The first one: all before it may have been forgotten.
+    if slot == 0 { p.recent.clear() }
+    slot
+}
+
 priv fn add_glyph(mut gs: Glyphs, mut db: fonts.FontDb, key: GlyphKey, run: fonts.Run, size: f32, sub: u32, level: u32) -> u32 {
     if gs.bytes > GLYPH_BYTES {
         gs.index = Map.new()
-        gs.recent.clear()
         gs.masks.clear()
         gs.bytes = 0
     }
@@ -705,15 +705,22 @@ priv fn deco_line(mut p: Painter, v: View, d: DecoLine, x: f32, y: f32, w: f32, 
     }
 }
 
-/// What `cross_band` says of a glyph's outline, kept: links are underlined again in every picture.
+/// What `cross_band` says of a glyph's outline, kept: links are underlined again in every picture. Each end has a place
+/// in `index`, under a face number that no font has.
 priv fn Glyphs.crossing(mut gs: Glyphs, mut db: fonts.FontDb, face: fonts.FaceId, glyph: u32, lo: f32, hi: f32) -> (f32, f32) {
-    let key = (face.ix, glyph, lo.to_bits(), hi.to_bits())
-    if gs.crossings.lookup(key) is .Some(had) { return had }
+    let left = GlyphKey { face: face.ix | 0x8000_0000, glyph, size: lo.to_bits(), how: hi.to_bits() }
+    let right = left
+    right.face = face.ix | 0xC000_0000
+    if gs.index.lookup(left) is .Some(a) && gs.index.lookup(right) is .Some(b) { return (std.f32.from_bits(a), std.f32.from_bits(b)) }
     let l: f32 = FAR
     let r: f32 = 0.0 - FAR
     cross_band(db.outline(face, glyph), lo, hi, mut l, mut r)
-    if gs.crossings.len() >= 4096 { gs.crossings.clear() }
-    gs.crossings.insert(key, (l, r))
+    // Forgotten with the glyphs, when there are too many bytes of them.
+    if gs.bytes <= GLYPH_BYTES {
+        gs.index.insert(left, l.to_bits())
+        gs.index.insert(right, r.to_bits())
+        gs.bytes += 64
+    }
     (l, r)
 }
 

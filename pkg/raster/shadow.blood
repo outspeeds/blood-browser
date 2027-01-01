@@ -321,6 +321,7 @@ priv fn box_shadow(mut c: Canvas, shape: Path, sigma: f32, color: base.Color) ->
     if corner(k, back, x0, n, z.x, z.y, -m.a, -m.d, rs.br, stride) is .Some(c) { round.push(move c) }
     let ink = Ink { sh: Shader { kind: .Solid, solid: premul(color) }, tex: Texture {}, alpha: 255, blend: .SrcOver }
     let none = no_image()
+    let taps = Taps {}
     c.touch(x0, y0, x1, y1)
     c.scan.begin(x0, y0, n.to_u32(), (y1 - y0).to_u32())
     c.scan.need_row()
@@ -343,7 +344,7 @@ priv fn box_shadow(mut c: Canvas, shape: Path, sigma: f32, color: base.Color) ->
         c.scan.runs.clear()
         c.scan.runs.push(Run { x0: 0, x1: n.to_u32(), v: FROM_COV })
         clip_runs(mut c.scan, c.clip, c.masks, y)
-        paint_runs(mut c.bm, mut c.half, c.ox, c.oy, c.scan, y, ink, none, mut c.line, mut c.taps)
+        paint_runs(mut c.bm, mut c.half, c.ox, c.oy, c.scan, y, ink, none, mut c.line, mut taps)
     }
     true
 }

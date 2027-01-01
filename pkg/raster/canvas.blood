@@ -33,7 +33,6 @@ pub struct Canvas {
     priv most: u64 = 0xffff_ffff_ffff_ffff
     priv scan: Scan
     priv line: Vec<u8>
-    priv taps: Taps = Taps {}
     /// Shapes have hard edges: a pixel is painted when its centre is inside. Clips stay smooth.
     pub crisp: bool = false
 }
@@ -391,7 +390,7 @@ fn Canvas.fill_ink(mut c: Canvas, p: Path, m: base.Affine, rule: FillRule, ink: 
     if c.crisp { c.scan.sort_rows() } else { c.scan.sort_bands() }
     c.scan.need_row()
     c.need_line(c.scan.w)
-    c.taps.n = 0
+    let taps = Taps {}
     let from: u64 = 0
     for row in 0..c.scan.h {
         if c.crisp {
@@ -402,7 +401,7 @@ fn Canvas.fill_ink(mut c: Canvas, p: Path, m: base.Affine, rule: FillRule, ink: 
         }
         let y = c.scan.y + row.to_i32()
         clip_runs(mut c.scan, c.clip, c.masks, y)
-        paint_runs(mut c.bm, mut c.half, c.ox, c.oy, c.scan, y, ink, img, mut c.line, mut c.taps)
+        paint_runs(mut c.bm, mut c.half, c.ox, c.oy, c.scan, y, ink, img, mut c.line, mut taps)
     }
 }
 
@@ -424,13 +423,13 @@ fn Canvas.box_ink(mut c: Canvas, b: Box, ink: Ink, img: Bitmap) {
     c.scan.begin(x0, y0, (x1 - x0).to_u32(), (y1 - y0).to_u32())
     c.scan.need_row()
     c.need_line(c.scan.w)
-    c.taps.n = 0
+    let taps = Taps {}
     for row in 0..c.scan.h {
         let y = c.scan.y + row.to_i32()
         c.scan.runs.clear()
         rect_runs(mut c.scan.runs, b.x0, b.y0, b.x1, b.y1, c.scan.x, c.scan.w, y)
         clip_runs(mut c.scan, c.clip, c.masks, y)
-        paint_runs(mut c.bm, mut c.half, c.ox, c.oy, c.scan, y, ink, img, mut c.line, mut c.taps)
+        paint_runs(mut c.bm, mut c.half, c.ox, c.oy, c.scan, y, ink, img, mut c.line, mut taps)
     }
 }
 
@@ -604,6 +603,7 @@ fn Canvas.cover(mut c: Canvas, m: Mask, x: i32, y: i32, px: u32, table: u64) {
     }
     let ink = Ink { sh: Shader { kind: .Solid, solid: px }, tex: Texture {}, alpha: 255, blend: .SrcOver }
     let none = no_image()
+    let taps = Taps {}
     if !c.half.is_empty() { c.need_line(n.to_u32()) }
     c.scan.begin(x0, y0, (x1 - x0).to_u32(), (y1 - y0).to_u32())
     c.scan.need_row()
@@ -615,7 +615,7 @@ fn Canvas.cover(mut c: Canvas, m: Mask, x: i32, y: i32, px: u32, table: u64) {
         if table < 264 { text_row(mut c.scan.cov, m.a[at..at + n], table) }
         else { let _ = std.slice.copy_from(mut c.scan.cov[0..n], m.a[at..at + n]) }
         clip_runs(mut c.scan, c.clip, c.masks, dy)
-        paint_runs(mut c.bm, mut c.half, c.ox, c.oy, c.scan, dy, ink, none, mut c.line, mut c.taps)
+        paint_runs(mut c.bm, mut c.half, c.ox, c.oy, c.scan, dy, ink, none, mut c.line, mut taps)
     }
 }
 

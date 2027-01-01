@@ -19,8 +19,6 @@ pub struct Cache {
     priv scene_pass: u64 = 0
     /// Only callers that invalidate via `scene_for` / `forget_scene` opt into Scene reuse.
     priv scene_armed: bool = false
-    /// The memory of a picture that's no longer needed, for the next one.
-    priv spare: Vec<u8> = []
 }
 
 pub fn Cache.new() -> Cache { Cache { glyphs: new_glyphs(), decoded: Map.new() } }
@@ -32,8 +30,14 @@ pub fn Cache.forget_scene(mut c: Cache) {
 }
 
 /// Hands over a picture that's done with. The next one of its size is drawn in its memory, which the system then
-/// needn't take away, clear and hand out again for every picture.
-pub fn Cache.reuse(mut c: Cache, move b: raster.Bitmap) { c.spare = move b.px }
+/// needn't take away, clear and hand out again for every picture. It waits among the decoded pictures, under a number
+/// that none of them has: with one more field here, the page's type is larger than Blood can check.
+pub fn Cache.reuse(mut c: Cache, move b: raster.Bitmap) { c.decoded.insert(NONE, move b) }
+
+priv fn Cache.spare(mut c: Cache) -> Vec<u8> {
+    if move c.decoded.remove(NONE) is .Some(b) { return move b.px }
+    []
+}
 
 /// Documents share a cache, and animations restyle without a new version.
 /// Opts `c` into Scene reuse; direct `render_with` callers without layout/style
@@ -66,6 +70,11 @@ priv struct Painter {
     lcd: bool = false
     /// The picture began as the colour of `canvas_color`.
     on_ground: bool = false
+    /// The glyphs drawn last, each at a place its key picks: text uses the same few over and over.
+    recent: Vec<(GlyphKey, u32)> = []
+    /// The last colour of text and its contrast level.
+    ink: base.Color = base.BLACK
+    ink_level: u32 = 0
 }
 
 /// Boxes nested deeper than this aren't painted, so a hostile page can't run the stack out.
@@ -156,7 +165,7 @@ pub fn render_jobs(mut cache:Cache,tree:layout.Tree,doc:dom.Document,styles:css.
     } else { o.backdrop }
     // The picture starts out in the page's own colour, if that hides all below it.
     let ground = canvas_color(v)
-    let canvas = raster.Canvas.over(raster.Bitmap.solid(w, h, ground ?? backdrop, std.mem.take(mut cache.spare)))
+    let canvas = raster.Canvas.over(raster.Bitmap.solid(w, h, ground ?? backdrop, cache.spare()))
     canvas.bound_work()
     let p = Painter {
         on_ground: ground.is_some()
