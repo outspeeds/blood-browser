@@ -109,7 +109,7 @@ priv fn media_fetch(mut h: Host, i: u32, from: u64, to: u64) {
 pub fn media_piece(status: u16, range: str, n: u64) -> Option<(u64, u64)> {
     if status == 200 { return .Some((0, n)) }
     if status != 206 || !range.trim().starts_with("bytes ") { return .None }
-    let words = range.trim()[6..].split("/")
+    let words = base.own(range.trim()[6..]).split("/")
     if words.len() != 2 { return .None }
     let from = std.num.parse_u64(words[0].split("-")[0].trim()) ?? return .None
     .Some((from, std.num.parse_u64(words[1].trim()) ?? 0))
@@ -416,13 +416,13 @@ priv fn can_play(h: Host, t: str) -> str {
         let family = c[..c.find(".") ?? c.len()]
         let codec = match family {
             "avc1" | "avc3" => media.Codec.H264
-            "hvc1" | "hev1" => .Hevc
-            "vp09" => .Vp9
-            "av01" => .Av1
-            "mp4a" => if c is "mp4a.69" | "mp4a.6b" { .Mp3 } else { .Aac }
-            "mp3" => .Mp3
-            "flac" => .Flac
-            "opus" => .Opus
+            "hvc1" | "hev1" => media.Codec.Hevc
+            "vp09" => media.Codec.Vp9
+            "av01" => media.Codec.Av1
+            "mp4a" => if c is "mp4a.69" | "mp4a.6b" { media.Codec.Mp3 } else { media.Codec.Aac }
+            "mp3" => media.Codec.Mp3
+            "flac" => media.Codec.Flac
+            "opus" => media.Codec.Opus
             _ => return ""
         }
         if sound && codec.is_picture() || !known.contains(codec.tag()) { return "" }

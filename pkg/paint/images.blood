@@ -8,6 +8,8 @@ pub enum Picture {
     Encoded(Encoded)
     /// An SVG image: its own document, painted at the size it's used.
     Vector(dom.Document)
+    /// Nothing, in this natural size: what the window draws under the page shows through. For video.
+    Hole(u32, u32)
     Broken
 }
 
