@@ -60,7 +60,7 @@ pub struct FontDb {
     priv scope: u32 = 0
     priv fixed_family: str = ""
     /// Choose installed fonts as on Windows.
-    priv windows: bool = std.os.target() is .Windows
+    priv windows: bool = on_windows()
     priv stacks: Vec<Stack>
     priv last_stack: u32
     /// Synthesized on demand, never serialized.

@@ -4,6 +4,8 @@
 /// with the next sensible ones. Choosing needs only the index: a file is read when text uses its face.
 namespace fonts
 
+priv fn on_windows() -> bool { std.os.target() is .Windows }
+
 /// Languages whose generic families aren't the usual ones.
 @derive(Copy, Eq, Show)
 priv enum WinLang { Usual, Japanese, Simplified, Traditional, Korean, Devanagari, Arabic, Urdu, Cyrillic, Greek }
@@ -84,7 +86,7 @@ priv fn win_generic(folded: str) -> Vec<str> {
 
 /// The query with the language's installed fonts ahead of each generic family, and as the standard font at the end.
 /// `.None` when the language changes nothing.
-priv fn FontDb.win_query(db: FontDb, q: Query, lang: str) -> Option<Query> {
+pub fn FontDb.win_query(db: FontDb, q: Query, lang: str) -> Option<Query> {
     let l = win_lang(lang)
     if l == .Usual { return .None }
     let out = q.clone()
