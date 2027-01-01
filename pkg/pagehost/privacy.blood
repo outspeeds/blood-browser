@@ -13,10 +13,8 @@ pub fn Shielding.take(mut s: Shielding, mut p: web.Page, text: str) { p.host.pro
 pub fn Shielding.look(mut s: Shielding, mut p: web.Page) -> bool {
     if !s.on { return false }
     if s.seen.len() > 500 { s.seen = Map.new() }
-    let (hid, asked, stopped) = p.host.hide_new(mut s.seen)
-    s.asked = asked
-    s.stopped = stopped
-    hid
+    if p.host.shield_counts() is .Some(n) { s.asked = n.0; s.stopped = n.1 }
+    p.host.hide_new(mut s.seen)
 }
 
 /// Requests stopped on this page, for the upper half of an answer's flags.
