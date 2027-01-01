@@ -1,1 +1,3 @@
 pkg/fonts
+pkg/paint/render_tests.blood
+pkg/engine/web/images_decide_tests.blood
