@@ -11,6 +11,8 @@ pub fn FontDb.rest(mut db: FontDb, known: Set<str>) {
         db.files[i].size = db.files[i].data.len()
         db.files[i].data = []
         db.files[i].stamp |= AWAY
+        // Opened again at their next use. Should that come too early, they say that the file is wanted.
+        for f in 0..db.faces.len() { if db.faces[f].file.to_u64() == i { db.faces[f].parsed = false } }
     }
     db.words.clear()
 }

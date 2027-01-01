@@ -92,7 +92,8 @@ pub fn FontDb.new() -> FontDb {
 pub fn FontDb.add_file(mut db: FontDb, path: str, move bytes: Vec<u8>) {
     if (db.by_path.lookup_str(path)) is .Some(ix) {
         let f = ix.to_u64()
-        let same = db.files[f].stamp & AWAY != 0 && bytes.len() == db.files[f].size
+        // Whoever asked while it was away got nothing, and has to ask again.
+        let same = db.files[f].stamp & AWAY != 0 && !db.files[f].wanted && bytes.len() == db.files[f].size
         db.files[f].stamp &= ~AWAY
         db.files[f].data = move bytes
         if same { return }
