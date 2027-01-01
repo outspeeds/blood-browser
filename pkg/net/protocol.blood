@@ -239,6 +239,8 @@ pub enum Cmd {
     /// A small file the engine keeps between runs, by name (`fonts.idx`), in the user's cache directory.
     /// Answered with `Event.Done`, empty when there is none. `SaveCache` has no answer: a directory
     /// that can't be written is no error, and the file is replaced whole or not at all.
+    /// A name that starts with `SHIELD_ASK` is no file but a question about protection: `Io.shield_ask`. A
+    /// message of its own would take the page's types over what Blood can analyse.
     LoadCache { id: ReqId, name: str }
     SaveCache { name: str, bytes: Vec<u8> }
     WsOpen { inspect: bool, id: ReqId, url: str, protocols: Vec<str>, origin: str }
@@ -376,6 +378,8 @@ pub struct Config {
     pub windows_roots: bool = false
     /// Read the system's certificates at once rather than with the first request, in a process that waits for work.
     pub early_roots: bool = false
+    /// Ask for them through `with_io_asking`, in a process that may not start the helper.
+    pub root_line: bool = false
     /// Allow loopback, private, link-local and other non-public addresses.
     pub allow_private: bool = true
     pub allow_file: bool = true
@@ -383,6 +387,8 @@ pub struct Config {
     pub block: Vec<Dest> = []
     pub block_hosts: Vec<str> = []
     pub block_requests: Vec<RequestBlock> = []
+    /// The user's protection switches. All off unless a window sets them.
+    pub shields: Shields = Shields {}
     /// Exact, canonical origin grants. An empty set preserves unrestricted
     /// browser behavior. This never grants access to private addresses.
     pub allow_origins: Vec<str> = []

@@ -124,7 +124,7 @@ pub fn request_headers(i: HeaderInput) -> Vec<net.Header> {
         mine.push(net.Header { name: "sec-fetch-dest", value: fetch_dest(i.req.dest) })
     }
     if i.page is .Some(p) {
-        let r = request_referer(i.req,p,i.url)
+        let r = request_referer(i.req,p,i.url,i.config.shields.at(p.host).on)
         if !r.is_empty() { mine.push(net.Header { name: "referer", value: move r }) }
     }
     // Brotli and Zstandard only over TLS, where no old middlebox can mangle them, and not for a
@@ -133,6 +133,8 @@ pub fn request_headers(i: HeaderInput) -> Vec<net.Header> {
     let ranged = i.req.headers.any({ h => std.text.eq_ignore_ascii_case(h.name,"range") })
     mine.push(net.Header { name: "accept-encoding", value: if ranged { "identity" } else if secure && !live { "gzip, deflate, br, zstd" } else if live { "gzip" } else { "gzip, deflate" } })
     if !i.config.accept_language.is_empty() { mine.push(net.Header { name: "accept-language", value: net.own(i.config.accept_language) }) }
+    // Global Privacy Control: don't sell or share what this page learns.
+    if i.config.shields.at(if i.page is .Some(p) { p.host.clone() } else { i.url.host.clone() }).on { mine.push(net.Header { name: "sec-gpc", value: "1" }) }
     if !i.cookie.is_empty() { mine.push(net.Header { name: "cookie", value: net.own(i.cookie) }) }
     if i.h2 {
         let p = priority_for(i.req.dest)
@@ -202,8 +204,15 @@ pub fn basic_auth(user: str, password: str) -> str {
     "Basic ${std.enc.base64_str(raw, .Standard)}"
 }
 
-/// Recompute the Referer field for each hop, independently of Origin.
-priv fn request_referer(req: Request, client: std.url.Url, target: std.url.Url) -> str {
+/// Recompute the Referer field for each hop, independently of Origin. With `short`, another site only
+/// hears which site the page is on, whatever policy the page asks for.
+priv fn request_referer(req: Request, client: std.url.Url, target: std.url.Url, short: bool = false) -> str {
+    let full = full_referer(req,client,target)
+    if !short || full.is_empty() || site_of(client.host) == site_of(target.host) { return full }
+    if (try std.url.parse(full)).ok() is .Some(u) { "${u.origin()}/" } else { "" }
+}
+
+priv fn full_referer(req: Request, client: std.url.Url, target: std.url.Url) -> str {
     if req.referer_policy == "no-referrer" || req.referer_source.is_empty() { return "" }
     if req.referer_source != "about:client" {
         let .Ok(source) = try std.url.parse(req.referer_source) else { return "" }
