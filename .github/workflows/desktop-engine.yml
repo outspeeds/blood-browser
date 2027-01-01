@@ -33,7 +33,7 @@ jobs:
       - name: Check
         run: |
           blood pkg fetch
-          blood check pagehost.main --all-errors --format=compact
+          apps/desktop/leave-room.sh blood check pagehost.main --all-errors --format=compact
       - name: Test
         run: |
           blood test pkg/pagehost
@@ -63,6 +63,7 @@ jobs:
           sh "$RUNNER_TEMP/blood-install.sh" --version "$version"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - name: Compile the engine
+        timeout-minutes: 45 # A good run takes 8 to 11.
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -70,7 +71,7 @@ jobs:
           blood pkg fetch
           mkdir -p "$RUNNER_TEMP/ir"
           export BLOOD_QUERY_V2_COLD=1
-          /usr/bin/time -v apps/desktop/unless-check-fails.sh blood build pagehost.main --emit-ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/ir" 2> >(tee "$RUNNER_TEMP/time.txt" >&2)
+          /usr/bin/time -v apps/desktop/leave-room.sh apps/desktop/unless-check-fails.sh blood build pagehost.main --emit-ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/ir" 2> >(tee "$RUNNER_TEMP/time.txt" >&2)
           grep -E "Elapsed|Maximum resident" "$RUNNER_TEMP/time.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Link pagehost.exe
         run: |
