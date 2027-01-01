@@ -14,7 +14,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 PIN = '3bdf15a6e251c469fea90cc613486b84272785a7'
 SUITE = ROOT / 'third_party/checkouts/test262'
-ENGINE = ROOT / 'out/jsprobe'
+ENGINE = ROOT / 'out' / ('jsprobe.exe' if os.name == 'nt' else 'jsprobe')
 SKIP = {'SharedArrayBuffer', 'Atomics', 'Atomics.waitAsync',
         'source-phase-imports', 'import-defer'}
 META = re.compile(r'/\*---(.*?)---\*/', re.S)
@@ -38,6 +38,11 @@ def prepare(build=True):
     subprocess.run(['blood', 'build', 'jsprobe.main', '-o', ENGINE], cwd=ROOT, timeout=300, check=True)
 
 
+def spelled(path):
+    # The engine puts paths into URLs. Windows opens a path without its drive on the current one.
+    return path.as_posix()[len(path.drive):]
+
+
 def variants(path):
     match = META.search(path.read_text(encoding='utf-8', errors='replace'))
     if not match:
@@ -58,9 +63,9 @@ def variants(path):
         harness.append('doneprintHandle.js')
     harness.extend(meta.get('includes', []))
     for mode in modes:
-        items = [str(path), mode, neg.get('phase', ''), neg.get('type', ''),
+        items = [spelled(path), mode, neg.get('phase', ''), neg.get('type', ''),
                  'async' if 'async' in flags else 'sync']
-        items.extend(str(SUITE / 'harness' / name) for name in harness)
+        items.extend(spelled(SUITE / 'harness' / name) for name in harness)
         yield str(path.relative_to(SUITE / 'test')), mode, '\t'.join(items), why
 
 
@@ -69,7 +74,7 @@ def batch(cases):
     with tempfile.TemporaryDirectory() as work:
         manifest = Path(work) / 'cases'
         while cases:
-            manifest.write_text(''.join(c[2] + '\n' for c in cases))
+            manifest.write_text(''.join(c[2] + '\n' for c in cases), encoding='utf-8', newline='\n')
             try:
                 proc = subprocess.run([ENGINE, manifest], capture_output=True, timeout=3 + len(cases))
                 output = proc.stdout

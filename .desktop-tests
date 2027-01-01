@@ -8,6 +8,7 @@ pkg/paint/marks.blood
 pkg/engine/web/going_tests.blood
 pkg/engine/web/site_icon.blood
 pkg/engine/web/input_cursor_tests.blood
+pkg/jsjit
 pkg/netio/names.blood
 pkg/netio/io_tests.blood
 pkg/netio/shield_tests.blood
@@ -18,8 +19,6 @@ pkg/engine/web/shield.blood
 pkg/engine/web/kept_data_tests.blood
 pkg/fonts/windows_tests.blood
 pkg/fonts/plan_tests.blood
-pkg/css/disclosure_tests.blood
 pkg/css/sheet_tests.blood
 pkg/layout/grid_limits_tests.blood
 pkg/paint/render_tests.blood
-pkg/engine/web/images_decide_tests.blood

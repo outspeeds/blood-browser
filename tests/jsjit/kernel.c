@@ -15,6 +15,57 @@ static int deny(void *addr, size_t n, int flags) {
 #endif
 #include "../../pkg/jsjit/kernel.c"
 
+#if defined(_WIN64) && !defined(BB_NO_JIT)
+// Names that the kernel declares in its own way.
+#define byte windows_byte
+#define SetThreadInformation windows_set
+#define RtlAddFunctionTable windows_add
+#define RtlDeleteFunctionTable windows_delete
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#include <windows.h>
+#undef byte
+#undef SetThreadInformation
+#undef RtlAddFunctionTable
+#undef RtlDeleteFunctionTable
+// The same flags as below: read 1, write 2, execute 4.
+static int permissions(const void *p) {
+    MEMORY_BASIC_INFORMATION m;
+    assert(VirtualQuery(p, &m, sizeof m) && m.State == MEM_COMMIT);
+    return m.Protect == PAGE_EXECUTE_READ ? 5 : m.Protect == PAGE_READWRITE ? 3 : 8;
+}
+#if defined(TEST_DENY) || defined(TEST_OPT_OUT)
+// Forbid new executable memory for good, or unless a thread opts out.
+static int forbid(int opt_out) {
+    PROCESS_MITIGATION_DYNAMIC_CODE_POLICY policy = {0};
+    policy.ProhibitDynamicCode = 1;
+    policy.AllowThreadOptOut = opt_out != 0;
+    return SetProcessMitigationPolicy(ProcessDynamicCodePolicy, &policy, sizeof policy);
+}
+#endif
+// From every instruction of the prologue and from the body, Windows must find the caller and its registers.
+static void unwinds(const uint8_t *page) {
+    static const int after[8] = { 0, 5, 6, 8, 10, 12, 14, 18 }; // pushes done: rbx rbp r12 r13 r14 r15, then 104 bytes
+    for (int done = 0; done < 9; ++done) {
+        uint64_t stack[32] = {0};
+        CONTEXT c = {0};
+        DWORD64 base = 0, frame = 0;
+        void *data = NULL;
+        int pushed = done < 7 ? done : 6, top = 24;
+        stack[top] = 0x1234;
+        for (int i = 0; i < pushed; ++i) stack[top - 1 - i] = 100 + i;
+        c.Rip = (DWORD64)page + (done < 8 ? after[done] : 40);
+        c.Rsp = (DWORD64)&stack[top - pushed - (done < 7 ? 0 : 13)];
+        RUNTIME_FUNCTION *f = RtlLookupFunctionEntry(c.Rip, &base, NULL);
+        assert(f && base == (DWORD64)page);
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.Rip, f, &c, &data, &frame, NULL);
+        assert(c.Rip == 0x1234 && c.Rsp == (DWORD64)&stack[top + 1]);
+        const DWORD64 saved[6] = { c.Rbx, c.Rbp, c.R12, c.R13, c.R14, c.R15 };
+        for (int i = 0; i < pushed; ++i) assert(saved[i] == 100u + i);
+    }
+}
+#endif
+
 #if defined(__linux__) && defined(__x86_64__) && !defined(BB_NO_JIT)
 static int permissions(const void *p) {
     FILE *f = fopen("/proc/self/maps", "r");
@@ -41,14 +92,21 @@ static uint32_t op(unsigned k, unsigned x, unsigned y) {
 int main(void) {
     uint64_t data[4128] = {0};
     uint32_t ops[21] = {op(0, 0, 1)};
+#if defined(_WIN64) && defined(TEST_DENY)
+    assert(forbid(0) && !bb_kernel_permitted() && !bb_kernel_build(ops, 1, 0));
+    return 0;
+#elif defined(_WIN64) && defined(TEST_OPT_OUT)
+    // Kernels still work, and nothing else may make code.
+    assert(forbid(1));
+#endif
     void *p = bb_kernel_build(ops, 1, 0);
 #ifdef BB_NO_JIT
     assert(!p && !bb_kernel_supported() && !bb_kernel_permitted());
     return 0;
 #else
     if (!bb_kernel_supported()) return 0;
-#if defined(__linux__) && defined(__x86_64__)
-#ifdef TEST_DENY
+#if (defined(__linux__) || defined(_WIN64)) && defined(__x86_64__)
+#if defined(TEST_DENY) && defined(__linux__)
     assert(!p && denied && !permissions(denied));
     denied = NULL;
     assert(!bb_kernel_permitted() && denied && !permissions(denied));
@@ -56,6 +114,9 @@ int main(void) {
 #endif
     assert(bb_kernel_permitted());
     assert(p && permissions(p) == 5);
+#endif
+#if defined(_WIN64) && defined(TEST_OPT_OUT)
+    assert(!VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
 #endif
     assert(p);
     for (unsigned i = 1; i <= 256; ++i) {
@@ -177,7 +238,7 @@ int main(void) {
     seq[8] = op(10,18,128);
     p = bb_kernel_build(seq,9,5);
     assert(p);
-#if defined(__linux__) && defined(__x86_64__)
+#if (defined(__linux__) || defined(_WIN64)) && defined(__x86_64__)
     assert(permissions(p)==5);
 #endif
     const uint64_t tag = 0xfff9000000000000ull;
@@ -240,6 +301,9 @@ int main(void) {
         prog[n++] = op(10, 21, 128);      // 22: | 0
         void *np = bb_kernel_build(prog, n, 6);
         assert(np);
+#ifdef _WIN64
+        unwinds(np);
+#endif
         // Test both in-range (AVX2) and out-of-range (> 2^20, scalar fallback) across lengths 1, 7, 8, 17, 25.
         const unsigned lens[5] = { 1, 7, 8, 17, 25 };
         for (int mode_hi = 0; mode_hi < 2; ++mode_hi) {
@@ -274,6 +338,10 @@ int main(void) {
         assert(!bb_kernel_run(np, data, 4128, 4, 0));
         assert((uint32_t)data[0] == 123);
         bb_kernel_free(np);
+#ifdef _WIN64
+        DWORD64 base;
+        assert(!RtlLookupFunctionEntry((DWORD64)np, &base, NULL));
+#endif
     }
     // Mode 5 TRANSFORM: (x & 1) * (-3) has no_ovf==1 (range [-3, 3]) and MUST exit on 0 * (-3) for -0,
     // while succeeding on 1 * (-3) == -3; wrapped 0 * (-3) | 0 must stay native and yield 0.
