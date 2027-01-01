@@ -1,10 +1,11 @@
 namespace web
 
-/// What `script` and the page around it wrote to `L`, with a client connected and a tenth of a second for each task.
-priv fn long_script(script: str) -> str fails { std.sys.IoError, ScriptError } {
-    let p = Page.open(net.Handle.offline()?, PageOptions { visuals: false, scripts: true, settle_ms: 100 })
+/// What `script` and the page around it wrote to `L`, with a client connected
+/// or a person using it, and a tenth of a second for each task.
+priv fn long_script(script: str, live: bool = false) -> str fails { std.sys.IoError, ScriptError } {
+    let p = Page.open(net.Handle.offline()?, PageOptions { visuals: false, scripts: true, settle_ms: 100, live })
     defer p.close()
-    p.host.tools.on = true
+    p.host.tools.on = !live
     let _ = p.set_content("<script>var L=[];onerror=m=>{L.push(m.split(' ').pop())};setTimeout(()=>L.push('timer'),1)</script>$script<script>L.push('next')</script>", "https://long.test/")
     let _ = p.evaluate("new Promise(r=>setTimeout(r,60))")?
     p.evaluate("L.join()")?
@@ -14,6 +15,11 @@ test "a script that takes too long ends, and the page goes on for a connected cl
     assert long_script("<script>Promise.resolve().then(()=>L.push('job'));while(true){}</script>")? == "\"out,job,next,timer\""
     assert long_script("<script>const f=()=>Promise.resolve().then(f);f()</script>")? == "\"out,next,timer\""
     assert long_script("<script>setTimeout(()=>{while(true){}},20);setTimeout(()=>L.push('later'),30)</script>")? == "\"next,timer,out,later\""
+}
+
+test "a script that takes too long doesn't end the others of a page somebody uses" {
+    assert long_script("<script>Promise.resolve().then(()=>L.push('job'));while(true){}</script>", live: true)? == "\"out,job,next,timer\""
+    assert long_script("<script>setTimeout(()=>{while(true){}},20);setTimeout(()=>L.push('later'),30)</script>", live: true)? == "\"next,timer,out,later\""
 }
 
 
