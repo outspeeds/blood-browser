@@ -37,7 +37,7 @@ jobs:
         run: |
           blood pkg fetch
           export BLOOD_QUERY_V2_COLD=1
-          time blood build pagehost.main --emit-ir -o "$RUNNER_TEMP/ir"
+          time apps/desktop/leave-room.sh blood build pagehost.main --emit-ir -o "$RUNNER_TEMP/ir"
       - name: Watch it on the training pages
         run: |
           python3 bench/js/run.py --fetch --no-build -n 1 > /dev/null 2>&1 || true # for the pinned scripts
@@ -81,7 +81,7 @@ jobs:
           p=${{ matrix.program }}; ir=$RUNNER_TEMP/ir
           blood pkg fetch
           export BLOOD_QUERY_V2_COLD=1
-          time blood build $p.main --emit-ir --target x86_64-pc-windows-msvc -o "$ir"
+          time apps/desktop/leave-room.sh blood build $p.main --emit-ir --target x86_64-pc-windows-msvc -o "$ir"
           # A profile only helps functions that have the same name on both systems.
           cat "$ir"/*.ll | grep '^define' | grep -o 'blood\$[^"(]*' | sort -u > names.txt
           echo "functions: $(wc -l < names.txt), with a profile: $(comm -12 names.txt profile/names.txt | wc -l)"
