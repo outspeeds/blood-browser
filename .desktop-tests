@@ -3,3 +3,4 @@ pkg/engine/web/kept_tests.blood
 pkg/engine/web/win_popup_tests.blood
 pkg/paint/marks.blood
 pkg/engine/web/going_tests.blood
+pkg/engine/web/site_icon.blood

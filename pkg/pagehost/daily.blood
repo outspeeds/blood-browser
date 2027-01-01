@@ -4,6 +4,8 @@
 /// `can {"ops"}` answers `CAN`. `open {"url","front"}` is a page for a new tab, and `blocked {"url"}` one that
 /// a script wanted to open by itself. `need {"url"}` is a site whose cookies the page waits for, and `keep`
 /// what it changed: both for the keeper. `offer {"url","name"}` is a file that the window may get with `FETCH`.
+/// `icon {"w","h","rgba"}` comes when the tab's icon is another one: base64 of pixels that aren't premultiplied,
+/// or a width of 0 when there is none.
 namespace pagehost
 
 /// Which requests besides the first ones does this engine know?
@@ -38,6 +40,12 @@ pub struct Daily {
     saves: Vec<Save> = []
     /// Files that a page made itself, by address: it may take them back before the window asks.
     made: Vec<(str, Vec<u8>)> = []
+    /// The icon's address, its request, and what came of it.
+    icon: str = ""
+    icon_key: u32 = 0
+    icon_file: Vec<u8> = []
+    icon_due: bool = false
+    icon_ns: u64 = 0
     /// The person opened an address, and how many pages this tab had.
     opening: bool = false
     pages: u32 = 0
@@ -60,6 +68,37 @@ pub struct Save {
 }
 
 const PIECE: u64 = 524_288
+const LARGEST_ICON: u64 = 2_000_000
+
+/// Ask for the icon once the page has what it needs itself.
+fn Daily.seek_icon(mut d: Daily, mut p: web.Page) {
+    if !(p.host.view.phase is .Complete) { return }
+    let url = p.host.icon_address()
+    if url == d.icon { return }
+    d.icon = url.clone()
+    if d.icon_key != 0 { p.host.stop_saving(d.icon_key) }
+    d.icon_file = []
+    d.icon_key = if url.is_empty() { 0 } else { p.host.get_icon(url) }
+    if url.is_empty() { d.say("icon", "{\"w\":0,\"h\":0,\"rgba\":\"\"}") }
+}
+
+fn Daily.take_icon(mut d: Daily, mut p: web.Page, news: web.SavedNews) {
+    match news {
+        .Head { .. } => {}
+        .Piece(data) => {
+            if d.icon_file.len() + data.len() > LARGEST_ICON { p.host.stop_saving(d.icon_key); d.icon_key = 0; return }
+            d.icon_file.push_bytes(data)
+        }
+        .End(_) => {
+            d.icon_key = 0
+            let size = web.ICON_SIZE
+            match web.icon_pixels(std.mem.take(mut d.icon_file)) {
+                .Some(px) => d.say("icon", "{\"w\":$size,\"h\":$size,\"rgba\":\"${std.enc.base64_str(px.view_of(), .Standard)}\"}")
+                .None => d.say("icon", "{\"w\":0,\"h\":0,\"rgba\":\"\"}")
+            }
+        }
+    }
+}
 
 const LOOK_NS: u64 = 400_000_000
 const PATIENCE_NS: u64 = 1_500_000_000
@@ -172,7 +211,14 @@ fn Daily.address(d: Daily, p: web.Page) -> str {
 /// Collect what the page wants of the window.
 fn Daily.listen(mut d: Daily, mut p: web.Page, ran: bool) {
     d.look_after(mut p, ran)
+    if ran { d.icon_due = true }
+    if d.icon_due && std.perf.now_ns() > d.icon_ns {
+        d.icon_due = false
+        d.icon_ns = std.perf.now_ns() + LOOK_NS
+        d.seek_icon(mut p)
+    }
     for news in p.host.take_saved() {
+        if d.icon_key != 0 && news.0 == d.icon_key { d.take_icon(mut p, news.1); continue }
         let i = d.saves.find_index({ s => s.key == news.0 && s.state.is_empty() }) ?? continue
         match news.1 {
             .Head { size } => { d.saves[i].size = size; let first = d.saves[i].report(); d.notes.push(move first) }
