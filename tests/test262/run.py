@@ -14,7 +14,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 PIN = '3bdf15a6e251c469fea90cc613486b84272785a7'
 SUITE = ROOT / 'third_party/checkouts/test262'
-ENGINE = ROOT / 'out/jsprobe'
+ENGINE = ROOT / 'out' / ('jsprobe.exe' if os.name == 'nt' else 'jsprobe')
 SKIP = {'SharedArrayBuffer', 'Atomics', 'Atomics.waitAsync',
         'source-phase-imports', 'import-defer'}
 META = re.compile(r'/\*---(.*?)---\*/', re.S)
