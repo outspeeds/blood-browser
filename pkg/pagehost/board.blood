@@ -1,0 +1,167 @@
+/// Which strips of the page the window has, and which to paint next. The page is cut from its top into
+/// strips of `rows` device pixels, as wide as the view. Only a fingerprint of each is kept here.
+namespace pagehost
+
+pub struct Strip { at: u32, mark: u64, sure: bool }
+
+/// The strips `from` up to `to`, without `to`.
+@derive(Copy, Eq, Show)
+pub struct Span { from: u32, to: u32 }
+
+pub struct Board {
+    rows: u32 = 256
+    strips: Vec<Strip> = []
+    /// What shows now, and what the window keeps around it.
+    seen: Span = Span { from: 0, to: 0 }
+    kept: Span = Span { from: 0, to: 0 }
+    down: bool = true
+    /// The window has to drop what it holds: this is another page or size.
+    fresh: bool = true
+}
+
+/// The window has this many places for strips.
+pub const MOST_STRIPS: u32 = 47
+
+pub fn Board.forget(mut b: Board) {
+    b.strips.clear()
+    b.fresh = true
+}
+
+/// Anything may look different now. What the window has stays good until it is painted again.
+pub fn Board.doubt(mut b: Board) { for s in mut b.strips { s.sure = false } }
+
+/// The view is `tall` pixels high at `y` on a page of `page` pixels: keep two views either way.
+pub fn Board.place(mut b: Board, y: u32, tall: u32, page: u32) {
+    let rows = std.num.max(256, (tall / 9 + 63) / 64 * 64)
+    if rows != b.rows { b.rows = rows; b.forget() }
+    let end = (page + rows - 1) / rows
+    let seen = Span { from: std.num.min(y / rows, end), to: std.num.min((y + tall + rows - 1) / rows, end) }
+    if seen.from != b.seen.from { b.down = seen.from > b.seen.from }
+    b.seen = seen
+    b.kept = Span { from: y.saturating_sub(2 * tall) / rows, to: std.num.min((y + 3 * tall) / rows + 1, end) }
+    let kept = b.kept
+    b.strips.retain { s => s.at >= kept.from && s.at < kept.to }
+}
+
+/// 0 when the window lacks strip `at`, 1 when it may have an old picture of it, 2 when it's right.
+pub fn Board.state(b: Board, at: u32) -> u32 {
+    for s in b.strips { if s.at == at { return if s.sure { 2 } else { 1 } } }
+    0
+}
+
+/// The part of the view to paint, if any: with `doubtful`, also what may have changed.
+pub fn Board.near(b: Board, doubtful: bool) -> Option<Span> {
+    let want = if doubtful { 1 } else { 0 }
+    let from = b.seen.from
+    while from < b.seen.to && b.state(from) > want { from += 1 }
+    if from == b.seen.to { return .None }
+    let to = b.seen.to
+    while b.state(to - 1) > want { to -= 1 }
+    .Some(Span { from, to })
+}
+
+/// Up to `most` strips out of sight that are missing, or may have changed if `doubtful`: first two views
+/// the way the page moves, then one the other way.
+pub fn Board.far(b: Board, doubtful: bool, most: u32) -> Option<Span> {
+    let want = if doubtful { 1 } else { 0 }
+    for k in 0..2u32 {
+        if (k == 0) == b.down {
+            let at = b.seen.to
+            while at < b.kept.to && b.state(at) > want { at += 1 }
+            if at < b.kept.to && (b.down || at < b.seen.to + (b.kept.to - b.seen.to) / 2) {
+                let to = at + 1
+                while to < b.kept.to && to - at < most && b.state(to) <= want { to += 1 }
+                return .Some(Span { from: at, to })
+            }
+        } else {
+            let at = b.seen.from
+            while at > b.kept.from && b.state(at - 1) > want { at -= 1 }
+            if at > b.kept.from && (!b.down || b.seen.from - at < (b.seen.from - b.kept.from) / 2) {
+                let from = at - 1
+                while from > b.kept.from && at - from < most && b.state(from - 1) <= want { from -= 1 }
+                return .Some(Span { from, to: at })
+            }
+        }
+    }
+    .None
+}
+
+/// Strip `at` was painted and looks like `mark`. Whether the window needs the picture.
+pub fn Board.settle(mut b: Board, at: u32, mark: u64) -> bool {
+    for s in mut b.strips {
+        if s.at != at { continue }
+        let same = s.mark == mark
+        s.mark = mark
+        s.sure = true
+        return !same
+    }
+    b.strips.push(Strip { at, mark, sure: true })
+    true
+}
+
+/// A number for a picture, to tell whether it changed.
+pub fn fingerprint(px: [u8]) -> u64 {
+    let a: u64 = 0x9E37_79B9_7F4A_7C15 ^ px.len()
+    let b: u64 = 0xBF58_476D_1CE4_E5B9
+    let i: u64 = 0
+    while i + 16 <= px.len() {
+        a = (a ^ std.bytes.load_u64_le(px, i)).wrapping_mul(0x94D0_49BB_1331_11EB)
+        a ^= a >> 29
+        b = (b ^ std.bytes.load_u64_le(px, i + 8)).wrapping_mul(0xFF51_AFD7_ED55_8CCD)
+        b ^= b >> 31
+        i += 16
+    }
+    while i < px.len() { a = (a ^ px[i].to_u64()).wrapping_mul(0x94D0_49BB_1331_11EB); i += 1 }
+    a ^ b.wrapping_mul(0xC4CE_B9FE_1A85_EC53)
+}
+
+test "what shows comes first, then what comes next" {
+    let b = Board {}
+    b.place(0, 800, 10_000)
+    assert b.rows == 256 && b.seen == Span { from: 0, to: 4 } && b.kept == Span { from: 0, to: 10 }
+    assert b.near(false) == .Some(Span { from: 0, to: 4 })
+    for i in 0..4u32 { assert b.settle(i, 7) }
+    assert b.near(true) is .None && b.far(false, 2) == .Some(Span { from: 4, to: 6 })
+    for i in 4..10u32 { let _ = b.settle(i, 7) }
+    assert b.far(true, 2) is .None
+    b.place(1000, 800, 10_000)
+    assert b.near(false) is .None && b.far(false, 9) == .Some(Span { from: 10, to: 14 })
+    b.doubt()
+    assert b.near(false) is .None && b.near(true) == .Some(Span { from: 3, to: 8 })
+    assert !b.settle(3, 7) && b.settle(4, 8) && b.near(true) == .Some(Span { from: 5, to: 8 })
+}
+
+test "going up paints upwards, and strips far away are dropped" {
+    let b = Board {}
+    b.place(5000, 800, 10_000)
+    b.place(4000, 800, 10_000)
+    assert !b.down
+    for i in b.seen.from..b.seen.to { let _ = b.settle(i, 1) }
+    assert b.far(false, 2) == .Some(Span { from: b.seen.from - 2, to: b.seen.from })
+    b.place(0, 800, 10_000)
+    assert b.strips.is_empty()
+}
+
+test "the window has room for every strip, however tall the view" {
+    for tall in [1u32, 300, 789, 1440, 2160, 4320, 8192] {
+        let b = Board {}
+        for y in [0u32, 255, 5000, 50_001] {
+            b.place(y, tall, 100_000)
+            assert b.kept.to - b.kept.from <= MOST_STRIPS && b.kept.from <= b.seen.from && b.kept.to >= b.seen.to
+        }
+    }
+    let short = Board {}
+    short.place(0, 800, 300)
+    assert short.seen == Span { from: 0, to: 2 } && short.kept == short.seen
+}
+
+test "a fingerprint notices one changed byte" {
+    let px = Vec.filled<u8>(1003, 9)
+    let was = fingerprint(px)
+    for i in [0u64, 9, 500, 1002] {
+        px[i] = 8
+        assert fingerprint(px) != was
+        px[i] = 9
+    }
+    assert fingerprint(px) == was
+}
