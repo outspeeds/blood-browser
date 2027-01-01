@@ -1,8 +1,8 @@
 /// The engine side of the desktop browser. `pagehost serve` keeps one page alive and answers the
 /// window's requests; `pagehost probe URL OUT.png` opens a page, saves a picture and prints timings.
 ///
-/// The request loop comes from Viswanath129's Windows desktop proposal (pull request 1114 of
-/// context-dot-dev/blood-browser, MIT).
+/// The window scrolls by itself. It holds the page as strips (board.blood) and the parts that stay or
+/// stick on top of them, and this side paints what is missing and what changed (easel.blood).
 namespace pagehost
 
 pub shareable extern service Windows {
@@ -45,13 +45,20 @@ pub fn main() -> u8 {
 
 priv fn ms(ns: u64) -> str { "${(ns / 10_000).to_f64() / 100.0}" }
 
+priv fn spread(times: Vec<u64>) -> str {
+    let t = times.clone()
+    t.sort()
+    if t.is_empty() { return "none" }
+    "median ${ms(t[t.len() / 2])}ms, slowest ${ms(t[t.len() - 1])}ms"
+}
+
 /// Names from a list with one on each line, or from a hosts file (`0.0.0.0 ads.example`).
 pub fn hosts_in(list: str) -> Vec<str> {
     let out: Vec<str> = []
     for line in list.split("\n") {
         let words = line.split("#")[0].trim().split(" ")
         let name = words[words.len() - 1].trim()
-        if name.contains(".") && name != "0.0.0.0" && name != "127.0.0.1" { out.push(name.to_lower()) }
+        if name.contains(".") && name != "0.0.0.0" && name != "127.0.0.1" { out.push(net.lower(name)) }
     }
     move out
 }
@@ -71,8 +78,12 @@ priv fn probe(move io: net.Handle, url: str, out: str) -> u8 needs { std.sys.Std
     let t1 = std.perf.now_ns()
     let first = try { page.screenshot(web.ShotOptions {})? }
     let drawn = ms(std.perf.now_ns() - t1)
+    let first_w: u32 = 0
+    let first_h: u32 = 0
     match move first {
         .Ok(b) => {
+            first_w = b.w
+            first_h = b.h
             std.sys.Stdio.eprintln("first picture ${b.w}x${b.h} in ${drawn}ms")
             let made = try { image.png_encode(image.Image { w: b.w, h: b.h, pixels: b.px.clone() })? }
             match move made {
@@ -82,181 +93,92 @@ priv fn probe(move io: net.Handle, url: str, out: str) -> u8 needs { std.sys.Std
         }
         .Err(e) => { std.sys.Stdio.eprintln("no picture: ${e.message}"); return 1 }
     }
-    let times: Vec<u64> = []
+    // A turn of the wheel, as the window asks for it: all of the view, or only what it lacks.
+    let whole: Vec<u64> = []
+    let steps: Vec<u64> = []
     for _ in 0..60 {
         let at = std.perf.now_ns()
         let _ = try { page.scroll(0.0, 24.0)? }
         let shot = try { page.screenshot(web.ShotOptions {})? }
-        if move shot is .Ok(_) { times.push(std.perf.now_ns() - at) }
+        if move shot is .Ok(_) { whole.push(std.perf.now_ns() - at) }
     }
-    times.sort()
-    if times.len() > 0 {
-        std.sys.Stdio.eprintln("scroll and redraw: median ${ms(times[times.len() / 2])}ms, slowest ${ms(times[times.len() - 1])}ms")
+    let easel = Easel {}
+    for i in 0..120u32 {
+        let r = Request { op: if i % 2 == 0 { SCROLL_TO } else { IDLE }, w: first_w, h: first_h, scale: 1.0, x: 10.0, y: 10.0, amount: (i * 30).to_i32() }
+        let at = std.perf.now_ns()
+        let _ = try { obey(mut page, r)? }
+        let _ = try { easel.update(mut page, r, true)? }
+        if i % 2 == 0 { steps.push(std.perf.now_ns() - at) }
     }
+    std.sys.Stdio.eprintln("scroll step, whole view: ${spread(whole)}")
+    std.sys.Stdio.eprintln("scroll step, only what is missing: ${spread(steps)}")
     0
 }
 
-priv fn receive(n: u64) -> std.bytes.Bytes needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let b = std.bytes.Bytes.with_capacity(n)
-    while b.len() < n {
-        let left = n - b.len()
-        if std.sys.Stdio.read_in_max(mut b, left)? == 0 { break }
-    }
-    move b
-}
-
-priv fn resize(mut p: web.Page, w: f32, h: f32, scale: f32) -> bool {
-    if p.host.o.width == w && p.host.o.height == h && p.host.o.scale == scale { return false }
-    p.host.o.width = w
-    p.host.o.height = h
-    p.host.o.scale = scale
-    p.host.view.size = base.Size { w, h }
-    p.host.view.phone_dirty = true
-    for i in 0..p.host.documents() {
-        p.host.enter(i)
-        p.host.view.css.media = web.media_of(p.host.o, p.host.view.size)
-        p.host.view.sheets_dirty = true
-        p.host.view.layout_dirty = true
-    }
-    p.host.enter(p.top)
-    if !(p.host.view.phase is .Empty) && p.open_heap(p.top) is .Some(heap) {
-        web.user_resized(mut p.runtimes[heap.ix])
-        p.close_heap(heap)
-    }
-    true
-}
-
-priv fn act(mut p: web.Page, op: u32, x: f32, y: f32, delta: f32, text: str) fails { web.LoadError } {
-    match op {
-        1 => {
-            let _ = p.goto(text)?
-        }
-        2 => p.click_at(x, y)?
-        3 => p.hover_at(x, y)?
-        4 => p.scroll_at(x, y, 0.0, delta)?
-        5 => p.press(text)?
-        6 | 7 => {
-            p.host.travel(p.host.window_of(p.top), if op == 6 { -1 } else { 1 })
+/// Does what the window asks for. Opening a page can fail with something to tell the user.
+priv fn obey(mut p: web.Page, r: Request) fails { web.LoadError } {
+    match r.op {
+        OPEN => { let _ = p.goto(r.text)? }
+        RELOAD => { let _ = p.goto(p.loaded().url.clone())? }
+        BACK | FORWARD => {
+            p.host.travel(p.host.window_of(p.top), if r.op == BACK { -1 } else { 1 })
             p.make_journeys()
         }
-        8 => {
-            let url = p.loaded().url
-            let _ = p.goto(url)?
+        CLICK => p.click_at(r.x, r.y)?
+        HOVER => p.hover_at(r.x, r.y)?
+        WHEEL => p.scroll_at(r.x, r.y, 0.0, r.amount.to_f32())?
+        SCROLL_TO => {
+            // The window is there already. The page still gets its events.
+            let by = r.amount.to_f32() / r.scale - p.host.view.scroll.y
+            if std.f32.abs(by) > 0.01 { p.scroll_at(r.x, r.y, 0.0, by)? }
         }
-        9 => {
-            if !(p.host.view.phase is .Empty) && p.open_heap(p.top) is .Some(heap) {
-                web.user_text(mut p.runtimes[heap.ix], text)
-                p.close_heap(heap)
-            }
+        PRESS => p.press(r.text)?
+        TYPE => if !(p.host.view.phase is .Empty) && p.open_heap(p.top) is .Some(heap) {
+            web.user_text(mut p.runtimes[heap.ix], r.text)
+            p.close_heap(heap)
         }
         _ => ()
     }
 }
 
-/// The binary header is shared with the window's page client. Pixels
-/// stay in Blood's top-down RGBA format. No encoding, snapshot files or server.
-priv fn reply(p: web.Page, bitmap: raster.Bitmap, pixels: raster.Bitmap, error: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let url = p.host.doc.url.clone()
-    let title = p.title()
-    let (entries, at) = p.host.page_history(p.host.window_of(p.top))
-    let flags: u32 = if at > 0 { 1 } else { 0 }
-    if at + 1 < entries.len() { flags += 2 }
-    if p.host.view.phase is .Requested | .Loading | .Interactive { flags += 4 }
-    let b = std.bytes.Bytes.new()
-    for v in [bitmap.w, bitmap.h, flags, url.len().to_u32(), title.len().to_u32(), error.len().to_u32()] {
-        b.push_u32_le(v)
-    }
-    b.push_str(url)
-    b.push_str(title)
-    b.push_str(error)
-    std.sys.Stdio.write_out(b.view_of())?
-    if bitmap.w > 0 { std.sys.Stdio.write_out(pixels.px.view_of())? }
-}
-
-/// When to draw. What the user does shows at once. Changes of the page's own, and the pointer moving
-/// over it, get at most a third of the time, and less while drawing keeps giving the same picture.
-priv struct Drawing { last: raster.Bitmap, stale: bool, gap_ns: u64, next_ns: u64, opened_ns: u64 }
-
-priv const MS: u64 = 1_000_000
-priv const SHORTEST_GAP: u64 = 16 * MS
-priv const LONGEST_GAP: u64 = 250 * MS
-
-/// The gap after a picture that took `cost` and did or didn't differ from the one before it.
-pub fn next_gap(gap: u64, cost: u64, changed: bool, loading: bool) -> u64 {
-    let least = std.num.max(if loading { 100 * MS } else { SHORTEST_GAP }, cost * 2)
-    let want = if changed { least } else { std.num.max(least, gap * 2) }
-    std.num.min(want, std.num.max(LONGEST_GAP, cost * 2))
-}
-
-priv fn nothing() -> raster.Bitmap { raster.Bitmap { w: 0, h: 0, px: [] } }
-
+/// One page, from its first request until the window is gone.
 priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     let p = web.Page.open(move io, web.PageOptions { scripts: true, visuals: true, observe_wait: true })
     defer p.close()
-    let d = Drawing { last: nothing(), stale: false, gap_ns: SHORTEST_GAP, next_ns: 0, opened_ns: 0 }
-    loop {
-        let b = receive(32)?
-        if b.len() != 32 { return 0 }
-        let op = std.bytes.load_u32_le(b.view_of(), 0)
-        let w = std.bytes.load_u32_le(b.view_of(), 4)
-        let h = std.bytes.load_u32_le(b.view_of(), 8)
-        let dpi = std.bytes.load_u32_le(b.view_of(), 12)
-        let n = std.bytes.load_u32_le(b.view_of(), 28).to_u64()
-        if n > 1_048_576 || w == 0 || h == 0 || w > 8192 || h > 8192 || dpi < 48 || dpi > 768 { return 2 }
-        let raw = receive(n)?
-        if raw.len() != n { return 2 }
-        let text = std.bytes.Bytes.into_str(move raw) ?? return 2
-        let scale = dpi.to_f32() / 96.0
-        let x = std.bytes.load_u32_le(b.view_of(), 16).to_f32() / scale
-        let y = std.bytes.load_u32_le(b.view_of(), 20).to_f32() / scale
-        let delta = std.bytes.load_u32_le(b.view_of(), 24).to_i32().to_f32()
+    let easel = Easel {}
+    while next_request()? is .Some(r) {
         p.host.deadline = web.deadline_in(30_000)
-        // 0 is only time to run, 3 is the pointer moving.
-        let at_once = resize(mut p, w.to_f32() / scale, h.to_f32() / scale, scale) || !(op is 0 | 3)
-        if op is 1 | 6 | 7 | 8 { d.opened_ns = std.perf.now_ns() }
-        let error = ""
-        act(mut p, op, x, y, delta, text) catch {
-            web.LoadError { message, .. } => { if op is 1 | 8 { error = message.clone() } }
-        }
-        if op != 0 { d.stale = true }
-        if op == 3 { d.next_ns = std.num.min(d.next_ns, std.perf.now_ns() + 2 * SHORTEST_GAP) }
-        // An answer to the user mustn't wait for the page's own work.
-        let until = web.deadline_in(if op == 0 { 12 } else { 3 })
-        while std.perf.now_ns() < until {
-            if p.pump_ready(until) != 0 { break }
-            d.stale = true
-        }
-        if p.host.view.error is .Some(e) { error = e.message.clone() }
-        let loading = p.host.view.phase is .Loading | .Interactive
-        let now = std.perf.now_ns()
-        // Without its style sheets a page is a jumble, so wait a moment for them.
-        let unstyled = loading && web.awaits_styles(p) && now < d.opened_ns + 2000 * MS
-        let bitmap = nothing()
-        if d.stale && (at_once || now >= d.next_ns) && !unstyled && error.is_empty() && !(p.host.view.phase is .Requested | .Failed) {
-            let shot = p.screenshot(web.ShotOptions {}) catch {
-                web.LoadError { message, .. } => { error = message.clone(); nothing() }
-            }
-            let done = std.perf.now_ns()
-            let changed = shot.w != d.last.w || shot.h != d.last.h || shot.px != d.last.px
-            d.gap_ns = next_gap(d.gap_ns, done - now, changed, loading)
-            d.next_ns = done + d.gap_ns
-            d.stale = false
-            if op == 10 || changed {
-                d.last = move shot
-                bitmap = raster.Bitmap { w: d.last.w, h: d.last.h, px: [] }
+        easel.fit(mut p, r)
+        let why = ""
+        let did = try { obey(mut p, r)? }
+        if did is .Err(e) { if r.op is OPEN | RELOAD { why = e.message.clone() } }
+        // The user's own doings are answered before the page's work goes on.
+        let end = web.deadline_in(if r.op == IDLE && !easel.hurries { 12 } else { 3 })
+        let ran = false
+        while std.perf.now_ns() < end && p.pump_ready(end) == 0 { ran = true }
+        if p.host.view.error is .Some(e) { why = e.message.clone() }
+        let scene = Scene {}
+        if why.is_empty() {
+            let painted = try { easel.update(mut p, r, ran)? }
+            match move painted {
+                .Ok(s) => scene = move s
+                .Err(e) => { why = e.message.clone(); easel.board.forget() }
             }
         }
-        reply(p, bitmap, d.last, error)?
+        let (entries, at) = p.host.page_history(p.host.window_of(p.top))
+        let flags = Flags {
+            back: at > 0, forward: at + 1 < entries.len(), loading: p.host.view.phase is .Requested | .Loading | .Interactive
+            more: easel.hurries, taken: easel.parts.taken || easel.parts.whole, fresh: scene.fresh
+        }
+        if scene.w == 0 {
+            let none = web.Parts {}
+            send(words_of(scene, flags, none, [], r.scale, p.host.doc.url, p.title(), why), scene, none, [])?
+            continue
+        }
+        send(words_of(scene, flags, easel.parts, easel.news, r.scale, p.host.doc.url, p.title(), why), scene, easel.parts, easel.news)?
+        easel.sent()
     }
-}
-
-test "drawing rests while the picture stays the same, and comes back at once" {
-    let gap = SHORTEST_GAP
-    for _ in 0..8 { gap = next_gap(gap, 3 * MS, false, false) }
-    assert gap == LONGEST_GAP
-    assert next_gap(gap, 3 * MS, true, false) == SHORTEST_GAP
-    assert next_gap(SHORTEST_GAP, 30 * MS, true, false) == 60 * MS
-    assert next_gap(SHORTEST_GAP, 3 * MS, true, true) == 100 * MS
+    0
 }
 
 test "a block list is names or a hosts file" {

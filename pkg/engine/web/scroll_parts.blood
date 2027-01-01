@@ -1,0 +1,266 @@
+/// A page in parts, for a window that scrolls by itself: what moves with the page, what stays or sticks,
+/// and where the wheel belongs to something else than the page.
+namespace web
+
+/// Something that doesn't simply move along with the page. At scroll offset `y` its picture starts at
+/// `y + top`, but never above `low` nor below `high`. All in page CSS px, `left` from the view's edge.
+pub struct Part {
+    pub left: f32
+    pub top: f32
+    pub low: f32
+    pub high: f32
+    /// Straight alpha.
+    pub map: raster.Bitmap
+    priv box: u32
+    priv at: base.Rect
+}
+
+/// Where a turn of the wheel may do something else than scroll the page, in page CSS px, or from the
+/// corner of the part it's in.
+pub struct WheelPlace { pub at: base.Rect, pub part: u32 = NO_SLOT }
+
+pub struct Parts {
+    pub parts: Vec<Part> = []
+    pub places: Vec<WheelPlace> = []
+    /// The whole view is one picture: this page can't be taken apart.
+    pub whole: bool = false
+    /// A part shows what is behind it, so it changes when the page scrolls.
+    pub live: bool = false
+    /// Some parts come and go with the scroll offset.
+    pub sticks: bool = false
+    /// The page itself listens for the wheel and may stop it.
+    pub taken: bool = false
+}
+
+/// A box that is moved apart from the page, and how its top edge moves.
+@derive(Copy)
+priv struct Rider { box: u32, top: f32, low: f32, high: f32, fixed: bool }
+
+priv const ANYWHERE: f32 = 100_000_000.0
+/// The window has this many places for parts.
+priv const MOST_PARTS: u64 = 16
+priv const MOST_PLACES: u64 = 48
+
+priv fn box_within(t: layout.Tree, b: u32, riders: Vec<Rider>) -> u32 {
+    let at = b
+    while at != layout.NONE {
+        for i in 0..riders.len() { if riders[i].box == at { return i.to_u32() } }
+        at = t.boxes[at].parent
+    }
+    NO_SLOT
+}
+
+/// Needs a fresh layout.
+priv fn riders_of(mut h: Host) -> Vec<Rider> {
+    let out: Vec<Rider> = []
+    let n = h.view.tree.pins.len()
+    if n == 0 { return out }
+    let here = h.view.scroll
+    let far = h.view.tree.page.h + h.view.size.h
+    let low: Vec<f32> = []
+    let high: Vec<f32> = []
+    h.view.tree.repin(base.Point { x: here.x, y: 0.0 - far })
+    for i in 0..n { low.push(h.view.tree.page_rect(h.view.tree.pins[i].box).y) }
+    h.view.tree.repin(base.Point { x: here.x, y: 2.0 * far })
+    for i in 0..n { high.push(h.view.tree.page_rect(h.view.tree.pins[i].box).y) }
+    h.view.tree.repin(here)
+    for i in 0..n {
+        let pin = h.view.tree.pins[i]
+        if pin.port != 0 { continue }
+        let y = h.view.tree.page_rect(pin.box).y
+        if pin.fixed {
+            out.push(Rider { box: pin.box, top: y - here.y, low: 0.0 - ANYWHERE, high: ANYWHERE, fixed: true })
+        } else if high[i] - low[i] > 0.5 {
+            let edge = h.view.tree.boxes[0].border
+            let top = if !pin.inset.t.is_nan() { edge.t + pin.inset.t } else { h.view.size.h - edge.b - pin.inset.b - h.view.tree.boxes[pin.box].h }
+            out.push(Rider { box: pin.box, top, low: low[i], high: high[i], fixed: false })
+        }
+    }
+    // What's inside a rider comes along in its picture.
+    let inner: Vec<u32> = []
+    for r in out {
+        let up = h.view.tree.boxes[r.box].parent
+        if up != layout.NONE && box_within(h.view.tree, up, out) != NO_SLOT { inner.push(r.box) }
+    }
+    out.retain { r => !inner.contains(r.box) }
+    out
+}
+
+/// Paint `clip` of the page without the parts that move on their own.
+pub fn Page.paint_flow(mut p: Page, clip: base.Rect) -> raster.Bitmap fails { LoadError } {
+    let area = p.screenshot_clip(ShotOptions { clip: .Some(clip) })?
+    let riders = riders_of(mut p.host)
+    // Always the same place out of sight, so the painter can reuse its work while the page scrolls.
+    for r in riders { p.host.view.tree.boxes[r.box].x = -1_000_000.0 }
+    let out = p.host.paint(area, base.WHITE)
+    if !riders.is_empty() { p.host.view.tree.repin(p.host.view.scroll) }
+    out
+}
+
+priv fn view_rect(h: Host) -> base.Rect { base.Rect { x: h.view.scroll.x, y: h.view.scroll.y, w: h.view.size.w, h: h.view.size.h } }
+
+priv fn paint_whole(mut p: Page) -> Parts fails { LoadError } {
+    let at = view_rect(p.host)
+    let map = p.screenshot(ShotOptions {})?
+    Parts { whole: true, live: true, parts: [Part { left: 0.0, top: 0.0, low: 0.0 - ANYWHERE, high: ANYWHERE, map: move map, box: 0, at }] }
+}
+
+/// Everything about the page that the strips of `paint_flow` don't show.
+pub fn Page.take_apart(mut p: Page) -> Parts fails { LoadError } {
+    let view = view_rect(p.host)
+    let _ = p.screenshot_clip(ShotOptions { clip: .Some(view) })?
+    view = view_rect(p.host)
+    // Pages that begin at their end scroll to negative offsets.
+    if view.y < 0.0 { return paint_whole(mut p)? }
+    let riders = riders_of(mut p.host)
+    let out = Parts { sticks: riders.any({ r => !r.fixed }) }
+    let near = base.Rect { x: view.x, y: view.y - 2.0 * view.h, w: view.w, h: 5.0 * view.h }
+    if !riders.is_empty() {
+        let asked: Vec<paint.ApartBox> = [paint.ApartBox { box: r.box, low: r.low, high: r.high, limit: if r.fixed { view } else { near } } for r in riders]
+        let got: Vec<paint.Apart> = []
+        for _round in 0..3 {
+            p.host.prepare_pictures(near)
+            paint_selection(mut p.host)
+            got = paint.render_apart(mut p.host.paint_cache, p.host.view.tree, p.host.doc, p.host.view.styles, mut p.host.db, p.host.pictures, p.host.o.scale, asked)
+            if !p.host.repaint_for_fonts() { break }
+        }
+        let room = 3.0 * view.w * view.h
+        for a in got { room -= a.at.w * a.at.h }
+        if got.len() > MOST_PARTS || room < 0.0 { return paint_whole(mut p)? }
+        for one in move got {
+            let paint.Apart { which, at, map, alone } = move one
+            let r = riders[which]
+            let off = at.y - p.host.view.tree.page_rect(r.box).y
+            if !alone {
+                out.live = true
+                map = p.host.paint(at, base.WHITE)
+            }
+            out.parts.push(Part { left: at.x - view.x, top: r.top + off, low: r.low + off, high: r.high + off, map: move map, box: r.box, at })
+        }
+    }
+    find_wheel_places(p, riders, near, mut out)
+    out
+}
+
+priv fn find_wheel_places(p: Page, riders: Vec<Rider>, near: base.Rect, mut out: Parts) {
+    let found: Vec<base.NodeId> = []
+    let h: view Host = p.host
+    let root = root_element(h.doc)
+    for b in 1..h.view.tree.boxes.len() {
+        let x: view layout.LBox = h.view.tree.boxes[b]
+        if x.node.is_none() || !(x.pseudo is .None) || x.style >= h.view.styles.pool.len() { continue }
+        let s: view css.ComputedStyle = h.view.styles.pool[x.style]
+        if !(s.overflow_y is .Auto | .Scroll) || x.scroll_h <= x.h - x.border.t - x.border.b + 0.5 { continue }
+        if s.text < h.view.styles.texts.len() && !(h.view.styles.texts[s.text].visibility is .Visible) { continue }
+        if scroll_container(h, x.node) { found.push(x.node) }
+    }
+    h.view.frames.for_each { node, d =>
+        if d < h.documents() {
+            let f = frame_view(h, d)
+            if f.tree.page.h > f.size.h + 0.5 { found.push(base.NodeId { ix: node }) }
+        }
+    }
+    let realm = h.view.scripts.realm
+    if realm < p.runtimes.len_linear() {
+        let events: view Events = p.runtimes[realm].host.events
+        for k in events.index.keys_view() {
+            let .Some(i) = events.index.lookup(k) else { continue }
+            if !events.lists[i].any({ l => !l.removed && !l.passive && l.name is "wheel" | "mousewheel" | "onwheel" | "onmousewheel" }) { continue }
+            let to = Ref { cls: (k >> 32).to_u16(), ix: k.to_u32() }
+            let n = to.as_node()
+            if to == WINDOW || n == h.doc.root || n == root || n.is_some() && n.ix < h.doc.nodes.len() && h.doc.is_element(n, base.atom.BODY) { out.taken = true }
+            else if n.is_some() { found.push(n) }
+        }
+    }
+    for n in found {
+        if n.ix >= h.view.tree.of_node.len() || h.view.tree.of_node[n.ix] == layout.NONE { continue }
+        let b = h.view.tree.of_node[n.ix]
+        let at = rect_of_box(h, b).offset(h.view.scroll.x, h.view.scroll.y)
+        if at.intersect(near).is_empty() { continue }
+        let place = WheelPlace { at }
+        let rides = box_within(h.view.tree, b, riders)
+        if rides != NO_SLOT {
+            for i in 0..out.parts.len() {
+                if out.parts[i].box != riders[rides].box { continue }
+                place.part = i.to_u32()
+                place.at = at.offset(0.0 - out.parts[i].at.x, 0.0 - out.parts[i].at.y)
+            }
+            // It shows nothing, so nobody points at it.
+            if place.part == NO_SLOT { continue }
+        }
+        if out.places.len() >= MOST_PLACES { out.taken = true; return }
+        out.places.push(place)
+    }
+}
+
+/// How far down the wheel can take the page. Needs a fresh layout.
+pub fn Page.wheel_room(p: Page) -> f32 {
+    let h: view Host = p.host
+    let root = root_element(h.doc)
+    if root.is_none() { return 0.0 }
+    let style = css.style_id(h.view.styles, root, .None)
+    if style == css.NO_STYLE { return 0.0 }
+    let over = h.view.styles.pool[style].overflow_y
+    if over is .Visible && h.view.styles.pool[style].overflow_x is .Visible {
+        let body = css.style_id(h.view.styles, h.doc.find(root, base.atom.BODY), .None)
+        if body != css.NO_STYLE { over = h.view.styles.pool[body].overflow_y }
+    }
+    if over is .Hidden | .Clip { return 0.0 }
+    let (whole, port) = size_of(h, .Viewport)
+    std.f32.max(whole.h - port.h, 0.0)
+}
+
+/// A number that changes when a document, its styles or its size do. Scrolling the page doesn't count.
+pub fn Page.looks(mut p: Page) -> u64 {
+    let back = p.host.at
+    let all: u64 = 0x9E37_79B9_7F4A_7C15
+    for d in 0u32..p.host.documents() {
+        p.host.enter(d)
+        if p.host.view.retired { continue }
+        let v: view View = p.host.view
+        let y = if d == p.top { 0.0 } else { v.scroll.y }
+        for x in [p.host.doc.version, v.style_pass, v.tree.version, v.scroll.x.to_bits().to_u64(), y.to_bits().to_u64(), v.tree.page.w.to_bits().to_u64(),
+            v.tree.page.h.to_bits().to_u64(), v.size.w.to_bits().to_u64(), v.size.h.to_bits().to_u64(), v.images.len()] {
+            all = (all ^ x).wrapping_mul(0x94D0_49BB_1331_11EB)
+            all ^= all >> 29
+        }
+    }
+    p.host.enter(back)
+    let scrolls: u64 = 0
+    p.host.cssom.scrolls.for_each { k, at =>
+        // In no particular order.
+        let one = ((k.0.to_u64() << 32) | k.1.to_u64()).wrapping_mul(0x94D0_49BB_1331_11EB)
+        scrolls = scrolls.wrapping_add((one ^ ((at.x.to_bits().to_u64() << 32) | at.y.to_bits().to_u64())).wrapping_mul(0xFF51_AFD7_ED55_8CCD))
+    }
+    all ^= (p.host.pictures.items.len() << 32) ^ p.host.db.version
+    all.wrapping_mul(0xFF51_AFD7_ED55_8CCD) ^ scrolls
+}
+
+/// Whether the page can look different from one moment to the next without `looks` changing.
+pub fn Page.moves_itself(p: Page) -> bool {
+    if p.host.canvases.nodes.len() > 0 || p.host.view.styles.motion != 0 { return true }
+    p.host.cssom.anims.any({ a => a.hold.is_none() && a.replaced == 0 && !(a.phase is .After) })
+}
+
+/// Give the page another viewport, in CSS px. Frames follow when they're laid out.
+pub fn Page.set_view(mut p: Page, size: base.Size, scale: f32) -> bool {
+    if size == p.host.view.size && scale == p.host.o.scale && size.w == p.host.o.width && size.h == p.host.o.height { return false }
+    p.host.o.width = size.w
+    p.host.o.height = size.h
+    p.host.o.scale = scale
+    p.host.view.size = size
+    p.host.view.phone_dirty = true
+    for d in 0u32..p.host.documents() {
+        p.host.enter(d)
+        p.host.view.css.media = media_of(p.host.o, p.host.view.size)
+        p.host.view.sheets_dirty = true
+        p.host.view.layout_dirty = true
+    }
+    p.host.enter(p.top)
+    if p.host.view.phase is .Empty { return true }
+    if p.open_heap(p.top) is .Some(heap) {
+        user_resized(mut p.runtimes[heap.ix])
+        p.close_heap(heap)
+    }
+    true
+}
