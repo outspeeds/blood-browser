@@ -10,6 +10,7 @@
 /// | 74 Focus | | 1 when the window has the keyboard, 0 when it lost it |
 /// | 75 Pick | | an entry of the open list, -1 for none |
 /// | 52 Look | `menu` or `tab` | |
+/// | 79 Times | | answers `times`: microseconds for each stage of the engine since the page opened, to find what is slow |
 /// | 54 Copy | `copy`, `cut`, `all`, `undo`, `redo` or `delete` | |
 ///
 /// Notes go to the window in an answer's error text: the byte 1, a name, a line break and JSON.
@@ -58,8 +59,14 @@ pub fn Hand.act(mut m: Hand, mut p: web.Page, op: u32, x: f32, y: f32, delta: i3
     if op == 4 { m.x = x; m.y = y; m.here = true }
     // Another page: what was pressed, open or being composed is gone.
     if op is 1 | 6 | 7 | 8 { m.pressed = .None; m.list = .None; m.composing = .None }
-    if !(op is 3 | 52 | 54 | 70 | 71 | 72 | 73 | 74 | 75) { return false }
+    if !(op is 3 | 52 | 54 | 70 | 71 | 72 | 73 | 74 | 75 | 79) { return false }
     if p.host.view.phase is .Empty { return true }
+    if op == 79 {
+        let rows: Vec<str> = []
+        for i in 0..p.host.clock.names.len() { rows.push("${quoted(p.host.clock.names[i])}:${p.host.clock.us[i]}") }
+        m.say("times", "{${std.text.join(rows, ",")}}")
+        return true
+    }
     let how = std.num.max(delta, 0).to_u32()
     if op != 3 { m.since_ns = std.perf.now_ns() }
     if !(op is 3 | 72) { m.settle(mut p, "") }
