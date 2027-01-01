@@ -1,0 +1,111 @@
+/// Pictures of single stacking contexts, for a window that moves them over the page by itself.
+namespace paint
+
+/// The box to paint, how far its top edge can go up and down the page, and the part of the page to keep to.
+@derive(Copy)
+pub struct ApartBox { pub box: u32, pub low: f32, pub high: f32, pub limit: base.Rect }
+
+pub struct Apart {
+    /// Index of what was asked for.
+    pub which: u32
+    /// Where the picture goes on the page, in CSS px.
+    pub at: base.Rect
+    /// Straight alpha. Empty unless `alone`.
+    pub map: raster.Bitmap
+    /// Nothing else on the page is mixed with it or can get over it.
+    pub alone: bool
+}
+
+priv struct Stop { item: u32, which: u32, tied: bool }
+
+/// Paints each box without what is behind it, in painting order. Boxes that show nothing are left out.
+pub fn render_apart(mut cache: Cache, tree: layout.Tree, doc: dom.Document, styles: css.Styles, mut db: fonts.FontDb, images: Images, scale: f32, boxes: [ApartBox]) -> Vec<Apart> {
+    let out: Vec<Apart> = []
+    if boxes.is_empty() || tree.boxes.is_empty() || !valid_links(tree, doc, styles) { return out }
+    let scene = build(tree, doc, styles)
+    let stops: Vec<Stop> = []
+    line_up(scene, boxes, 0, false, 0, mut stops)
+    for k in 0..stops.len() {
+        let stop: view Stop = stops[k]
+        if stop.which == NONE { continue }
+        let ask = boxes[stop.which]
+        let r = scene.items[stop.item].reach.intersect(ask.limit)
+        if r.is_empty() { continue }
+        let x = std.f32.floor(r.x * scale)
+        let y = std.f32.floor(r.y * scale)
+        let w = std.f32.ceil(r.right() * scale) - x
+        let h = std.f32.ceil(r.bottom() * scale) - y
+        let at = base.Rect { x: x / scale, y: y / scale, w: w / scale, h: h / scale }
+        if !(w >= 1.0 && h >= 1.0 && w * h < 67_108_864.0) { continue }
+        if stop.tied || sees_behind(scene, tree, styles, stop.item, 0) || covered(scene, tree, styles, stops, k, at, ask) {
+            out.push(Apart { which: stop.which, at, map: raster.Bitmap { w: 0, h: 0, px: [] }, alone: false })
+            continue
+        }
+        let canvas = raster.Canvas.new(w.to_u32(), h.to_u32())
+        canvas.bound_work()
+        let v = View { tree, doc, css: styles, images, scene, scale }
+        let p = Painter {
+            c: Device { canvas: move canvas }, cache: std.mem.replace(mut cache, Cache.new()), m: base.IDENTITY
+            cull: rect(0.0, 0.0, w, h), states: [], depth: 0, text_mask: false
+        }
+        concat(mut p, scaling(scale, scale).mul(translate(0.0 - at.x, 0.0 - at.y)))
+        paint_item(mut p, mut db, v, stop.item, 0)
+        cache = move p.cache
+        let map = p.c.canvas.finish()
+        if straighten(mut map) { out.push(Apart { which: stop.which, at, map: move map, alone: true }) }
+    }
+    out
+}
+
+/// All items in the order they're painted. What's inside an asked one belongs to it.
+priv fn line_up(sc: Scene, boxes: [ApartBox], ix: u32, tied: bool, depth: u32, mut out: Vec<Stop>) {
+    if depth >= MAX_DEPTH { return }
+    for i in 0..boxes.len() {
+        if ix != 0 && boxes[i].box == sc.items[ix].box { out.push(Stop { item: ix, which: i.to_u32(), tied }); return }
+    }
+    let below = tied || sc.items[ix].changes_canvas
+    for k in sc.items[ix].kids { if sc.items[k].z < 0 { line_up(sc, boxes, k, below, depth + 1, mut out) } }
+    out.push(Stop { item: ix, which: NONE, tied })
+    for k in sc.items[ix].kids { if sc.items[k].z >= 0 { line_up(sc, boxes, k, below, depth + 1, mut out) } }
+}
+
+/// Whether the item or something in it changes the pixels behind it, as glass does.
+priv fn sees_behind(sc: Scene, tree: layout.Tree, st: css.Styles, ix: u32, depth: u32) -> bool {
+    if depth >= MAX_DEPTH { return true }
+    let s = used_style(sc, st, tree.boxes[sc.items[ix].box].style)
+    if !s.backdrop_filters.is_empty() || s.blend != 0 { return true }
+    for k in sc.items[ix].kids { if sees_behind(sc, tree, st, k, depth + 1) { return true } }
+    false
+}
+
+/// Whether something painted later can come to lie over stop `k`, whose picture is now at `at`.
+priv fn covered(sc: Scene, tree: layout.Tree, st: css.Styles, stops: [Stop], k: u64, at: base.Rect, ask: ApartBox) -> bool {
+    let top = at.y - sc.at[ask.box].y
+    for i in k + 1..stops.len() {
+        if stops[i].which != NONE { continue }
+        // The page's own content comes after what has a negative `z-index`.
+        if stops[i].item == 0 { return true }
+        let b = sc.items[stops[i].item].box
+        let ink = sc.ink[b]
+        if ink.is_empty() || ink.right() <= at.x || ink.x >= at.right() { continue }
+        if ink.bottom() <= ask.low + top || ink.y >= ask.high + top + at.h { continue }
+        let s = used_style(sc, st, tree.boxes[b].style)
+        if s.opacity > 0.0 && used_text(sc, st, s.text).visibility is .Visible { return true }
+    }
+    false
+}
+
+/// From premultiplied to straight alpha. False when there's nothing to see.
+priv fn straighten(mut m: raster.Bitmap) -> bool {
+    let any = false
+    let i: u64 = 0
+    while i + 4 <= m.px.len() {
+        let a = m.px[i + 3].to_u32()
+        if a != 0 { any = true }
+        if a != 0 && a != 255 {
+            for c in 0..3u64 { m.px[i + c] = std.num.min((m.px[i + c].to_u32() * 255 + a / 2) / a, 255).to_u8() }
+        }
+        i += 4
+    }
+    any
+}
