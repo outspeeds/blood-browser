@@ -51,32 +51,7 @@ priv fn place_at(mut h: Host, n: base.NodeId, p: base.Point) -> Option<Bound> {
 }
 
 /// The unit of a control's text at a point of the viewport.
-priv fn field_place(mut rt: js.Runtime, n: base.NodeId, p: base.Point) -> u32 {
-    if html_tag(rt.host.doc, n) == "input" {
-        let b = fresh_box(mut rt.host, n)
-        if b == layout.NONE { return 0 }
-        let r = bounding_rect(mut rt.host, n)
-        let bx: view layout.LBox = rt.host.view.tree.boxes[b]
-        let x = p.x - r.x - bx.padding.l - bx.border.l + bx.scroll_x
-        return input_line(mut rt.host, n, .Some(x))
-    }
-    let b = fresh_box(mut rt.host, n)
-    if b == layout.NONE { return 0 }
-    let r = bounding_rect(mut rt.host, n)
-    let bx = rt.host.view.tree.boxes[b]
-    let style = bx.style
-    if style >= rt.host.view.styles.pool.len() { return 0 }
-    let text = rt.host.view.styles.pool[style].text
-    if text >= rt.host.view.styles.texts.len() { return 0 }
-    let value = edit_value(rt, n)
-    let x = p.x - r.x - bx.padding.l - bx.border.l + bx.scroll_x
-    let y = p.y - r.y - bx.padding.t - bx.border.t + bx.scroll_y
-    let width = r.w - bx.padding.l - bx.padding.r - bx.border.l - bx.border.r
-    let wrap = lower(ha(rt.host.doc, n, "wrap")) != "off"
-    let ts = rt.host.view.styles.texts[text].clone()
-    let at = paint.editor_place(mut rt.host.db, ts, value, width, wrap, x, y)
-    html_units(value[..value.floor_char_boundary(at)])
-}
+priv fn field_place(mut rt: js.Runtime, n: base.NodeId, p: base.Point) -> u32 { field_unit(mut rt.host, n, p) ?? 0 }
 
 /// A flex or grid item has its own paragraph. Bare text in an inline
 /// container still belongs to the surrounding paragraph.
@@ -125,6 +100,7 @@ priv fn press_select(mut rt: js.Runtime, n: base.NodeId, p: Pointer) {
     }
     if html_tag(rt.host.doc, n) is "button" | "select" | "img" | "video" | "canvas" | "iframe" { return }
     let top = editing_host(rt.host.doc, n)
+    if top.is_none() && !p.shift && !selectable(rt.host, n) { return }
     let .Some(at) = place_at(mut rt.host, n, p.at) else {
         let b = if top.is_some() { first_place(rt.host.doc, top) } else { Bound { node: n } }
         if !p.shift { select_between(mut rt, b, b) }

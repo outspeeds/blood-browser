@@ -1,0 +1,24 @@
+namespace raster
+
+test "a block of coverage is its rows drawn one by one, whatever its width and wherever it is" {
+    for c in [0xFF20_3040u32, 0xFFFF_FFFF, 0x8040_2010, 0x0100_0001] {
+        for w in [1u64, 3, 7, 8, 9, 16, 21] {
+            let cov: Vec<u8> = Vec.filled(w * 5, 0)
+            fill_noise_bytes(mut cov, w.to_u32())
+            // Nothing and everything are common, and not in the noise.
+            for i in 0..cov.len() { if i % 5 == 0 { cov[i] = 0 } else if i % 7 == 0 { cov[i] = 255 } }
+            for left in [0u64, 2, 24 - w] {
+                let got = Bitmap.new(24, 5)
+                fill_noise_bytes(mut got.px, c)
+                for i in 0..120u64 { got.px[i * 4 + 3] = 255 }
+                let want = got.px.clone()
+                for y in 0..5u64 {
+                    let at = (y * 24 + left) * 4
+                    glyph_row(mut want[at..at + w * 4], cov[y * w..y * w + w], c)
+                }
+                glyph_block(mut got.px, cov, Block { from: 0, step: w, at: left * 4, stride: 96, w, h: 5 }, c)
+                assert got.px == want
+            }
+        }
+    }
+}

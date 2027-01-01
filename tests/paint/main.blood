@@ -3,6 +3,7 @@ namespace paint.probe
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() > 0 && args[0] == "--decode" { return decode_probe() }
+    if args.len() > 4 && args[0] == "--bench" { return bench_pages(args) }
     if args.len() < 3 { return 2 }
     let bytes = std.sys.Fs.read(args[0]) ?? return 3
     let doc = html.parse(bytes,html.Options { charset: "utf-8" })

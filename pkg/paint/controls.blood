@@ -286,8 +286,26 @@ priv fn paint_control(mut p: Painter, mut db: fonts.FontDb, v: View, b: u32, nam
     if !label.is_empty() && !area.is_empty() {
         color = print_ink(p,ts,color)
         clip_rect(mut p,snap(area,v.scale))
+        // A field that follows its caret, and what is selected in it.
+        let room = area.w
+        if !button && !select { area.x -= v.tree.boxes[b].scroll_x; area.y -= v.tree.boxes[b].scroll_y; area.h += v.tree.boxes[b].scroll_y }
+        let wrap = !is_word(attr(d,n,"wrap"),"off")
+        let marks:Vec<base.Rect> = []
+        let (ink,fill) = (color,base.TRANSPARENT)
+        if p.cache.selection.lookup(n.ix) is .Some(bytes) {
+            marks = field_spans(mut db,FieldText { ts:ts.to_owned(),text:label.clone(),width:room,many:textarea,wrap },bytes.0.to_u64(),bytes.1.to_u64())
+            let (fg,bg) = selection_colors(v.doc,v.css,n,color)
+            ink = fg
+            fill = bg
+        }
+        for m in mut marks {
+            m.x += area.x
+            m.y += if textarea { area.y } else { area.y+(area.h-m.h)/2.0 }
+            p.c.fill_rect(m,fill)
+        }
         if textarea {
-            draw_editor(mut p,mut db,ts,label,area,color,!is_word(attr(d,n,"wrap"),"off"))
+            draw_editor(mut p,mut db,ts,label,area,color,wrap)
+            for m in marks { save(mut p); clip_rect(mut p,m); draw_editor(mut p,mut db,ts,label,area,ink,wrap); restore(mut p) }
         } else {
             let m = primary_metrics(mut db,ts)
             let y = area.y+(area.h+m.ascent.round()-m.descent.round())/2.0
@@ -299,7 +317,10 @@ priv fn paint_control(mut p: Painter, mut db: fonts.FontDb, v: View, b: u32, nam
                 let x = if ts.align is .Center { area.x+(area.w-run.width)/2.0 }
                     else if ts.direction is .Rtl || ts.align is .Right { area.right()-run.width } else { area.x }
                 draw_label(mut p,mut db,run,label,x,y,color)
-            } else { paint_label(mut p,mut db,ts,layout.label_case(ts,label),area,y,color,button) }
+            } else {
+                paint_label(mut p,mut db,ts,layout.label_case(ts,label),area,y,color,button)
+                for m in marks { save(mut p); clip_rect(mut p,m); paint_label(mut p,mut db,ts,layout.label_case(ts,label),area,y,ink,button); restore(mut p) }
+            }
         }
     }
     restore(mut p)

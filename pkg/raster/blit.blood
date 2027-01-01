@@ -190,6 +190,8 @@ fn over_cov(mut d: [u8], cov: [u8], c: u32) {
     let ca = std.simd.u16x16.splat((c >> 24).to_u16())
     let i: u64 = 0
     while i + 8 <= n {
+        // Half of a soft shadow's row is often outside of it.
+        if std.bytes.load_u64_le(cov, i) == 0 { i += 8; continue }
         let v = std.simd.u16x16.load(d, i * 4)
         let r = over_cov8(v, cov_u16(cov, i), crb, cga, ca)
         std.simd.u16x16.store(r, mut d, i * 4)
@@ -267,6 +269,14 @@ fn over_row(mut d: [u8], s: [u8]) {
     let top = std.simd.u16x16.splat(255)
     while at + 32 <= n {
         let sv = std.simd.u16x16.load(s, at)
+        // Eight solid pixels replace what is there, and eight clear ones leave it.
+        let a = u16_u32(sv) & std.simd.u32x8.splat(0xFF00_0000)
+        if std.simd.boolx8.all(a == std.simd.u32x8.splat(0xFF00_0000)) {
+            std.simd.u16x16.store(sv, mut d, at)
+            at += 32
+            continue
+        }
+        if std.simd.boolx8.all(u16_u32(sv) == std.simd.u32x8.splat(0)) { at += 32; continue }
         let v = mul8(std.simd.u16x16.load(d, at), top - alphas(sv))
         std.simd.u16x16.store(v + sv, mut d, at)
         at += 32
@@ -539,4 +549,63 @@ priv fn glyph_row(mut dst:[u8], cov:[u8], px:u32) {
         }
         i += 1
     }
+}
+
+/// Where a block of coverage lies: its first byte and how far apart its rows are, in the mask and in the picture.
+@derive(Copy)
+struct Block { from: u64, step: u64, at: u64, stride: u64, w: u64, h: u64 }
+
+/// `glyph_row` for every row of a block. Most letters are narrower than eight pixels, so a row's last few go
+/// through the same lanes, with no coverage past its end: that leaves those pixels as they are.
+@overflow(wrap)
+fn glyph_block(mut px: [u8], cov: [u8], b: Block, c: u32) {
+    let ink = u32_u16(std.simd.u32x8.splat(c))
+    let byte = std.simd.u16x16.splat(255)
+    let half = std.simd.u16x16.splat(128)
+    let solid = c >> 24 == 255
+    let crb = ink & byte
+    let cga = ink >> 8
+    let ca = std.simd.u16x16.splat((c >> 24).to_u16())
+    let tail = b.w % 8
+    let last: u64 = if tail == 0 { 0xFFFF_FFFF_FFFF_FFFF } else { (1u64 << (tail * 8)) - 1 }
+    for row in 0..b.h {
+        let from = b.from + row * b.step
+        let at = b.at + row * b.stride
+        let i: u64 = 0
+        while i < b.w {
+            let to = at + i * 4
+            let all = i + 8 <= b.w
+            if !all && (to + 32 > px.len() || from + i + 8 > cov.len()) {
+                glyph_row(mut px[to..at + b.w * 4], cov[from + i..from + b.w], c)
+                break
+            }
+            let word = std.bytes.load_u64_le(cov, from + i)
+            if !all { word = word & last }
+            i += 8
+            if word == 0 { continue }
+            let v = std.simd.u16x16.load(px, to)
+            let k = spread_word(word)
+            if solid {
+                let inv = byte - k
+                let p = (v & byte) * inv + crb * k + half
+                let q = (v >> 8) * inv + cga * k + half
+                let rb = (p + (p >> 8)) >> 8
+                let ga = (q + (q >> 8)) & std.simd.u16x16.splat(0xFF00)
+                std.simd.u16x16.store(rb | ga, mut px, to)
+            } else {
+                std.simd.u16x16.store(over_cov8(v, k, crb, cga, ca), mut px, to)
+            }
+        }
+    }
+}
+
+/// `cov_u16` from eight bytes in a word.
+@inline(always)
+priv fn spread_word(w: u64) -> simd<u16, 16> {
+    let lo = w.to_u32()
+    let hi = (w >> 32).to_u32()
+    let v = std.simd.u32x8.from_array([lo, lo, lo, lo, hi, hi, hi, hi])
+    let t: [u8; 32] = [0; 32]
+    std.simd.u32x8.store(v, mut t, 0)
+    u8_u16(std.simd.u8x32.swizzle(std.simd.u8x32.load(t, 0), std.simd.u8x32.from_array(COV_SPREAD)))
 }
