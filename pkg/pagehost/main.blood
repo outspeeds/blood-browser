@@ -219,8 +219,6 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio, Memory } fails { s
                 d.last = nothing()
                 let _ = Memory.give_back()
                 let _ = Memory.sleep(1)
-                // Comes back when the next request is there.
-                if p.park() { let _ = Memory.pack() }
             }
             continue
         }

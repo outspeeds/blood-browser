@@ -226,9 +226,6 @@ pub enum Cmd {
     LoadCookies(Vec<Cookie>)
     ClearCookies
     ClearHttp
-    /// Leave the poller and do nothing until the next command, so that the whole process can rest. `Event.Done` once
-    /// that's so, or `Event.Failed` while something is still open.
-    Park(ReqId)
     /// Font and other local files the engine asks for by path. Answered with `Event.Done`.
     /// With `map`, a large file may come back as `base.mapped_bytes` instead.
     ReadFile { id: ReqId, path: str, sample: Option<FileSample> = .None, map: bool = false }
