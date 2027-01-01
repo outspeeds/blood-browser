@@ -29,6 +29,6 @@ pub fn Runtime.each_free_run(mut rt: Runtime, give: (mut [u64]) -> ()) {
         let from = rt.runs[i].to_u32().to_u64()
         let end = from + (rt.runs[i] >> 32)
         // Two words at the start say how long it is.
-        if end - from >= 2048 { give(mut rt.heap.slice(from + 2, end)) }
+        if end - from >= 2048 { give(mut rt.heap[from + 2..end]) }
     }
 }
