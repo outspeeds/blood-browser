@@ -142,7 +142,7 @@ most 64 pages at a time. Under the dynamic code policy (ACG) that takes `Prohibi
 thread that publishes a page opts out for that one call and back in after it. Nothing else is needed: no
 writable and executable memory, no other process, no handle, no file, no change to the control flow, signing or
 shadow stack policies. Under the strict policy `bb_kernel_permitted` says no before a worker starts, and
-everything is interpreted. `tests/jsjit/check.sh` tries all three cases.
+everything is interpreted. That is the page host's policy today. `tests/jsjit/check.sh` tries all three cases.
 
 Opting out is a weaker lock: code that already controls a page process could opt out as well. Keeping the
 strict policy is a fair choice where that matters more than loop speed.

@@ -151,6 +151,7 @@ interface BatteryManager : EventTarget {
 // ---- tracking-dnt, device-memory, is-input-pending ----
 partial interface Navigator {
   readonly attribute DOMString? doNotTrack;
+  readonly attribute boolean globalPrivacyControl;
   [SecureContext] readonly attribute double deviceMemory;
   [SameObject] readonly attribute Scheduling scheduling;
 };

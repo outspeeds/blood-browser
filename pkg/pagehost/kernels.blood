@@ -5,6 +5,7 @@ namespace pagehost
 pub const KERNELS: str = "--kernels"
 
 /// Takes the switch out of the arguments, wherever it stands. The answer is the setting `jsjit.enabled` reads.
+/// The starter of a locked process passes its command line on as it was, so the switch is taken out there again.
 pub fn kernel_mode(mut args: Vec<str>) -> str needs { std.sys.Env } {
     if take_switch(mut args) { std.sys.Env.var("BLOOD_JS_JIT") ?? "" } else { "0" }
 }
@@ -22,6 +23,7 @@ priv fn take_switch(mut args: Vec<str>) -> bool {
 pub fn with_kernels<R>(mode: str, move io: net.Handle, body: (move net.Handle, mut Option<jsjit.Port>) -> R) -> R
     needs { jsjit.Native, std.tasks.Tasks, std.sys.Stdio } {
     if !jsjit.enabled(mode, 3) {
+        if mode != "0" { std.sys.Stdio.eprintln("kernels can't run here; the interpreter does their work") }
         let none: Option<jsjit.Port> = .None
         let r = body(move io, mut none)
         if move none is .Some(p) { p.close() }

@@ -42,6 +42,9 @@ pub fn Atoms.find(t: Atoms, name: str) -> Option<Atom> {
     if t.ids.get_view(name) is .Some(ix) { .Some(Atom { ix: ix.to_owned() }) } else { .None }
 }
 
+/// How many there are. New ones go to the end.
+pub fn Atoms.count(t: Atoms) -> u64 { t.names.len() }
+
 pub fn Atoms.text(t: Atoms, a: Atom) -> view str { t.names[a.ix] }
 
 test "known atoms keep their numbers and new ones are added once" {

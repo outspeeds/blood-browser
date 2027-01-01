@@ -1,0 +1,53 @@
+/// The mouse over the page, for the window: where it is and which cursor belongs there.
+namespace pagehost
+
+/// The mouse as the window last told it.
+pub struct Hand {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// It has been over the page.
+    here: bool = false
+    cursor: u32 = 0
+}
+
+/// Takes note of a request. Those that come from the mouse say where it is.
+pub fn Hand.follow(mut m: Hand, op: u32, x: f32, y: f32) {
+    if op is 2 | 3 | 4 { m.x = x; m.y = y; m.here = true }
+}
+
+/// The cursor for bits 8 to 15 of an answer's flags. `look` when the mouse or the page may have moved.
+pub fn Hand.shape(mut m: Hand, mut p: web.Page, look: bool) -> u32 {
+    if m.here && look && !(p.host.view.phase is .Empty | .Requested | .Failed) { m.cursor = spot(mut p, m.x, m.y).2 }
+    m.cursor << 8
+}
+
+/// The innermost document and element at a point of the view, and the cursor there.
+priv fn spot(mut p: web.Page, x: f32, y: f32) -> (u32, base.NodeId, u32) {
+    let at = base.Point { x, y }
+    let doc = p.top
+    let out = (doc, base.NO_NODE, 1u32)
+    for _ in 0..32 {
+        p.host.enter(doc)
+        let (n, shape) = web.cursor_at(mut p.host, at.x, at.y)
+        out = (doc, n, shape)
+        let .Some(d) = p.host.view.frames.lookup(n.ix) else { break }
+        let .Some(inner) = web.into_frame(mut p.host, n, at) else { break }
+        at = inner
+        doc = d
+    }
+    p.host.enter(p.top)
+    out
+}
+
+test "the cursor is asked for once the mouse is there, and kept until something moves" {
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { visuals: false, scripts: true, width: 300.0, height: 200.0 })
+    defer p.close()
+    let _ = p.set_content("<style>body{margin:0}</style><a href=/x>A link with words</a>", "https://a.test/")
+    let m = Hand {}
+    assert m.shape(mut p, true) == 0
+    m.follow(3, 20.0, 8.0)
+    assert m.shape(mut p, true) == 0x200
+    let _ = p.evaluate("document.querySelector('a').style.cursor='wait'")?
+    assert m.shape(mut p, false) == 0x200
+    assert m.shape(mut p, true) == 0x600
+}
