@@ -4,7 +4,7 @@ namespace web
 
 /// A piece of a match in one text node, in UTF-16 units.
 @derive(Copy)
-pub struct Found { pub node: base.NodeId, pub from: u32, pub to: u32 }
+pub struct Stretch { pub node: base.NodeId, pub from: u32, pub to: u32 }
 
 pub const MOST_FOUND: u64 = 10_000
 
@@ -27,8 +27,8 @@ priv fn text_shows(mut h: Host, n: base.NodeId) -> bool {
 }
 
 /// Every match in the page, in its order. Each has a piece for every text node it touches.
-pub fn Page.find_text(mut p: Page, text: str) -> Vec<Vec<Found>> {
-    let out: Vec<Vec<Found>> = []
+pub fn Page.find_text(mut p: Page, text: str) -> Vec<Vec<Stretch>> {
+    let out: Vec<Vec<Stretch>> = []
     let want: Vec<u32> = []
     for c in text.chars() {
         let x: u32 = plain_letter(0u32 + c)
@@ -46,11 +46,11 @@ pub fn Page.find_text(mut p: Page, text: str) -> Vec<Vec<Found>> {
         let same: u64 = 0
         while same < want.len() && list[i + same].kind is .Char && plain_letter(list[i + same].ch) == want[same] { same += 1 }
         if same < want.len() { i += 1; continue }
-        let pieces: Vec<Found> = []
+        let pieces: Vec<Stretch> = []
         for k in i..i + same {
             let s = list[k]
             let last = pieces.len()
-            if last > 0 && pieces[last - 1].node == s.at.node { pieces[last - 1].to = s.end.at } else { pieces.push(Found { node: s.at.node, from: s.at.at, to: s.end.at }) }
+            if last > 0 && pieces[last - 1].node == s.at.node { pieces[last - 1].to = s.end.at } else { pieces.push(Stretch { node: s.at.node, from: s.at.at, to: s.end.at }) }
         }
         if text_shows(mut p.host, pieces[0].node) { out.push(move pieces) }
         i += same
@@ -59,14 +59,14 @@ pub fn Page.find_text(mut p: Page, text: str) -> Vec<Vec<Found>> {
 }
 
 /// Where a match stands in the view, when it shows at all.
-pub fn Page.found_at(mut p: Page, found: Vec<Found>) -> Option<base.Rect> {
+pub fn Page.found_at(mut p: Page, found: Vec<Stretch>) -> Option<base.Rect> {
     if found.is_empty() || found[0].node.ix >= p.host.doc.nodes.len() { return .None }
     let all = text_rects(mut p.host, found[0].node, found[0].from, found[0].to)
     if all.is_empty() { .None } else { .Some(all[0]) }
 }
 
 /// Scroll until the match shows, with some room around it.
-pub fn Page.show_found(mut p: Page, found: Vec<Found>) {
+pub fn Page.show_found(mut p: Page, found: Vec<Stretch>) {
     if p.found_at(found).is_none() { return }
     let up = p.host.doc.at(found[0].node).parent
     scroll_to_show(mut p.host, up, .None, .Nearest, .Nearest, true, true)
@@ -79,7 +79,7 @@ pub fn Page.show_found(mut p: Page, found: Vec<Found>) {
 }
 
 /// Mark these matches, the one at `at` more strongly. None takes the marks away.
-pub fn Page.mark_found(mut p: Page, found: Vec<Vec<Found>>, at: u64) {
+pub fn Page.mark_found(mut p: Page, found: Vec<Vec<Stretch>>, at: u64) {
     let marks: Vec<(u32, u32, u32)> = []
     let now: u64 = std.u64.MAX
     for i in 0..found.len() {

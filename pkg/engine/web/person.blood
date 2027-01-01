@@ -1,0 +1,55 @@
+/// Questions that stop a script until the person answers: alert, confirm, prompt, and whether to leave.
+namespace web
+
+/// Where questions go while a script stands still. The answer comes back as a message from `net.WIRE`: a byte
+/// 1 for yes or 0 for no, then what was typed.
+pub fn Tools.hear(mut t: Tools, move tx: std.sync.Sink<Vec<u8>>) {
+    drop_sink(std.mem.replace(mut t.out, .Some(ToolSink { tx: ToolWriter { sink: move tx, queued: std.sync.Shared.new_atomic(0u32), relay: .None } })))
+}
+
+/// Ask, and wait as long as it takes. No when nobody can be asked.
+pub fn Host.ask_person(mut h: Host, kind: str, text: str, value: str) -> Dialog {
+    let d = Dialog { kind: base.own(kind), message: base.own(text), fallback: base.own(value) }
+    if !h.tools.person() || h.view.leaving { return d }
+    let from = frame_origin(h, h.at)
+    let question = "{\"kind\":\"$kind\",\"text\":${quoted(text)},\"value\":${quoted(value)},\"from\":${quoted(from)}}"
+    let sent = match h.tools.out { .Some(s) => s.tx.send(std.bytes.of_str(question)), .None => false }
+    if !sent { return d }
+    let began = now()
+    loop {
+        let .Some(ev) = h.io.next_until(now() + 3_600_000_000_000) else { continue }
+        match move ev {
+            .WsMessage { id, text: words, bytes } => {
+                if id != net.WIRE { h.backlog.push(.WsMessage { id, text: words, bytes: move bytes }); continue }
+                let all: [u8] = bytes
+                d.accepted = !all.is_empty() && all[0] == 1
+                if all.len() > 1 { d.text = std.text.from_utf8_lossy(all[1..]) }
+                break
+            }
+            other => h.backlog.push(move other)
+        }
+    }
+    // The time to think isn't the script's.
+    if h.deadline != 0 && h.deadline != std.u64.MAX { h.deadline += now() - began }
+    d
+}
+
+/// For a script's own question. Nothing when there is no person.
+priv fn script_asks(mut rt: js.Runtime, kind: str, text: str, value: str) -> Option<Dialog> {
+    if !rt.host.tools.person() || rt.host.tools.out.is_none() { return .None }
+    let d = rt.host.ask_person(kind, text, value)
+    rt.set_deadline(rt.host.deadline)
+    .Some(move d)
+}
+
+/// Whether the page may go: it can object once the person has done something in it.
+priv fn may_go(mut p: Page) -> bool {
+    if p.may_leave(p.host.at) || !p.host.view.ever_active || p.host.tools.out.is_none() { return true }
+    p.host.ask_person("leave", "", "").accepted
+}
+
+/// Which files a picker wants, as its `accept` says.
+pub fn Host.accepts(h: Host, doc: u32, node: base.NodeId) -> str {
+    if doc >= h.documents() || doc != h.at || node.ix >= h.doc.nodes.len() { return "" }
+    base.own(ha(h.doc, node, "accept"))
+}

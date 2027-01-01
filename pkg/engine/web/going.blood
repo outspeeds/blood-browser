@@ -104,8 +104,10 @@ priv fn offer_file(mut h: Host, head: net.Head) -> bool {
 }
 
 /// Like `goto`, without waiting for the answer: whoever pumps the page sees it come or fail.
-pub fn Page.set_out(mut p: Page, url: str) fails { LoadError } {
+/// With `sure` the page isn't asked whether it may go.
+pub fn Page.set_out(mut p: Page, url: str, sure: bool = true) fails { LoadError } {
     let target = absolute(url)?
+    if !sure && !(p.host.view.phase is .Empty | .Requested) && !may_go(mut p) { return }
     p.hops = 0
     p.host.view.arrival = .Auto
     if can_wait(p, target) { start_going(mut p, target, NavigationSource {}, .None); return }

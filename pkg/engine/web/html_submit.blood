@@ -264,7 +264,7 @@ priv fn submit_form(mut rt: js.Runtime, form: base.NodeId, button: base.NodeId, 
         if take_activation(mut rt.host) { open_apart(mut rt.host, req.url, false, "", false, req.referer_policy) } else { popup_stopped(mut rt.host, req.url) }
         return
     }
-    let popup = rt.host.tools.out.is_some() && submit_setting(rt.host.doc, form, button, "target") == "_blank"
+    let popup = rt.host.tools.out.is_some() && !rt.host.tools.person() && submit_setting(rt.host.doc, form, button, "target") == "_blank"
     let frame = form_frame(rt.host,form,button)
     // Check after formdata and any navigate handlers, which can add policies.
     if !popup && frame == NO_SLOT && !nav_off(rt) && nav_object(rt).is_some() {

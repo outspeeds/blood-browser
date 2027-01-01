@@ -371,7 +371,7 @@ priv fn picker(mut rt: js.Runtime, this: base.NodeId) fails { js.Throw } {
     if control_disabled(rt.host.doc, this) || has_html(rt.host.doc, this, "readonly") { fail html_error(mut rt, "InvalidStateError") }
     if !take_activation(mut rt.host) { fail html_error(mut rt, "NotAllowedError") }
     // Only a file chooser is something we have.
-    if input_type(rt.host.doc, this) == "file" && rt.host.tools.on {
+    if input_type(rt.host.doc, this) == "file" && rt.host.tools.opens_tabs() {
         let many = rt.host.doc.has_attr(this, base.atom.MULTIPLE)
         let doc = rt.host.at
         rt.host.tools.events.push(.Chooser { doc, node: this, many })

@@ -32,7 +32,7 @@ pub fn main() -> u8 {
         }
         if args.len() > 0 && args[0] == "serve" {
             if std.os.target() is .Windows { let _ = Windows.go_first() }
-            return net.with_io(config, { move io => tab(move io) ?? 1 })
+            return net.with_io(config, { move io => attended(move io) ?? 1 })
         }
         if args.len() == 3 && args[0] == "probe" {
             let url = args[1].clone()
@@ -119,9 +119,8 @@ priv fn probe(move io: net.Handle, url: str, out: str) -> u8 needs { std.sys.Std
 /// Does what the window asks for. Opening a page can fail with something to tell the user.
 priv fn obey(mut p: web.Page, r: Request) fails { web.LoadError } {
     match r.op {
-        OPEN => p.set_out(r.text)?
-        RELOAD => p.set_out(p.loaded().url.clone())?
-        KEEP => p.host.take_kept(std.json.decode<web.Kept>(r.text) ?? return)
+        OPEN => p.set_out(r.text, r.amount == 1)?
+        RELOAD => p.set_out(p.loaded().url.clone(), r.amount == 1)?
         BACK | FORWARD => {
             p.host.travel(p.host.window_of(p.top), if r.op == BACK { -1 } else { 1 })
             p.make_journeys()
@@ -144,12 +143,13 @@ priv fn obey(mut p: web.Page, r: Request) fails { web.LoadError } {
 }
 
 /// One page, from its first request until the window is gone.
-priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn tab(move io: net.Handle, line: Line) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     let p = web.Page.open(move io, web.PageOptions { scripts: true, visuals: true, observe_wait: true })
     defer p.close()
     let easel = Easel {}
     let daily = Daily.start(mut p)
-    while next_request()? is .Some(r) {
+    p.host.tools.hear(line.asks.sink())
+    while line.next()? is .Some(r) {
         p.host.deadline = web.deadline_in(30_000)
         easel.fit(mut p, r)
         let why = ""
@@ -157,10 +157,7 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.I
         if r.op is OPEN | RELOAD { daily.opening = true }
         let did = try { obey(mut p, r)? }
         if did is .Err(e) { if r.op is OPEN | RELOAD { why = e.message.clone() } }
-        if r.op == FETCH { daily.fetch(mut p, r.text) }
-        if r.op == STOP { if r.text.is_empty() { p.stop() } else { daily.stop(mut p, r.text) } }
-        if r.op == FIND { daily.find(mut p, r.text, r.amount) }
-        if r.op == CAN { daily.say("can", "{\"ops\":\"$OPS\"}") }
+        daily.obey(mut p, r, line)
         // The user's own doings are answered before the page's work goes on.
         let end = web.deadline_in(if r.op == IDLE && !easel.hurries { 12 } else { 3 })
         let ran = false
@@ -178,6 +175,8 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.I
             }
         }
         daily.listen(mut p, ran)
+        // A question came and the person went elsewhere instead: that is answered, and not this.
+        if line.skips() { easel.board.forget(); easel.prints.clear(); continue }
         // One note at a time, in the place of an error. The page's own error comes again with the next answer.
         let note: Option<str> = if did is .Ok(_) { daily.next() } else { .None }
         if note is .Some(n) { why = n.clone() }
@@ -187,6 +186,7 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.I
             back: at > 0, forward: at + 1 < entries.len(), loading: p.host.view.phase is .Requested | .Loading | .Interactive || p.host.going().is_some()
             more: easel.hurries || daily.hurries() || daily.waits(p), taken: easel.parts.taken || easel.parts.whole, fresh: scene.fresh
         }
+        line.keep(words_of(Scene { w: scene.w, h: scene.h, y: scene.y, room: scene.room, rows: scene.rows, kept: scene.kept }, Flags { more: false, fresh: false, ..flags }, easel.parts, Vec.filled<bool>(easel.parts.parts.len(), false), r.scale, address, p.title(), ""))
         if scene.w == 0 {
             let none = web.Parts {}
             send(words_of(scene, flags, none, [], r.scale, address, p.title(), why), scene, none, [])?

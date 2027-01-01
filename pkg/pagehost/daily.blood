@@ -11,7 +11,7 @@ namespace pagehost
 /// Which requests besides the first ones does this engine know?
 pub const CAN: u32 = 50
 /// Their numbers. Whoever adds one adds it here.
-pub const OPS: str = "50 51 55 56 92"
+pub const OPS: str = "50 51 55 56 90 91 92"
 /// Find the text in the page, or stop when there is none: the amount is 0 to start, 1 for the next match and
 /// -1 for the one before. The note `found` {"at","of"} counts from 1.
 pub const FIND: u32 = 51
@@ -38,6 +38,9 @@ pub struct Daily {
     /// What was found last, and which of it is shown.
     at: u64 = 0
     saves: Vec<Save> = []
+    picks: Vec<Picking> = []
+    /// The next picker's number. The questions of ask.blood have the odd ones.
+    serial: u32 = 2
     /// Files that a page made itself, by address: it may take them back before the window asks.
     made: Vec<(str, Vec<u8>)> = []
     /// The icon's address, its request, and what came of it.
@@ -66,6 +69,16 @@ pub struct Save {
     why: str = ""
     told_ns: u64 = 0
 }
+
+/// A file picker that waits for its files.
+pub struct Picking { id: u32, doc: u32, node: base.NodeId, files: Vec<web.Upload> = [], unfinished: bool = false }
+
+@derive(std.Json)
+priv struct FilePart { id: u32, name: str, data: str, last: bool }
+
+/// A file's content for the picker, in order: {"id","name","data","last"}, base64 of at most 512 KB each.
+/// `ANSWER` ends the picker.
+pub const FILE: u32 = 91
 
 const PIECE: u64 = 524_288
 const LARGEST_ICON: u64 = 2_000_000
@@ -211,6 +224,14 @@ fn Daily.address(d: Daily, p: web.Page) -> str {
 /// Collect what the page wants of the window.
 fn Daily.listen(mut d: Daily, mut p: web.Page, ran: bool) {
     d.look_after(mut p, ran)
+    for e in std.mem.take(mut p.host.tools.events) {
+        if e is .Chooser { doc, node, many } {
+            let accept = p.host.accepts(doc, node)
+            d.say("ask", "{\"id\":${d.serial},\"kind\":\"file\",\"text\":\"\",\"value\":\"\",\"from\":\"\",\"accept\":${std.json.encode<str>(accept)},\"many\":$many}")
+            d.picks.push(Picking { id: d.serial, doc, node })
+            d.serial += 2
+        }
+    }
     if ran { d.icon_due = true }
     if d.icon_due && std.perf.now_ns() > d.icon_ns {
         d.icon_due = false
@@ -261,6 +282,44 @@ priv fn Daily.look_after(mut d: Daily, mut p: web.Page, ran: bool) {
     d.look_ns = now + LOOK_NS
     if p.host.take_changes() is .Some(k) { d.say("keep", std.json.encode(k)) }
     p.host.ask_cookies()
+}
+
+/// The requests that are for this file.
+fn Daily.obey(mut d: Daily, mut p: web.Page, r: Request, line: Line) {
+    while move line.later.try_recv() is .Ok(x) { d.do_one(mut p, x) }
+    d.do_one(mut p, r)
+}
+
+priv fn Daily.do_one(mut d: Daily, mut p: web.Page, r: Request) {
+    match r.op {
+        CAN => d.say("can", "{\"ops\":\"$OPS\"}")
+        FIND => d.find(mut p, r.text, r.amount)
+        FETCH => d.fetch(mut p, r.text)
+        STOP => if r.text.is_empty() { p.stop() } else { d.stop(mut p, r.text) }
+        KEEP => if std.json.decode<web.Kept>(r.text) is .Ok(k) { p.host.take_kept(k) }
+        FILE => {
+            let x = std.json.decode<FilePart>(r.text) ?? return
+            let i = d.picks.find_index({ k => k.id == x.id }) ?? return
+            let data = std.enc.base64_decode_vec(x.data, .Standard) ?? return
+            let n = d.picks[i].files.len()
+            if n > 0 && d.picks[i].unfinished { d.picks[i].files[n - 1].data.push_bytes(data) }
+            else { d.picks[i].files.push(web.Upload { name: net.own(x.name), mime: kind_of(x.name), data: move data }) }
+            d.picks[i].unfinished = !x.last
+        }
+        ANSWER => if std.json.decode<Answered>(r.text) is .Ok(a) { d.picked(mut p, a) }
+        _ => ()
+    }
+}
+
+/// The person chose files, or none.
+fn Daily.picked(mut d: Daily, mut p: web.Page, a: Answered) {
+    let i = d.picks.find_index({ k => k.id == a.id }) ?? return
+    let .Ok(k) = try d.picks.remove(i) else { return }
+    if k.doc >= p.host.documents() { return }
+    if p.open_heap(k.doc) is .Some(heap) {
+        if a.yes && !k.files.is_empty() { let _ = web.user_files(mut p.runtimes[heap.ix], k.node, k.files.clone()) } else { web.user_cancel(mut p.runtimes[heap.ix], k.node) }
+        p.close_heap(heap)
+    }
 }
 
 /// Show a match and mark all of them. The page can have changed, so it is searched again each time.
