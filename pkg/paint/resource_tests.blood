@@ -76,7 +76,7 @@ test "a mask on a group covers all of it, also left of and above its origin" {
         let mask = element(mut d,svg,"mask",[("id","cut")])
         let _ = element(mut d,mask,"rect",[("x","-32"),("y","-20"),("width","64"),("height","40"),("fill","white")])
         let _ = element(mut d,mask,"rect",[("x","-2"),("y","-20"),("width","4"),("height","40")])
-        let outer = element(mut d,svg,"g",[("transform",place)])
+        let outer = element(mut d,svg,"g",[("transform",base.own(place))])
         let group = element(mut d,outer,"g",[("mask","url(#cut)")])
         let _ = element(mut d,group,"rect",[("id","one"),("x","-28"),("y","-16"),("width","56"),("height","8"),("fill","red")])
         let _ = element(mut d,group,"use",[("href","#one"),("y","24")])
