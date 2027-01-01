@@ -951,7 +951,8 @@ pub fn Engine.restyle(mut e: Engine, mut doc: dom.Document, mut styles: Styles) 
     // The prints don't say in which order the sheets are, and one that comes back can have another place.
     // Rules kept for animations go by the number of their sheet, which may be another one now.
     if from_sheets { styles.made.clear(); styles.made_whole.clear(); styles.base_prints.clear(); styles.hits_of.clear() }
-    let known = logged || (inline && !from_sheets)
+    // Without the log nobody knows what `[style*=x]` said before.
+    let known = logged || (inline && !from_sheets && !e.asked.contains(hash_lower("style")))
     let plan = if !known {
         // Something changed and nobody wrote down what.
         let whole = Plan { all:true,everywhere:true,why:W_UNLOGGED }

@@ -326,7 +326,7 @@ priv fn class_escapes(m:Escapes, a:str, b:str) -> bool {
 
 priv fn stays_inside(e:Engine, d:dom.Document, n:base.NodeId, name:base.Atom, old:Option<str>) -> bool {
     let m = e.escapes
-    if name == base.atom.STYLE { return !m.style }
+    if name == base.atom.STYLE { return !m.style || !answers_differ(e,d,n,name,old) }
     if name == base.atom.ID {
         if m.all_ids { return false }
         if old is .Some(id) && may_escape(m,id) { return false }

@@ -607,6 +607,7 @@ test "a class that no question about the class attribute is about restyles its o
     main:has([class$="_open"]) p { height:9px }
     [data-kind="big"] p { margin-left:4px }
     [type="x"] p { padding-left:6px }
+    main:has([style*="display: none"]) p { min-width:3px }
     input:checked + p { top:1px }
     ""","")])
     let st = e.style_all(mut d)
@@ -615,6 +616,7 @@ test "a class that no question about the class attribute is about restyles its o
     let kind = d.atoms.intern("data-kind")
     d.set_attr(a,base.atom.CLASS,"zone zone-1-observer")
     d.set_attr(a,kind,"small")
+    d.set_attr(a,base.atom.STYLE,"top:3px")
     e.restyle(mut d,mut st)
     let (_,tally) = e.explain(mut st)
     let sum:u64 = 0
@@ -644,4 +646,12 @@ test "a class that no question about the class attribute is about restyles its o
     d.set_attr(a,kind,"small")
     e.restyle(mut d,mut st)
     assert computed_text(st,first,.None,"margin-left") == "0px"
+    d.changes.clear()
+    d.set_attr(b,base.atom.STYLE,"display: none")
+    e.restyle(mut d,mut st)
+    assert computed_text(st,first,.None,"min-width") == "3px"
+    d.changes.clear()
+    d.set_attr(b,base.atom.STYLE,"top:0")
+    e.restyle(mut d,mut st)
+    assert computed_text(st,first,.None,"min-width") != "3px"
 }
