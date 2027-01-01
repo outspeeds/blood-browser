@@ -127,7 +127,8 @@ test "a note takes its place in an answer that is done already" {
 
 /// What a chosen file is, by its name. Empty when that says nothing.
 fn kind_of(name: str) -> str {
-    match std.text.ascii_lower_str(name[(name.rfind(".") ?? name.len())..]) {
+    let ending = base.own(std.text.ascii_lower_str(base.own(name[(name.rfind(".") ?? name.len())..])))
+    match ending {
         ".png" => "image/png", ".jpg" | ".jpeg" => "image/jpeg", ".gif" => "image/gif", ".webp" => "image/webp", ".svg" => "image/svg+xml", ".avif" => "image/avif"
         ".txt" | ".log" => "text/plain", ".html" | ".htm" => "text/html", ".csv" => "text/csv", ".xml" => "text/xml", ".js" => "text/javascript", ".css" => "text/css"
         ".json" => "application/json", ".pdf" => "application/pdf", ".zip" => "application/zip"

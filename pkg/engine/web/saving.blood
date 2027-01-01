@@ -30,7 +30,7 @@ pub fn file_name(head: net.Head, url: str, hint: str = "") -> str {
 priv fn named_by(how: str) -> str {
     let plain = ""
     let rest = base.own(how)
-    while rest.find(";") is .Some(at) {
+    while (try rest.find(";")) is .Ok(at) {
         rest = base.own(rest[at + 1..].trim())
         let eq = rest.find("=") ?? break
         let key = lower(rest[..eq].trim())
