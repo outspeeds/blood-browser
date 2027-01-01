@@ -28,6 +28,7 @@ pub fn files_of(args: Vec<str>) -> (str, str) {
     if args.len() == 3 && args[0] == "probe" { return (args[2].clone(), "") }
     if args.len() == 5 && args[0] == "load" { return (args[4].clone(), "") }
     if args.len() == 3 && args[0] == "serve" && args[1] == "--block" { return ("", args[2].clone()) }
+    if args.len() == 3 && args[0] == "survey" { return ("", args[2].clone()) }
     ("", "")
 }
 
@@ -47,7 +48,7 @@ pub fn lock(mut args: Vec<str>) -> Option<u8> needs { Lock } {
             return .None
         }
         if args[0] == "probe-sandbox" { return .Some(Lock.probe().to_u8()) }
-        if args[0] is "serve" | "probe" | "load" | "trace" {
+        if args[0] is "serve" | "probe" | "load" | "trace" | "survey" {
             let (out, list) = files_of(args)
             let code = Lock.run(std.bytes.of_str(out), std.bytes.of_str(list))
             return .Some(if code < 0 { 3 } else { code.to_u8() })
@@ -140,6 +141,7 @@ test "a private address is explained" {
 test "only the starter opens the files of a command" {
     assert files_of(["probe", "https://a.test/", "a.png"]) == ("a.png", "")
     assert files_of(["serve", "--block", "ads.txt"]) == ("", "ads.txt")
+    assert files_of(["survey", "https://a.test/", "facts.js"]) == ("", "facts.js")
     assert files_of(["serve"]) == ("", "")
     assert files_of(["load", "https://a.test/", "1100", "lists.bin", "a.png"]) == ("a.png", "")
 }

@@ -40,9 +40,25 @@ pub fn main() -> u8 {
             config.trace_transport = true
             return with_io(config, { move io => load_report(move io, url) })
         }
-        std.sys.Stdio.eprintln("usage: pagehost [--kernels] serve [--block FILE] | pagehost probe URL OUT.png | pagehost trace URL | pagehost keep FOLDER | pagehost probe-sandbox")
+        if (args.len() == 2 || args.len() == 3) && args[0] == "survey" {
+            let url = args[1].clone()
+            let script = ""
+            if args.len() == 3 {
+                match block_list(args[2]) {
+                    .Some(text) => script = move text
+                    .None => { std.sys.Stdio.eprintln("can't read the script"); return 2 }
+                }
+            }
+            return with_io(config, { move io => survey(move io, url, script) })
+        }
+        std.sys.Stdio.eprintln("usage: pagehost [--kernels] serve [--block FILE] | pagehost probe URL OUT.png | pagehost trace URL | pagehost survey URL [SCRIPT.js] | pagehost keep FOLDER | pagehost probe-sandbox")
         2
     }
+}
+
+/// A page that a person uses: its scripts go on for as long as it's open, and may fill more memory than a service allows.
+pub fn person() -> web.PageOptions {
+    web.PageOptions { scripts: true, visuals: true, observe_wait: true, settle_ms: 0, live: true, memory_limit: js.MAX_PAGE_LIMIT }
 }
 
 priv fn ms(ns: u64) -> str { "${(ns / 10_000).to_f64() / 100.0}" }
@@ -67,7 +83,7 @@ pub fn hosts_in(list: str) -> Vec<str> {
 
 /// What a window would do: open, wait, draw, then scroll and draw again. Returns 1 if nothing was drawn.
 priv fn probe(move io: net.Handle, mut port: Option<jsjit.Port>, url: str, out: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
-    let page = web.Page.open(move io, web.PageOptions { scripts: true, visuals: true, observe_wait: true })
+    let page = web.Page.open(move io, person())
     defer page.close()
     page.host.attach_jit(std.mem.replace(mut port, .None))
     let t = std.perf.now_ns()
@@ -143,7 +159,7 @@ priv fn obey(mut p: web.Page, r: Request) fails { web.LoadError } {
 
 /// One page, from its first request until the window is gone.
 priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>, line: Line) -> u8 needs { std.sys.Stdio, Pipe } fails { std.sys.IoError } {
-    let p = web.Page.open(move io, web.PageOptions { scripts: true, visuals: true, observe_wait: true, live: true })
+    let p = web.Page.open(move io, person())
     defer p.close()
     p.host.attach_jit(std.mem.replace(mut port, .None))
     prepare(mut p)

@@ -74,7 +74,7 @@ jobs:
           grep -E "Elapsed|Maximum resident" "$RUNNER_TEMP/time.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Link pagehost.exe
         env: # Twice the time to link, for the builds that people get.
-          LTO: ${{ (github.ref_name == 'desktop' || github.ref_name == 'work/next' || github.ref_name == 'work/ready') && 'thin' || '' }}
+          LTO: ${{ (github.ref_name == 'desktop' || github.ref_name == 'work/next' || startsWith(github.ref_name, 'work/ready')) && 'thin' || '' }}
         run: |
           JOBS=4 bash apps/desktop/build-x64.sh "$RUNNER_TEMP/ir" "$RUNNER_TEMP/pagehost.exe"
           ls -l "$RUNNER_TEMP/pagehost.exe" | tee -a "$GITHUB_STEP_SUMMARY"

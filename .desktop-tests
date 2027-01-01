@@ -21,4 +21,8 @@ pkg/fonts/windows_tests.blood
 pkg/fonts/plan_tests.blood
 pkg/css/sheet_tests.blood
 pkg/layout/grid_limits_tests.blood
+pkg/css/invalidate_tests.blood
 pkg/paint/render_tests.blood
+pkg/engine/web/webapi_tests.blood
+pkg/engine/web/settle_tests.blood
+pkg/engine/web/csp_nonce_tests.blood
