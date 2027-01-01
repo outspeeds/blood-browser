@@ -156,6 +156,7 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.I
         if r.op is CLICK | PRESS { p.user_gesture() }
         let did = try { obey(mut p, r)? }
         if did is .Err(e) { if r.op is OPEN | RELOAD { why = e.message.clone() } }
+        if r.op == FIND { daily.find(mut p, r.text, r.amount) }
         if r.op == CAN { daily.say("can", "{\"ops\":\"$OPS\"}") }
         // The user's own doings are answered before the page's work goes on.
         let end = web.deadline_in(if r.op == IDLE && !easel.hurries { 12 } else { 3 })

@@ -9,7 +9,10 @@ namespace pagehost
 /// Which requests besides the first ones does this engine know?
 pub const CAN: u32 = 50
 /// Their numbers. Whoever adds one adds it here.
-pub const OPS: str = "50 92"
+pub const OPS: str = "50 51 92"
+/// Find the text in the page, or stop when there is none: the amount is 0 to start, 1 for the next match and
+/// -1 for the one before. The note `found` {"at","of"} counts from 1.
+pub const FIND: u32 = 51
 /// What the keeper (keep.blood) has of a site, as JSON.
 pub const KEEP: u32 = 92
 
@@ -24,6 +27,8 @@ pub struct Daily {
     /// When to look for changes again, and how often before resting.
     look_ns: u64 = 0
     looks: u32 = 0
+    /// What was found last, and which of it is shown.
+    at: u64 = 0
 }
 
 const LOOK_NS: u64 = 400_000_000
@@ -76,6 +81,25 @@ priv fn Daily.look_after(mut d: Daily, mut p: web.Page, ran: bool) {
     p.host.ask_cookies()
 }
 
+/// Show a match and mark all of them. The page can have changed, so it is searched again each time.
+fn Daily.find(mut d: Daily, mut p: web.Page, text: str, step: i32) {
+    let all = p.find_text(text)
+    let of = all.len()
+    if of == 0 {
+        d.at = 0
+        p.mark_found([], 0)
+        d.say("found", "{\"at\":0,\"of\":0}")
+        return
+    }
+    if step == 0 {
+        // The first one from here on, as the eye goes.
+        d.at = all.find_index({ m => p.found_at(m) is .Some(r) && r.y >= 0.0 }) ?? 0
+    } else if step > 0 { d.at = if d.at + 1 < of { d.at + 1 } else { 0 } } else { d.at = if d.at > 0 && d.at <= of { d.at - 1 } else { of - 1 } }
+    p.mark_found(all, d.at)
+    p.show_found(all[d.at])
+    d.say("found", "{\"at\":${d.at + 1},\"of\":$of}")
+}
+
 priv fn heard(mut p: web.Page, mut d: Daily) -> str {
     d.listen(mut p, true)
     let out = std.mem.take(mut d.notes)
@@ -122,4 +146,32 @@ test "notes wait for their turn" {
     assert d.next() == .Some("\u{1}can\n{}") && d.notes.len() == 1
     let _ = d.next()
     assert d.next().is_none()
+}
+
+test "find counts, steps and goes around" {
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { width: 400.0, height: 300.0, scripts: true, visuals: true })
+    defer p.close()
+    let d = Daily {}
+    let _ = p.set_content("<p>One <b>f</b>ish, two  FISH<p>fi<p>sh<p style='display:none'>fish<p style='visibility:hidden'>fish<div style='height:2000px'></div><p>red fish", "https://a.test/")
+    let steps: Vec<(str, i32)> = [("fish", 0), ("fish", 1), ("fish", 1), ("fish", 1), ("fish", -1), ("two fish", 0), ("cat", 0), ("", 0)]
+    let said: Vec<str> = []
+    for s in steps { d.find(mut p, s.0, s.1); said.push(d.next() ?? "") }
+    assert std.text.join(said, "").replace("\u{1}found\n", "").replace("\"", "") == "{at:1,of:3}{at:2,of:3}{at:3,of:3}{at:1,of:3}{at:3,of:3}{at:1,of:1}{at:0,of:0}{at:0,of:0}"
+    d.find(mut p, "red", 0)
+    assert p.host.view.scroll.y > 1500.0
+    d.find(mut p, "ONE", 0)
+    assert p.host.view.scroll.y < 100.0
+}
+
+test "a mark shows behind the text" {
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { width: 200.0, height: 60.0, scripts: true, visuals: true })
+    defer p.close()
+    let d = Daily {}
+    let _ = p.set_content("<body style='margin:0'><p style='margin:0;font-size:30px'>mmmm", "https://a.test/")
+    let plain = p.screenshot(web.ShotOptions {})?
+    d.find(mut p, "mm", 0)
+    let marked = p.screenshot(web.ShotOptions {})?
+    d.find(mut p, "", 0)
+    let after = p.screenshot(web.ShotOptions {})?
+    assert marked.px != plain.px && after.px == plain.px
 }

@@ -1,0 +1,94 @@
+/// Find in page: where a text stands on the page, and its marks. Text is compared as it is shown, across
+/// bold words and links but not from one block to the next, and without regard to case.
+namespace web
+
+/// A piece of a match in one text node, in UTF-16 units.
+@derive(Copy)
+pub struct Found { pub node: base.NodeId, pub from: u32, pub to: u32 }
+
+pub const MOST_FOUND: u64 = 10_000
+
+/// A letter without its case, for the alphabets where that is one letter for another.
+pub fn plain_letter(c: u32) -> u32 {
+    if c < 128 { return if c >= 65 && c <= 90 { c + 32 } else { c } }
+    if c == 0xa0 { return 32 }
+    if c == 0x2018 || c == 0x2019 { return 39 }
+    if c == 0x201c || c == 0x201d { return 34 }
+    if c >= 0xc0 && c <= 0xde && c != 0xd7 || c >= 0x391 && c <= 0x3a9 || c >= 0x410 && c <= 0x42f { return c + 32 }
+    if c >= 0x400 && c <= 0x40f { return c + 80 }
+    if (c >= 0x100 && c <= 0x137 && c != 0x130 || c >= 0x14a && c <= 0x177) && c % 2 == 0 { return c + 1 }
+    if c >= 0x139 && c <= 0x148 && c % 2 == 1 { return c + 1 }
+    c
+}
+
+priv fn text_shows(mut h: Host, n: base.NodeId) -> bool {
+    let id = style_of(h, h.doc.at(n).parent)
+    id == css.NO_STYLE || h.view.styles.texts[h.view.styles.pool[id].text].visibility is .Visible
+}
+
+/// Every match in the page, in its order. Each has a piece for every text node it touches.
+pub fn Page.find_text(mut p: Page, text: str) -> Vec<Vec<Found>> {
+    let out: Vec<Vec<Found>> = []
+    let want: Vec<u32> = []
+    for c in text.chars() {
+        let x: u32 = plain_letter(0u32 + c)
+        // White space shows as one space.
+        if x == 32 && !want.is_empty() && want[want.len() - 1] == 32 { continue }
+        want.push(x)
+    }
+    if want.is_empty() || p.host.view.phase is .Empty | .Requested | .Failed { return out }
+    let top = p.host.doc.find(p.host.doc.root, base.atom.BODY)
+    if top.is_none() { return out }
+    let spots = caret_spots(mut p.host, top)
+    let list: [Spot] = spots.list
+    let i: u64 = 0
+    while i + want.len() <= list.len() && out.len() < MOST_FOUND {
+        let same: u64 = 0
+        while same < want.len() && list[i + same].kind is .Char && plain_letter(list[i + same].ch) == want[same] { same += 1 }
+        if same < want.len() { i += 1; continue }
+        let pieces: Vec<Found> = []
+        for k in i..i + same {
+            let s = list[k]
+            let last = pieces.len()
+            if last > 0 && pieces[last - 1].node == s.at.node { pieces[last - 1].to = s.end.at } else { pieces.push(Found { node: s.at.node, from: s.at.at, to: s.end.at }) }
+        }
+        if text_shows(mut p.host, pieces[0].node) { out.push(move pieces) }
+        i += same
+    }
+    out
+}
+
+/// Where a match stands in the view, when it shows at all.
+pub fn Page.found_at(mut p: Page, found: Vec<Found>) -> Option<base.Rect> {
+    if found.is_empty() || found[0].node.ix >= p.host.doc.nodes.len() { return .None }
+    let all = text_rects(mut p.host, found[0].node, found[0].from, found[0].to)
+    if all.is_empty() { .None } else { .Some(all[0]) }
+}
+
+/// Scroll until the match shows, with some room around it.
+pub fn Page.show_found(mut p: Page, found: Vec<Found>) {
+    if p.found_at(found).is_none() { return }
+    let up = p.host.doc.at(found[0].node).parent
+    scroll_to_show(mut p.host, up, .None, .Nearest, .Nearest, true, true)
+    let .Some(r) = p.found_at(found) else { return }
+    let size = p.host.view.size
+    let to = p.host.view.scroll
+    if r.y < 0.0 || r.y + r.h > size.h * 0.9 { to.y += r.y - size.h * 0.35 }
+    if r.x < 0.0 || r.x + r.w > size.w { to.x += r.x - size.w * 0.35 }
+    let _ = scroll_to(mut p.host, .Viewport, to)
+}
+
+/// Mark these matches, the one at `at` more strongly. None takes the marks away.
+pub fn Page.mark_found(mut p: Page, found: Vec<Vec<Found>>, at: u64) {
+    let marks: Vec<(u32, u32, u32)> = []
+    let now: u64 = std.u64.MAX
+    for i in 0..found.len() {
+        if i == at { now = marks.len() }
+        for f in found[i] {
+            if f.node.ix >= p.host.doc.nodes.len() { continue }
+            let text: view str = p.host.doc.at(f.node).text
+            marks.push((f.node.ix, unit_to_byte(text, f.from).to_u32(), unit_to_byte(text, f.to).to_u32()))
+        }
+    }
+    p.host.paint_cache.mark(marks, now)
+}
