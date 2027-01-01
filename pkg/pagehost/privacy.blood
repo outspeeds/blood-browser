@@ -23,7 +23,7 @@ pub fn Shielding.look(mut s: Shielding, mut p: web.Page) -> bool {
 pub fn Shielding.flags(s: Shielding) -> u32 { std.num.min(s.stopped, 65_535) << 16 }
 
 /// `pagehost lists OUT IN...`
-priv fn compile_lists(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+priv fn compile_lists(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, Lock } {
     let texts: Vec<str> = []
     for path in args[2..] {
         let read = try std.sys.Fs.read(path)
@@ -34,6 +34,8 @@ priv fn compile_lists(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } 
     }
     let (out, n) = net.compile_filters(texts)
     if (try std.sys.Fs.write_atomic(args[1], out.view_of())) is .Err(_) { std.sys.Stdio.eprintln("can't write ${args[1]}"); return 1 }
+    // A new file is closed to locked pages until this.
+    if std.os.target() is .Windows { let _ = Lock.share(std.bytes.of_str(args[1])) }
     std.sys.Stdio.eprintln("${n.hosts} hosts, ${n.rules} rules, ${n.hides} hidden parts, ${n.skipped} skipped, ${out.len()} bytes")
     0
 }
@@ -62,5 +64,5 @@ priv fn measure(move io: net.Handle, args: Vec<str>) -> u8 needs { std.sys.Stdio
     let .Ok(b) = move shot else { return 1 }
     let made = try { image.png_encode(image.Image { w: b.w, h: b.h, pixels: b.px.clone() })? }
     let .Ok(bytes) = move made else { return 1 }
-    if (try std.sys.Fs.write(args[4], bytes)) is .Err(_) { 1 } else { 0 }
+    if save_picture(args[4], bytes) { 0 } else { 1 }
 }

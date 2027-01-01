@@ -5,3 +5,5 @@ pkg/netio/policy_tests.blood
 pkg/netio/jar_tests.blood
 pkg/netio/headers_tests.blood
 pkg/engine/web/shield.blood
+pkg/raster
+pkg/paint

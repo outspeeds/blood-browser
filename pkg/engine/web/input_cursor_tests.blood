@@ -11,8 +11,8 @@ test "the cursor for links, text, fields and what sets its own" {
         "<label>A label of a field</label>", "<div style='cursor:not-allowed;width:200px;height:20px'></div>"
         "<div contenteditable style='width:200px;height:20px'></div>", "<a href=/x style='cursor:auto'>A link that is text</a>"
         "<a>No link at all here</a>", "<textarea style='resize:none;width:200px;height:20px'></textarea>"]
-    let body = "<style>body{margin:0}p{position:absolute;left:0;margin:0;height:30px;width:400px}</style>"
-    for i in 0..rows.len() { body.push("<p style='top:${i * 40}px'>${rows[i]}</p>") }
+    let body = "<style>body{margin:0}section{position:absolute;left:0;margin:0;height:30px;width:400px}</style>"
+    for i in 0..rows.len() { body.push("<section style='top:${i * 40}px'>${rows[i]}</section>") }
     let _ = p.set_content(body, "https://events.test/")
     let got: Vec<u32> = []
     for i in 0..rows.len() { got.push(shape_at(mut p, 20.0, (i * 40).to_f32() + 10.0)) }
