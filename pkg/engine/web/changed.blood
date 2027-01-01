@@ -60,7 +60,7 @@ priv fn moved_places(mut h: Host, mut seen: Watched, mut out: Vec<Change>) -> bo
     let placed = true
     for i in 0..nodes.len() {
         let n = nodes[i]
-        let area = if boxes[i] == layout.NONE && is_hidden(h, n) { .Some(base.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }) } else { areas[i] }
+        let area: Option<base.Rect> = if boxes[i] == layout.NONE && is_hidden(h, n) { .Some(base.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }) } else { areas[i] }
         if area is .Some(r) { inks.insert(n, r) }
         if !(moved.lookup(n) ?? true) { continue }
         if area is .Some(now) && seen.inks.lookup(n) is .Some(was) {

@@ -425,7 +425,13 @@ priv fn measure_ink(tree: layout.Tree, st: css.Styles, mut sc: Scene) {
                 } else { reach = map_rect(box_transform(st,s,r),reach) }
             }
         }
-        if separate { for c in sc.items[k].kids { reach = reach.union(sc.items[c].reach) } }
+        if separate {
+            let m = flat_matrix(sc, k.to_u32())
+            for c in sc.items[k].kids {
+                let r = sc.items[c].reach
+                reach = reach.union(if r.is_empty() || sc.spatial.lookup(c).is_some() { r } else { map_rect(m, r) })
+            }
+        }
         sc.items[k].reach = reach
     }
 }
