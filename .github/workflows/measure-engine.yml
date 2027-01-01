@@ -1,0 +1,74 @@
+# Temporary: where the time and memory of an engine build go. Goes away when the answers are in.
+name: Measure engine build
+on:
+  push:
+    branches: [work/build]
+    paths: ['.github/workflows/measure-engine.yml']
+permissions:
+  contents: read
+concurrency:
+  group: measure-engine-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: x64 cold, os: ubuntu-24.04, kind: cold }
+          - { name: arm cold, os: ubuntu-24.04-arm, kind: cold }
+          - { name: x64 store, os: ubuntu-24.04, kind: store }
+          - { name: arm store, os: ubuntu-24.04-arm, kind: store }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install
+        run: |
+          lscpu | grep -E "Model name|^CPU\(s\)|Thread|L3"; df -h / /mnt; cat /sys/module/zswap/parameters/* || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld gcc-mingw-w64-x86-64 time zstd
+          packaging/ci/provision-compiler-memory.sh
+          echo 1 | sudo tee /sys/module/zswap/parameters/enabled
+          echo zstd | sudo tee /sys/module/zswap/parameters/compressor || true
+          echo 40 | sudo tee /sys/module/zswap/parameters/max_pool_percent || true
+          version=$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood)
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood-install.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
+          echo "56f2d69efbca86a911f67daf073b426152a68a7cae29757f5aa83f20b8008a10  $RUNNER_TEMP/blood-install.sh" | sha256sum -c -
+          sh "$RUNNER_TEMP/blood-install.sh" --version "$version"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Measure
+        env:
+          KIND: ${{ matrix.kind }}
+        run: |
+          blood pkg fetch
+          t=$RUNNER_TEMP
+          (while sleep 20; do echo "mem $(date +%T) $(free -m | awk '/Mem/{print "used",$3,"avail",$7} /Swap/{print "swap",$3}' | tr '\n' ' ')"; done) &
+          sampler=$!
+          run() { # label, command
+            echo "### $1"; shift
+            /usr/bin/time -f "### %e s, %U user, %S sys, %P, %M KB, %F major faults, exit %x" "$@" 2>&1 | tail -n 90 || true
+          }
+          ir() { mkdir -p "$t/$1"; run "$1" blood --self-profile build pagehost.main --emit-ir --target x86_64-pc-windows-msvc -o "$t/$1"; }
+          link() { run "link $1" env JOBS=4 bash apps/desktop/build-x64.sh "$t/$1" "$t/$1.exe"; }
+          same() { (cd "$t/$1" && sha256sum *.ll | sort) >"$t/a"; (cd "$t/$2" && sha256sum *.ll | sort) >"$t/b"; echo "### shards of $2 not in $1: $(cut -d' ' -f1 "$t/a" | sort >"$t/a1"; cut -d' ' -f1 "$t/b" | sort | comm -13 "$t/a1" - | wc -l) of $(wc -l <"$t/b")"; }
+          size() { du -sh .blood "$HOME/.blood" "$HOME/.cache" 2>/dev/null; du -h -d 3 .blood | sort -h | tail -12; }
+          if [ "$KIND" = cold ]; then
+            export BLOOD_QUERY_V2_COLD=1
+            ir cold; link cold
+          else
+            run check blood --self-profile check pagehost.main --all-errors --format=compact; size
+            ir full; size; link full
+            ir again; same full again
+            sed -i 's/t == "number" || t == "range" }/t == "number" || t == "range" || t == "measure" }/' pkg/engine/web/html_temporal.blood
+            run "check small" blood --self-profile check pagehost.main --all-errors --format=compact
+            ir small; same full small
+            git checkout -q . ; git checkout -q origin/work/paint -- pkg
+            ir paint; same full paint; size
+            run "pack" sh -c 'tar -cf - .blood | zstd -T0 -3 | wc -c'
+          fi
+          kill $sampler

@@ -1,10 +1,11 @@
 # The desktop browser's page host for Windows x64: cross-compiled on Linux, tried on Windows. Publishes nothing.
+# Put [check only] in the last commit's message to skip the build.
 name: Desktop engine
 on:
   workflow_dispatch:
   push:
     branches: [desktop, 'work/**']
-    paths: ['pkg/**', 'apps/desktop/**', 'packaging/windows/**', 'workspace.blood', 'package.lock', '.github/workflows/desktop-engine.yml']
+    paths: ['pkg/**', 'apps/desktop/**', 'packaging/windows/**', '.desktop-tests', 'workspace.blood', 'package.lock', '.github/workflows/desktop-engine.yml']
 permissions:
   contents: read
 concurrency:
@@ -40,7 +41,11 @@ jobs:
             while IFS= read -r t; do [ -z "$t" ] || blood test "$t"; done < .desktop-tests
           fi
   build:
+    if: ${{ !contains(github.event.head_commit.message, '[check only]') }}
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read # To stop early when the check fails.
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v7
@@ -58,12 +63,14 @@ jobs:
           sh "$RUNNER_TEMP/blood-install.sh" --version "$version"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - name: Compile the engine
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           blood --version
           blood pkg fetch
           mkdir -p "$RUNNER_TEMP/ir"
           export BLOOD_QUERY_V2_COLD=1
-          /usr/bin/time -v blood build pagehost.main --emit-ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/ir" 2> >(tee "$RUNNER_TEMP/time.txt" >&2)
+          /usr/bin/time -v apps/desktop/unless-check-fails.sh blood build pagehost.main --emit-ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/ir" 2> >(tee "$RUNNER_TEMP/time.txt" >&2)
           grep -E "Elapsed|Maximum resident" "$RUNNER_TEMP/time.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Link pagehost.exe
         run: |
