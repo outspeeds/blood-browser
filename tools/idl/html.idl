@@ -2623,3 +2623,54 @@ interface TrackEvent : Event {
   readonly attribute any track;
 };
 dictionary TrackEventInit : EventInit { any track = null; };
+
+// Media Source Extensions. The objects have no store of their own: see html_media_source.blood.
+enum ReadyState { "closed", "open", "ended" };
+enum EndOfStreamError { "network", "decode" };
+enum AppendMode { "segments", "sequence" };
+
+[Exposed=Window, Store=EventTarget]
+interface MediaSource : EventTarget {
+  constructor();
+  readonly attribute SourceBufferList sourceBuffers;
+  readonly attribute SourceBufferList activeSourceBuffers;
+  readonly attribute ReadyState readyState;
+  attribute unrestricted double duration;
+  attribute EventHandler onsourceopen;
+  attribute EventHandler onsourceended;
+  attribute EventHandler onsourceclose;
+  static readonly attribute boolean canConstructInDedicatedWorker;
+  SourceBuffer addSourceBuffer(DOMString type);
+  undefined removeSourceBuffer(SourceBuffer sourceBuffer);
+  undefined endOfStream(optional EndOfStreamError error);
+  undefined setLiveSeekableRange(double start, double end);
+  undefined clearLiveSeekableRange();
+  static boolean isTypeSupported(DOMString type);
+};
+
+[Exposed=Window, Store=EventTarget]
+interface SourceBuffer : EventTarget {
+  attribute AppendMode mode;
+  readonly attribute boolean updating;
+  readonly attribute TimeRanges buffered;
+  attribute double timestampOffset;
+  attribute double appendWindowStart;
+  attribute unrestricted double appendWindowEnd;
+  attribute EventHandler onupdatestart;
+  attribute EventHandler onupdate;
+  attribute EventHandler onupdateend;
+  attribute EventHandler onerror;
+  attribute EventHandler onabort;
+  undefined appendBuffer(BufferSource data);
+  undefined abort();
+  undefined changeType(DOMString type);
+  undefined remove(double start, unrestricted double end);
+};
+
+[Exposed=Window, Store=EventTarget]
+interface SourceBufferList : EventTarget {
+  readonly attribute unsigned long length;
+  attribute EventHandler onaddsourcebuffer;
+  attribute EventHandler onremovesourcebuffer;
+  getter SourceBuffer (unsigned long index);
+};

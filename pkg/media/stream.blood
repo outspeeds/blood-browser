@@ -15,6 +15,7 @@ pub struct Stream {
     /// Only what lies between these is kept.
     pub from: i64 = 0
     pub until: i64 = std.i64.MAX
+    priv after: Option<i64> = .None
     priv ids: Vec<u32> = []
     priv usual: Vec<Usual> = []
     priv held: Vec<u8> = []
@@ -31,6 +32,9 @@ priv const LARGEST_PIECE: u64 = 134_217_728
 
 pub fn Stream.new() -> Stream { Stream {} }
 pub fn Stream.bytes(s: Stream) -> u64 { let n = s.held.len(); for l in s.lanes { n += l.bytes }; n }
+
+/// The next piece begins at `end`, whatever its own times are.
+pub fn Stream.follow(mut s: Stream, end: i64) { s.after = .Some(end) }
 
 /// Forgets a piece that has come only in part.
 pub fn Stream.reset(mut s: Stream) { s.held = []; s.skip = 0; s.plan.clear(); s.owner.clear() }
@@ -95,7 +99,6 @@ fn Stream.begin(mut s: Stream, at: u64) {
     let .Some(m) = movie_of(s.held, at) else { s.broken = true; return }
     let lanes: Vec<Lane> = []
     let ids: Vec<u32> = []
-    let old = std.mem.take(mut s.lanes)
     for t in m.tracks {
         if t.codec is .Unknown || lanes.any({ l => l.track.codec.is_picture() == t.codec.is_picture() }) { continue }
         ids.push(t.id)
@@ -103,7 +106,7 @@ fn Stream.begin(mut s: Stream, at: u64) {
     }
     if lanes.is_empty() { s.broken = true; return }
     // Another quality of the same: what is here stays.
-    for l in mut lanes { for o in old { if o.track.codec.is_picture() == l.track.codec.is_picture() { l.units = o.units.clone(); l.bytes = o.bytes } } }
+    for l in mut lanes { for o in mut s.lanes { if o.track.codec.is_picture() == l.track.codec.is_picture() { l.units = std.mem.take(mut o.units); l.bytes = o.bytes } } }
     s.lanes = move lanes
     s.ids = move ids
     s.usual = m.usual.clone()
@@ -182,6 +185,12 @@ fn Stream.read_moof(mut s: Stream, moof: Box, start: u64) {
 
 /// Takes the samples of the plan out of `held`, whose mdat box ends at `end`.
 fn Stream.take(mut s: Stream, end: u64) {
+    if s.after is .Some(t) && !s.plan.is_empty() {
+        let first = s.plan[0].pts
+        for x in s.plan { first = std.num.min(first, x.pts) }
+        s.offset = t - first
+        s.after = .None
+    }
     for i in 0..s.lanes.len() {
         let fresh: Vec<Unit> = []
         let nal = s.lanes[i].track.nal

@@ -66,7 +66,11 @@ priv fn blob_access(h:Host, key:str) -> bool {
     origin != "null" || h.network.opaque_creators.lookup(key) == .Some(blob_principal(h))
 }
 
-pub fn URL_create_object_url(mut rt: js.Runtime, obj: Handle) -> str {
+pub fn URL_create_object_url(mut rt: js.Runtime, value: js.Value) -> str fails { js.Throw } {
+    let r = unwrap(rt, value)
+    if r.cls == CLS_MEDIA_SOURCE { return name_source(mut rt, r.ix) }
+    if r.cls != CLS_BLOB && r.cls != CLS_FILE { fail rt.type_error("Only a Blob or a MediaSource can have an address") }
+    let obj = Handle { ix: r.ix }
     let origin = WindowOrWorkerGlobalScope_origin(rt)
     let key = "blob:$origin/${fetch_nonce(mut rt.host)}"
     let b = rt.host.slots.blob.at[obj.ix].clone()
@@ -79,6 +83,7 @@ pub fn URL_create_object_url(mut rt: js.Runtime, obj: Handle) -> str {
     key
 }
 pub fn URL_revoke_object_url(mut rt: js.Runtime, url: str) {
+    forget_source(mut rt.host, url)
     if blob_access(rt.host,url) {
         let _ = rt.host.network.objects.remove(url)
         let _ = rt.host.network.opaque_creators.remove(url)

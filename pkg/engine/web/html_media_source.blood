@@ -1,0 +1,477 @@
+/// Media Source Extensions: a page loads the file itself and hands it over in pieces. `media.Stream` takes the pieces
+/// apart, and the samples go into the player's `File`, as if they had been read from one. The state is in `Studio`.
+namespace web
+
+/// A `MediaSource`. All of these objects live in the store of plain event targets, because the page's type can't grow.
+pub struct Source {
+    ix: u32
+    list: u32
+    /// 0 closed, 1 open, 2 ended.
+    state: u8 = 0
+    length: f64 = std.f64.NAN
+    /// The player it feeds, and its generation. `NO_SLOT`: none.
+    player: u32 = NO_SLOT
+    feeds: Vec<u32> = []
+}
+
+/// A `SourceBuffer`.
+pub struct Feed {
+    ix: u32
+    /// Its source in `Studio.sources`, `NO_SLOT` once it was taken out.
+    source: u32
+    stream: media.Stream = media.Stream.new()
+    /// Where its tracks are in the player's file. While they are there, `stream.lanes` holds empty ones.
+    lanes: Vec<u64> = []
+    updating: bool = false
+    sequence: bool = false
+}
+
+/// A page may have this much waiting, sound and pictures together.
+priv const MOST_WAITING: u64 = 100_663_296
+/// What was played longer ago than this goes first, in microseconds.
+priv const PAST_US: i64 = 10_000_000
+
+priv fn object(mut rt: js.Runtime, cls: u16) -> Handle {
+    let h = rt.host.slots.event_target.add(EventTarget {}, cls)
+    // It lives as long as the page: the state below is found by its number.
+    let v = wrap(mut rt, Ref { cls, ix: h.ix })
+    let _ = rt.root(v)
+    h
+}
+
+priv fn Studio.source_of(s: Studio, h: Handle) -> Option<u32> {
+    for i in 0..s.sources.len() { if s.sources[i].ix == h.ix { return .Some(i.to_u32()) } }
+    .None
+}
+priv fn Studio.feed_of(s: Studio, h: Handle) -> Option<u32> {
+    for i in 0..s.feeds.len() { if s.feeds[i].ix == h.ix { return .Some(i.to_u32()) } }
+    .None
+}
+
+/// Queues event `kind` at an object of a source: 's' the source, 'b' a buffer, 'l' the list.
+priv fn source_event(mut s: Studio, mut h: Host, player: u32, letter: str, ix: u32, kind: str) { if player != NO_SLOT { media_event(mut s, mut h, player, "($letter$ix:$kind") } }
+
+/// Fires what `source_event` queued.
+priv fn fire_at_source(mut p: Page, kind: str) {
+    let colon = kind.find(":") ?? return
+    let ix = std.num.parse_u32(kind[2..colon]) ?? return
+    let name = base.own(kind[colon + 1..])
+    let cls = match kind[1..2] { "s" => CLS_MEDIA_SOURCE, "b" => CLS_SOURCE_BUFFER, _ => CLS_SOURCE_BUFFER_LIST }
+    if cls == CLS_SOURCE_BUFFER && name is "update" | "abort" {
+        let s = studio(mut p.host)
+        if s.feed_of(Handle { ix }) is .Some(f) { s.feeds[f].updating = false }
+        put_studio(p.host, move s)
+    }
+    let doc = p.host.at
+    if p.open_heap(doc) is .Some(heap) {
+        let _ = fire_event(mut p.runtimes[heap.ix], Ref { cls, ix }, name, false, false, false)
+        p.close_heap(heap)
+    }
+}
+
+// ---- To and from the player ----
+
+/// Player `i` starts to play from source `k`.
+priv fn attach_source(mut s: Studio, mut h: Host, i: u32, k: u32) -> bool {
+    if s.sources[k].state != 0 { return false }
+    s.sources[k].state = 1
+    s.sources[k].player = i
+    s.sources[k].length = std.f64.NAN
+    s.players[i].source = k
+    h.html_api.media[i].network = 2
+    let ix = s.sources[k].ix
+    source_event(mut s, mut h, i, "s", ix, "sourceopen")
+    true
+}
+
+/// Player `i` goes on to something else.
+priv fn detach_source(mut s: Studio, mut h: Host, i: u32) {
+    let k = s.players[i].source
+    if k == NO_SLOT { return }
+    s.players[i].source = NO_SLOT
+    for f in s.sources[k].feeds.clone() { s.feeds[f].source = NO_SLOT; s.feeds[f].stream = media.Stream.new(); s.feeds[f].lanes.clear() }
+    s.sources[k].feeds.clear()
+    s.sources[k].state = 0
+    let ix = s.sources[k].ix
+    source_event(mut s, mut h, i, "s", ix, "sourceclose")
+    s.sources[k].player = NO_SLOT
+    s.sources[k].length = std.f64.NAN
+}
+
+/// Moves the tracks of feed `f` from the player's file into its stream, or back.
+priv fn swap_lanes(mut s: Studio, f: u32, i: u32) {
+    for j in 0..s.feeds[f].lanes.len() {
+        let at = s.feeds[f].lanes[j]
+        std.mem.swap(mut s.players[i].file.lanes[at], mut s.feeds[f].stream.lanes[j])
+    }
+}
+
+/// When the last sample that was sent is decoded, for each track of the player.
+priv fn sent_until(s: Studio, i: u32) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for k in 0..s.players[i].file.lanes.len() {
+        let n = if k < s.players[i].sent.len() { s.players[i].sent[k] } else { 0 }
+        out.push(if n > 0 && n <= s.players[i].file.lanes[k].units.len() { s.players[i].file.lanes[k].units[n - 1].dts } else { std.i64.MIN })
+    }
+    out
+}
+
+/// After samples came or went: finds the place again from which to go on sending.
+priv fn resend_from(mut s: Studio, i: u32, was: Vec<i64>) {
+    if !s.players[i].placed { return }
+    for k in 0..was.len() {
+        if k >= s.players[i].sent.len() { return }
+        if was[k] == std.i64.MIN { continue }
+        let l: view media.Lane = s.players[i].file.lanes[k]
+        let n: u64 = 0
+        while n < l.units.len() && l.units[n].dts <= was[k] { n += 1 }
+        // Others took the place of those that would have come next, and they can't be decoded from the middle.
+        if n < l.units.len() && !l.units[n].key && (n == 0 || l.units[n].dts - l.units[n - 1].dts > 2 * l.units[n - 1].length.to_i64() + 1000) {
+            while n < l.units.len() && !l.units[n].key { n += 1 }
+        }
+        s.players[i].sent[k] = n
+    }
+}
+
+/// A track came or went: the decoder process has to begin again.
+priv fn reopen(mut s: Studio, i: u32) {
+    if s.players[i].opened { media.say(mut s.out, media.M_CLOSE, i, 0, []) }
+    s.players[i].opened = false
+    s.players[i].placed = false
+    s.players[i].sent.clear()
+    s.players[i].running = false
+}
+
+/// Whether the source of player `i` has said what all of its buffers hold.
+priv fn source_known(s: Studio, i: u32) -> bool {
+    let k = s.players[i].source
+    !s.sources[k].feeds.is_empty() && s.sources[k].feeds.all({ f => s.feeds[f].stream.known })
+}
+
+priv fn mark_done(mut s: Studio, i: u32, done: bool) {
+    for l in mut s.players[i].file.lanes { l.done = done }
+    if !done && s.players[i].end_sent {
+        // The decoder process took it for the end.
+        s.players[i].end_sent = false
+        s.players[i].placed = false
+        s.players[i].serial = (s.players[i].serial + 1) & 0xffff
+        s.players[i].resync = true
+    }
+}
+
+priv fn set_length(mut s: Studio, mut h: Host, k: u32, length: f64) {
+    let i = s.sources[k].player
+    if s.sources[k].length == length || i == NO_SLOT { return }
+    s.sources[k].length = length
+    h.html_api.media[i].duration = length
+    if s.players[i].ready > 0 { media_event(mut s, mut h, i, "durationchange") }
+}
+
+/// What went wrong, as the name of an exception. Empty: nothing.
+priv fn append_to(mut s: Studio, mut h: Host, f: u32, bytes: [u8]) -> str {
+    let k = s.feeds[f].source
+    if k == NO_SLOT || s.feeds[f].updating { return "InvalidStateError" }
+    let i = s.sources[k].player
+    if i == NO_SLOT || s.players[i].fault != 0 { return "InvalidStateError" }
+    if s.sources[k].state == 2 {
+        s.sources[k].state = 1
+        mark_done(mut s, i, false)
+        let ix = s.sources[k].ix
+        source_event(mut s, mut h, i, "s", ix, "sourceopen")
+    }
+    let was = sent_until(s, i)
+    let all = bytes.len()
+    for l in s.players[i].file.lanes { all += l.bytes }
+    if all > MOST_WAITING {
+        let old = micros(media_time(s, h, i)) - PAST_US
+        for l in mut s.players[i].file.lanes { let n = l.start_for(old) ?? 0; if old > 0 { l.drop_first(n) } }
+        resend_from(mut s, i, was)
+        all = bytes.len()
+        for l in s.players[i].file.lanes { all += l.bytes }
+        if all > MOST_WAITING { return "QuotaExceededError" }
+    }
+    swap_lanes(mut s, f, i)
+    if s.feeds[f].sequence {
+        // Pieces follow each other, whatever times they have.
+        let end: i64 = 0
+        for l in s.feeds[f].stream.lanes { for r in l.ranges() { end = std.num.max(end, r.1) } }
+        s.feeds[f].stream.follow(end)
+    }
+    s.feeds[f].stream.append(bytes)
+    if s.feeds[f].stream.fresh && s.feeds[f].lanes.is_empty() {
+        for l in mut s.feeds[f].stream.lanes {
+            s.feeds[f].lanes.push(s.players[i].file.lanes.len())
+            s.players[i].file.lanes.push(std.mem.replace(mut l, media.Lane.empty()))
+        }
+        reopen(mut s, i)
+    } else if s.feeds[f].lanes.len() == s.feeds[f].stream.lanes.len() { swap_lanes(mut s, f, i) } else { s.feeds[f].stream.broken = true }
+    let ix = s.feeds[f].ix
+    s.feeds[f].updating = true
+    source_event(mut s, mut h, i, "b", ix, "updatestart")
+    if s.feeds[f].stream.broken {
+        source_event(mut s, mut h, i, "b", ix, "error")
+        source_event(mut s, mut h, i, "b", ix, "updateend")
+        s.feeds[f].updating = false
+        media_broken(mut s, mut h, i, 3)
+        return ""
+    }
+    resend_from(mut s, i, was)
+    if s.feeds[f].stream.fresh {
+        s.feeds[f].stream.fresh = false
+        if s.sources[k].length.is_nan() {
+            let length = s.feeds[f].stream.length.to_f64() / 1e6
+            set_length(mut s, mut h, k, if length > 0.0 { length } else { std.f64.INFINITY })
+        }
+    }
+    let end: i64 = 0
+    for l in s.players[i].file.lanes { let n = l.units.len(); if n > 0 { end = std.num.max(end, l.units[n - 1].pts + l.units[n - 1].length.to_i64()) } }
+    if end.to_f64() / 1e6 > s.sources[k].length + 0.001 { set_length(mut s, mut h, k, end.to_f64() / 1e6) }
+    media_event(mut s, mut h, i, "progress")
+    source_event(mut s, mut h, i, "b", ix, "update")
+    source_event(mut s, mut h, i, "b", ix, "updateend")
+    if source_known(s, i) {
+        s.players[i].has_file = true
+        s.players[i].file.stage = .Ready
+        media_drive(mut s, mut h, i)
+    }
+    ""
+}
+
+// ---- What scripts see ----
+
+/// An address for source `ix`.
+priv fn name_source(mut rt: js.Runtime, ix: u32) -> str {
+    let key = "blob:${WindowOrWorkerGlobalScope_origin(rt)}/${fetch_nonce(mut rt.host)}"
+    if media_on(rt.host) {
+        let s = studio(mut rt.host)
+        if s.source_of(Handle { ix }) is .Some(k) { s.urls.insert(key.clone(), k) }
+        put_studio(rt.host, move s)
+    }
+    key
+}
+/// Players that have it already play on.
+priv fn forget_source(mut h: Host, url: str) {
+    if !media_on(h) { return }
+    let s = studio(mut h)
+    let _ = s.urls.remove(url)
+    put_studio(h, move s)
+}
+
+pub fn MediaSource_is_type_supported(mut rt: js.Runtime, t: str) -> bool {
+    if !media_on(rt.host) || t.lower().find("codecs=") is .None { return false }
+    HTMLMediaElement_can_play_type(mut rt, t) != ""
+}
+pub fn MediaSource_can_construct_in_dedicated_worker() -> bool { false }
+
+pub fn MediaSource_new(mut rt: js.Runtime) -> Handle {
+    let made = object(mut rt, CLS_MEDIA_SOURCE)
+    let list = object(mut rt, CLS_SOURCE_BUFFER_LIST)
+    if media_on(rt.host) {
+        let s = studio(mut rt.host)
+        s.sources.push(Source { ix: made.ix, list: list.ix })
+        put_studio(rt.host, move s)
+    }
+    made
+}
+
+/// The state and the length of a source, and the object that lists its buffers.
+priv fn source_now(mut h: Host, this: Handle) -> (u8, f64, Handle) {
+    if !media_on(h) { return (0, std.f64.NAN, NO_HANDLE) }
+    let s = studio(mut h)
+    let out: (u8, f64, Handle) = (0, std.f64.NAN, NO_HANDLE)
+    if s.source_of(this) is .Some(k) { out = (s.sources[k].state, if s.sources[k].state == 0 { std.f64.NAN } else { s.sources[k].length }, Handle { ix: s.sources[k].list }) }
+    put_studio(h, move s)
+    out
+}
+pub fn MediaSource_ready_state(mut rt: js.Runtime, this: Handle) -> ReadyState {
+    match source_now(mut rt.host, this).0 { 1 => .Open, 2 => .Ended, _ => .Closed }
+}
+pub fn MediaSource_source_buffers(mut rt: js.Runtime, this: Handle) -> Handle { source_now(mut rt.host, this).2 }
+pub fn MediaSource_active_source_buffers(mut rt: js.Runtime, this: Handle) -> Handle { source_now(mut rt.host, this).2 }
+pub fn MediaSource_duration(mut rt: js.Runtime, this: Handle) -> f64 { source_now(mut rt.host, this).1 }
+pub fn MediaSource_set_duration(mut rt: js.Runtime, this: Handle, value: f64) fails { js.Throw } {
+    if value.is_nan() || value < 0.0 { fail rt.type_error("The duration must not be negative") }
+    if source_now(mut rt.host, this).0 != 1 { fail html_error(mut rt, "InvalidStateError") }
+    let s = studio(mut rt.host)
+    if s.source_of(this) is .Some(k) { set_length(mut s, mut rt.host, k, value) }
+    put_studio(rt.host, move s)
+}
+
+pub fn MediaSource_add_source_buffer(mut rt: js.Runtime, this: Handle, kind: str) -> Handle fails { js.Throw } {
+    if kind.is_empty() { fail rt.type_error("The type is empty") }
+    if HTMLMediaElement_can_play_type(mut rt, kind) == "" { fail html_error(mut rt, "NotSupportedError") }
+    if source_now(mut rt.host, this).0 != 1 { fail html_error(mut rt, "InvalidStateError") }
+    let made = object(mut rt, CLS_SOURCE_BUFFER)
+    let s = studio(mut rt.host)
+    if s.source_of(this) is .Some(k) {
+        s.feeds.push(Feed { ix: made.ix, source: k })
+        s.sources[k].feeds.push(s.feeds.len().to_u32() - 1)
+        let (i, list) = (s.sources[k].player, s.sources[k].list)
+        source_event(mut s, mut rt.host, i, "l", list, "addsourcebuffer")
+    }
+    put_studio(rt.host, move s)
+    made
+}
+
+pub fn MediaSource_remove_source_buffer(mut rt: js.Runtime, this: Handle, buffer: Handle) fails { js.Throw } {
+    let s = if media_on(rt.host) { studio(mut rt.host) } else { fail html_error(mut rt, "NotFoundError") }
+    let k = s.source_of(this) ?? NO_SLOT
+    let f = s.feed_of(buffer) ?? NO_SLOT
+    if k == NO_SLOT || f == NO_SLOT || s.feeds[f].source != k { put_studio(rt.host, move s); fail html_error(mut rt, "NotFoundError") }
+    let i = s.sources[k].player
+    // Its tracks leave the player's file, and those behind them move up.
+    let gone = std.mem.take(mut s.feeds[f].lanes)
+    let keep: Vec<media.Lane> = []
+    let at: u64 = 0
+    for l in std.mem.take(mut s.players[i].file.lanes) { if !gone.contains(at) { keep.push(move l) }; at += 1 }
+    s.players[i].file.lanes = move keep
+    for o in mut s.feeds { if o.source == k { for x in mut o.lanes { let was = x; for g in gone { if g < was { x -= 1 } } } } }
+    s.feeds[f].source = NO_SLOT
+    s.feeds[f].updating = false
+    s.feeds[f].stream = media.Stream.new()
+    s.sources[k].feeds.retain({ x => x != f })
+    reopen(mut s, i)
+    let list = s.sources[k].list
+    source_event(mut s, mut rt.host, i, "l", list, "removesourcebuffer")
+    put_studio(rt.host, move s)
+}
+
+pub fn MediaSource_end_of_stream(mut rt: js.Runtime, this: Handle, error: Option<EndOfStreamError>) fails { js.Throw } {
+    if source_now(mut rt.host, this).0 != 1 { fail html_error(mut rt, "InvalidStateError") }
+    let s = studio(mut rt.host)
+    let k = s.source_of(this) ?? 0
+    if s.sources[k].feeds.any({ f => s.feeds[f].updating }) { put_studio(rt.host, move s); fail html_error(mut rt, "InvalidStateError") }
+    let i = s.sources[k].player
+    s.sources[k].state = 2
+    let ix = s.sources[k].ix
+    source_event(mut s, mut rt.host, i, "s", ix, "sourceended")
+    match error {
+        .Some(why) => media_broken(mut s, mut rt.host, i, if why is .Network { 2 } else { 3 })
+        .None => {
+            mark_done(mut s, i, true)
+            let end: i64 = 0
+            for l in s.players[i].file.lanes { for r in l.ranges() { end = std.num.max(end, r.1) } }
+            if end > 0 { set_length(mut s, mut rt.host, k, end.to_f64() / 1e6) }
+            if s.players[i].has_file { media_drive(mut s, mut rt.host, i) }
+        }
+    }
+    put_studio(rt.host, move s)
+}
+pub fn MediaSource_set_live_seekable_range(start: f64, end: f64) { let _ = (start, end) }
+pub fn MediaSource_clear_live_seekable_range() {}
+
+/// The buffers of a list, in order.
+priv fn list_now(mut h: Host, this: Handle) -> Vec<u32> {
+    if !media_on(h) { return [] }
+    let s = studio(mut h)
+    let out: Vec<u32> = []
+    for x in s.sources { if x.list == this.ix { for f in x.feeds { out.push(s.feeds[f].ix) } } }
+    put_studio(h, move s)
+    out
+}
+pub fn SourceBufferList_length(mut rt: js.Runtime, this: Handle) -> u32 { list_now(mut rt.host, this).len().to_u32() }
+pub fn SourceBufferList_indexed_get(mut rt: js.Runtime, this: Handle, index: u32) -> Handle {
+    let all = list_now(mut rt.host, this)
+    if index.to_u64() < all.len() { Handle { ix: all[index] } } else { NO_HANDLE }
+}
+
+/// Runs `f` with the buffer, or gives `none` where there is none.
+priv fn with_feed<T>(mut h: Host, this: Handle, none: T, f: (mut Feed) -> T) -> T {
+    if !media_on(h) { return none }
+    let s = studio(mut h)
+    let out = if s.feed_of(this) is .Some(k) { f(mut s.feeds[k]) } else { none }
+    put_studio(h, move s)
+    out
+}
+
+/// Whether the buffer can be changed now.
+priv fn ready_feed(mut rt: js.Runtime, this: Handle) fails { js.Throw } {
+    if !with_feed(mut rt.host, this, false, { mut x => x.source != NO_SLOT && !x.updating }) { fail html_error(mut rt, "InvalidStateError") }
+}
+
+pub fn SourceBuffer_updating(mut rt: js.Runtime, this: Handle) -> bool { with_feed(mut rt.host, this, false, { mut x => x.updating }) }
+pub fn SourceBuffer_mode(mut rt: js.Runtime, this: Handle) -> AppendMode { if with_feed(mut rt.host, this, false, { mut x => x.sequence }) { .Sequence } else { .Segments } }
+pub fn SourceBuffer_set_mode(mut rt: js.Runtime, this: Handle, value: AppendMode) fails { js.Throw } {
+    ready_feed(mut rt, this)?
+    let on = value is .Sequence
+    let _ = with_feed(mut rt.host, this, false, { mut x => { x.sequence = on; true } })
+}
+pub fn SourceBuffer_timestamp_offset(mut rt: js.Runtime, this: Handle) -> f64 { with_feed(mut rt.host, this, 0i64, { mut x => x.stream.offset }).to_f64() / 1e6 }
+pub fn SourceBuffer_set_timestamp_offset(mut rt: js.Runtime, this: Handle, value: f64) fails { js.Throw } {
+    ready_feed(mut rt, this)?
+    let to = signed_micros(value)
+    let _ = with_feed(mut rt.host, this, false, { mut x => { x.stream.offset = to; true } })
+}
+pub fn SourceBuffer_append_window_start(mut rt: js.Runtime, this: Handle) -> f64 { with_feed(mut rt.host, this, 0i64, { mut x => x.stream.from }).to_f64() / 1e6 }
+pub fn SourceBuffer_set_append_window_start(mut rt: js.Runtime, this: Handle, value: f64) fails { js.Throw } {
+    ready_feed(mut rt, this)?
+    if !(value >= 0.0) || value >= SourceBuffer_append_window_end(mut rt, this) { fail rt.type_error("The window must not be empty") }
+    let to = signed_micros(value)
+    let _ = with_feed(mut rt.host, this, false, { mut x => { x.stream.from = to; true } })
+}
+pub fn SourceBuffer_append_window_end(mut rt: js.Runtime, this: Handle) -> f64 {
+    let t = with_feed(mut rt.host, this, std.i64.MAX, { mut x => x.stream.until })
+    if t == std.i64.MAX { std.f64.INFINITY } else { t.to_f64() / 1e6 }
+}
+pub fn SourceBuffer_set_append_window_end(mut rt: js.Runtime, this: Handle, value: f64) fails { js.Throw } {
+    ready_feed(mut rt, this)?
+    if !(value > SourceBuffer_append_window_start(mut rt, this)) { fail rt.type_error("The window must not be empty") }
+    let to = if value < 1e12 { signed_micros(value) } else { std.i64.MAX }
+    let _ = with_feed(mut rt.host, this, false, { mut x => { x.stream.until = to; true } })
+}
+
+priv fn signed_micros(v: f64) -> i64 { if v.is_finite() { (std.num.max(-1e12, std.num.min(v, 1e12)) * 1e6).to_i64() } else { 0 } }
+
+pub fn SourceBuffer_buffered(mut rt: js.Runtime, this: Handle) -> Handle {
+    let made = add_time_ranges(mut rt, TimeRanges {})
+    if !media_on(rt.host) { return made }
+    let s = studio(mut rt.host)
+    let out: Vec<(i64, i64)> = []
+    if s.feed_of(this) is .Some(f) && s.feeds[f].source != NO_SLOT {
+        let i = s.sources[s.feeds[f].source].player
+        for j in 0..s.feeds[f].lanes.len() {
+            let own = s.players[i].file.lanes[s.feeds[f].lanes[j]].ranges()
+            out = if j == 0 { move own } else { media.both(out, own) }
+        }
+    }
+    s.spans.insert(made.ix, [(std.num.max(r.0, 0).to_f64() / 1e6, r.1.to_f64() / 1e6) for r in out])
+    put_studio(rt.host, move s)
+    made
+}
+
+pub fn SourceBuffer_append_buffer(mut rt: js.Runtime, this: Handle, data: js.Value) fails { js.Throw } {
+    let bytes = source_bytes(mut rt, data)?
+    ready_feed(mut rt, this)?
+    let s = studio(mut rt.host)
+    let why = if s.feed_of(this) is .Some(f) { append_to(mut s, mut rt.host, f, bytes) } else { "InvalidStateError" }
+    put_studio(rt.host, move s)
+    if !why.is_empty() { fail html_error(mut rt, why) }
+}
+
+pub fn SourceBuffer_abort(mut rt: js.Runtime, this: Handle) fails { js.Throw } {
+    if !with_feed(mut rt.host, this, false, { mut x => x.source != NO_SLOT }) { fail html_error(mut rt, "InvalidStateError") }
+    // Pieces are taken in at once, so all there is to give up is a piece that came only in part.
+    let _ = with_feed(mut rt.host, this, false, { mut x => { x.stream.reset(); x.stream.from = 0; x.stream.until = std.i64.MAX; true } })
+}
+
+pub fn SourceBuffer_change_type(mut rt: js.Runtime, this: Handle, kind: str) fails { js.Throw } {
+    if kind.is_empty() { fail rt.type_error("The type is empty") }
+    if HTMLMediaElement_can_play_type(mut rt, kind) == "" { fail html_error(mut rt, "NotSupportedError") }
+    ready_feed(mut rt, this)?
+    let _ = with_feed(mut rt.host, this, false, { mut x => { x.stream.reset(); true } })
+}
+
+pub fn SourceBuffer_remove(mut rt: js.Runtime, this: Handle, start: f64, end: f64) fails { js.Throw } {
+    ready_feed(mut rt, this)?
+    if !(start >= 0.0) || !(end > start) { fail rt.type_error("The range is empty") }
+    let s = studio(mut rt.host)
+    if s.feed_of(this) is .Some(f) {
+        let i = s.sources[s.feeds[f].source].player
+        let was = sent_until(s, i)
+        for at in s.feeds[f].lanes.clone() { s.players[i].file.lanes[at].forget(signed_micros(start), if end < 1e12 { signed_micros(end) } else { std.i64.MAX }) }
+        resend_from(mut s, i, was)
+        s.feeds[f].updating = true
+        for kind in ["updatestart", "update", "updateend"] { source_event(mut s, mut rt.host, i, "b", this.ix, kind) }
+    }
+    put_studio(rt.host, move s)
+}

@@ -52,6 +52,8 @@ pub struct Lane {
     pub done: bool = false
 }
 
+pub fn Lane.empty() -> Lane { Lane { track: Track {} } }
+
 /// Samples further apart than this leave a gap.
 priv const SEAM_US: i64 = 150_000
 

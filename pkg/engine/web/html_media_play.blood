@@ -8,6 +8,7 @@ priv const SENT_US: i64 = 3_000_000
 priv const LOADED_US: i64 = 15_000_000
 /// A page that doesn't play loads only enough for its first picture.
 priv const LOOK_US: i64 = 500_000
+priv const GAP_US: i64 = 150_000
 priv const MOST_PLAYERS: u32 = 64
 priv const FIRST_BYTES: u64 = 262_143
 
@@ -56,6 +57,9 @@ pub struct Play {
     inside: bool = false
     shown: u32 = 0
     dropped: u32 = 0
+    /// The `MediaSource` it plays, in `Studio.sources`, and whether its decoder has to be sent to its place again.
+    source: u32 = NO_SLOT
+    resync: bool = false
     /// Promises of `play()`.
     plays: Vec<js.Root> = []
 }
@@ -67,6 +71,11 @@ pub struct Studio {
     out: Vec<u8> = []
     codecs: str = ""
     players: Vec<Play> = []
+    /// Media Source Extensions: html_media_source.blood.
+    sources: Vec<Source> = []
+    feeds: Vec<Feed> = []
+    /// What `URL.createObjectURL` named, by address.
+    urls: Map<str, u32> = Map.new()
     /// What the objects that scripts hold say, by their slot.
     spans: Map<u32, Vec<(f64, f64)>> = Map.new()
     faults: Map<u32, u16> = Map.new()
@@ -144,8 +153,9 @@ priv fn media_found(mut h: Host, n: base.NodeId, sure: bool) {
 /// Starts over with the element's `src`, or else with its first `<source>` that works.
 priv fn media_start(mut s: Studio, mut h: Host, i: u32) {
     let n = h.html_api.media[i].node
-    media_reset(mut s, mut h, i)
+    // What the load before had to say is dropped, and what its end brings isn't.
     h.html_api.media[i].generation += 1
+    media_reset(mut s, mut h, i)
     h.html_api.media[i].duration = std.f64.NAN
     h.html_api.media[i].url = ""
     h.html_api.media[i].network = 0
@@ -178,7 +188,13 @@ priv fn media_next(mut s: Studio, mut h: Host, i: u32, generation: u64) {
         let kind = base.own(attr_or_empty(h.doc, source, base.atom.TYPE))
         if src.is_empty() || source != n && !kind.is_empty() && can_play(s.codecs, kind) == "" { source_failed(mut h, i, generation, source); continue }
         let .Some(url) = h.resolve(src) else { source_failed(mut h, i, generation, source); continue }
-        h.html_api.media[i].url = move url
+        h.html_api.media[i].url = url.clone()
+        if s.urls.get_view(url) is .Some(k) {
+            let k = k.to_owned()
+            if attach_source(mut s, mut h, i, k) { return }
+            source_failed(mut h, i, generation, source)
+            continue
+        }
         s.players[i].held = media_waits(s, h, i)
         if s.players[i].held { h.html_api.media[i].network = 1; media_event(mut s, mut h, i, "suspend") } else { media_fetch(mut s, mut h, i, 0, FIRST_BYTES) }
         return
@@ -192,6 +208,7 @@ priv fn media_next(mut s: Studio, mut h: Host, i: u32, generation: u64) {
 priv fn media_reset(mut s: Studio, mut h: Host, i: u32) {
     if s.players[i].opened { media.say(mut s.out, media.M_CLOSE, i, 0, []) }
     let was = h.html_api.media[i].network
+    detach_source(mut s, mut h, i)
     s.players[i].file = media.File.new()
     s.players[i].has_file = false
     s.players[i].fetch = .None
@@ -213,7 +230,10 @@ priv fn media_reset(mut s: Studio, mut h: Host, i: u32) {
     s.players[i].h = 0
     s.players[i].shown = 0
     s.players[i].dropped = 0
-    if was != 0 { media_event(mut s, mut h, i, "emptied") }
+    if was != 0 {
+        media_event(mut s, mut h, i, "emptied")
+        if !s.players[i].paused { s.players[i].paused = true; media_event(mut s, mut h, i, PLAY_STOPPED) }
+    }
 }
 
 /// The page makes room for another one. The decoder process forgets its players, and stays.
@@ -222,6 +242,9 @@ priv fn fresh_html(mut h: Host) {
     let s = studio(mut h)
     for i in 0u32..s.players.len().to_u32() { if s.players[i].opened { media.say(mut s.out, media.M_CLOSE, i, 0, []) } }
     s.players.clear()
+    s.sources.clear()
+    s.feeds.clear()
+    s.urls = Map.new()
     s.spans = Map.new()
     s.faults = Map.new()
     s.counts = Map.new()
@@ -376,7 +399,7 @@ priv fn media_seek(mut s: Studio, mut h: Host, i: u32, to: f64) {
     s.players[i].placed = false
     s.players[i].end_sent = false
     s.players[i].serial = (s.players[i].serial + 1) & 0xffff
-    s.players[i].file.seek(micros(t))
+    if s.players[i].source == NO_SLOT { s.players[i].file.seek(micros(t)) }
     if s.players[i].opened { media.say_time(mut s.out, media.M_SEEK, i, s.players[i].serial, micros(t)) }
     media_event(mut s, mut h, i, "seeking")
 }
@@ -401,7 +424,7 @@ priv fn media_drive(mut s: Studio, mut h: Host, i: u32) {
     if s.players[i].file.stage is .Broken { media_broken(mut s, mut h, i, 4); return }
     let paused = s.players[i].paused
     let t = micros(media_time(s, h, i))
-    if s.players[i].fetch.is_none() {
+    if s.players[i].fetch.is_none() && s.players[i].source == NO_SLOT {
         let eager = lower(attr_or_empty(h.doc, h.html_api.media[i].node, base.atom.PRELOAD)) == "auto"
         let until = t + if !paused { LOADED_US } else if eager { SENT_US } else { LOOK_US }
         if s.players[i].file.wants(until) is .Some(w) {
@@ -417,9 +440,9 @@ priv fn media_drive(mut s: Studio, mut h: Host, i: u32) {
     }
     if !(s.players[i].file.stage is .Ready) { return }
     if s.players[i].ready == 0 {
-        if !media_usable(mut s, mut h, i) { media_broken(mut s, mut h, i, 4); return }
+        if s.players[i].source == NO_SLOT && !media_usable(mut s, mut h, i) { media_broken(mut s, mut h, i, 4); return }
         for l in s.players[i].file.lanes { if l.track.w > 0 { s.players[i].w = l.track.w; s.players[i].h = l.track.h } }
-        h.html_api.media[i].duration = s.players[i].file.length.to_f64() / 1_000_000.0
+        if s.players[i].source == NO_SLOT { h.html_api.media[i].duration = s.players[i].file.length.to_f64() / 1_000_000.0 }
         h.view.layout_dirty = true
         media_ready(mut s, mut h, i, 1)
         let from = h.html_api.media[i].time
@@ -457,6 +480,8 @@ priv fn media_send(mut s: Studio, mut h: Host, i: u32, t: i64) {
         s.players[i].placed = false
         s.players[i].end_sent = false
     }
+    if s.players[i].resync && !fresh { media.say_time(mut out, media.M_SEEK, i, s.players[i].serial, t) }
+    s.players[i].resync = false
     let lanes = s.players[i].file.lanes.len()
     if !s.players[i].placed {
         // Every track starts where its decoder can.
@@ -472,6 +497,8 @@ priv fn media_send(mut s: Studio, mut h: Host, i: u32, t: i64) {
             let l: view media.Lane = s.players[i].file.lanes[k]
             let at = s.players[i].sent[k]
             while at < l.units.len() && l.units[at].dts <= t + SENT_US {
+                // A source has gaps that may be filled yet.
+                if !l.done && at > 0 && l.units[at].dts > l.units[at - 1].dts + l.units[at - 1].length.to_i64() + GAP_US && l.units[at].dts > t { break }
                 media.say_unit(mut out, i, l.track.codec.is_picture(), l.units[at])
                 at += 1
             }
@@ -482,7 +509,8 @@ priv fn media_send(mut s: Studio, mut h: Host, i: u32, t: i64) {
             s.players[i].end_sent = true
             media.say(mut out, media.M_END, i, 0, [])
         }
-        let gone = s.players[i].file.tidy(t)
+        let none: Vec<u64> = []
+        let gone = if s.players[i].source == NO_SLOT { s.players[i].file.tidy(t) } else { none }
         for k in 0..gone.len() { s.players[i].sent[k] = s.players[i].sent[k].saturating_sub(gone[k]) }
     }
     s.out = move out
@@ -763,6 +791,7 @@ priv const PLAY_FAILED: str = "(failed)"
 priv fn settle_plays(mut p: Page, i: u32, kind: str) -> bool {
     if !kind.starts_with("(") { return false }
     if !media_on(p.host) { return true }
+    if kind.contains(":") { fire_at_source(mut p, kind); return true }
     let s = studio(mut p.host)
     let waits = std.mem.take(mut s.players[i].plays)
     put_studio(p.host, move s)
@@ -868,6 +897,7 @@ priv fn media_ranges(mut rt: js.Runtime, this: base.NodeId, all: bool) -> Handle
     let spans: Vec<(f64, f64)> = []
     if !all { for x in s.players[i].file.ranges() { spans.push((std.num.max(x.0, 0).to_f64() / 1e6, x.1.to_f64() / 1e6)) } }
     else if s.players[i].ready > 0 && end.is_finite() { spans.push((0.0, end)) }
+    else if s.players[i].ready > 0 { for x in s.players[i].file.ranges() { spans = [(0.0, x.1.to_f64() / 1e6)] } }
     s.spans.insert(made.ix, move spans)
     put_studio(rt.host, move s)
     made
