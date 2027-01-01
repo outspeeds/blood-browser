@@ -408,9 +408,11 @@ priv fn follow_focus(mut p: web.Page, doc: u32) {
     for f in frames_to(mut p, doc) { p.host.html_api.focused.insert(f.0, f.1) }
 }
 
+priv fn test_markup(body: str) -> str { "<style>body{margin:0}input,textarea,select{position:absolute;left:0;top:0;margin:0;width:200px;height:30px}</style>$body" }
+
 priv fn test_page(body: str) -> web.Page fails { std.sys.IoError } {
     let p = web.Page.open(net.Handle.offline()?, web.PageOptions { visuals: false, scripts: true, width: 400.0, height: 300.0 })
-    let _ = p.set_content("<style>body{margin:0}input,textarea,select{position:absolute;left:0;top:0;margin:0;width:200px;height:30px}</style>$body", "https://a.test/")
+    let _ = p.set_content(test_markup(body), "https://a.test/")
     move p
 }
 
@@ -419,19 +421,7 @@ priv fn press(mut m: Hand, mut p: web.Page, x: f32, y: f32, count: i32) {
     let _ = m.act(mut p, 70, x, y, 2 | count << 12, "")
 }
 
-test "the cursor is asked for once the mouse is there, and kept until something moves" {
-    let p = test_page("<a href=/x>A link with words</a>")?
-    defer p.close()
-    let m = Hand {}
-    assert m.shape(mut p, true) == 0
-    let _ = m.act(mut p, 3, 20.0, 8.0, 0, "")
-    assert m.shape(mut p, true) == 0x200
-    let _ = p.evaluate("document.querySelector('a').style.cursor='wait'")?
-    assert m.shape(mut p, false) == 0x200
-    assert m.shape(mut p, true) == 0x600
-}
-
-test "typing, the caret, and the keys of an editor" {
+test "typing, pasting, lists and input methods" {
     let p = test_page("<input id=x>")?
     defer p.close()
     let m = Hand {}
@@ -446,12 +436,10 @@ test "typing, the caret, and the keys of an editor" {
     assert !m.caret
     let _ = m.act(mut p, 54, 0.0, 0.0, 0, "cut")
     assert p.evaluate("x.value")? == "\"hEy \"" && m.note() == "\u{1}copy\n{\"text\":\"é\"}"
-}
 
-test "only a paste shows the page the clipboard" {
-    let p = test_page("<input id=x>")?
-    defer p.close()
-    let m = Hand {}
+    // Only a paste shows the page the clipboard.
+    let _ = p.set_content(test_markup("<input id=x>"), "https://a.test/")
+    m = Hand {}
     let _ = p.evaluate("var got='';x.addEventListener('paste',e=>{got=e.clipboardData.getData('text/plain')})")?
     press(mut m, mut p, 20.0, 15.0, 1)
     let _ = m.act(mut p, 73, 0.0, 0.0, 1, "one two")
@@ -460,12 +448,10 @@ test "only a paste shows the page the clipboard" {
     press(mut m, mut p, 5.0, 15.0, 2)
     let _ = m.act(mut p, 71, 0.0, 0.0, 0, "Control+c")
     assert m.note() == "\u{1}copy\n{\"text\":\"one\"}"
-}
 
-test "a drop-down list opens, and takes what is picked" {
-    let p = test_page("<select id=x><option>One<optgroup label=More><option value=2>Two<option disabled>Three</optgroup></select>")?
-    defer p.close()
-    let m = Hand {}
+    // A drop-down list opens, and takes what is picked.
+    let _ = p.set_content(test_markup("<select id=x><option>One<optgroup label=More><option value=2>Two<option disabled>Three</optgroup></select>"), "https://a.test/")
+    m = Hand {}
     let _ = p.evaluate("var heard='';x.onchange=()=>{heard+=x.value}")?
     press(mut m, mut p, 20.0, 15.0, 1)
     let note = m.note()
@@ -476,17 +462,49 @@ test "a drop-down list opens, and takes what is picked" {
     assert m.note().contains("\"at\":2")
     let _ = m.act(mut p, 75, 0.0, 0.0, 3, "")
     assert p.evaluate("heard")? == "\"2\""
-}
 
-test "an input method shows its text before it settles" {
-    let p = test_page("<input id=x value=ab>")?
-    defer p.close()
-    let m = Hand {}
+    // An input method shows its text before it settles.
+    let _ = p.set_content(test_markup("<input id=x value=ab>"), "https://a.test/")
+    m = Hand {}
     let _ = p.evaluate("var log='';for(let k of ['compositionstart','compositionupdate','compositionend'])x.addEventListener(k,e=>{log+=k[11]+e.data+' '})")?
     press(mut m, mut p, 150.0, 15.0, 1)
-    for (t, last) in [("に", 0), ("にほ", 0), ("日本", 1)] { let _ = m.act(mut p, 72, 0.0, 0.0, last, t) }
+    for (t, last) in [("に", 0i32), ("にほ", 0i32), ("日本", 1i32)] { let _ = m.act(mut p, 72, 0.0, 0.0, last, t) }
     assert m.note().starts_with("\u{1}caret\n{\"x\":")
     assert p.evaluate("x.value+' '+log")? == "\"ab日本 s uに uにほ u日本 e日本 \""
+}
+
+test "the mouse: its cursor, a right click, and choosing words" {
+    let p = test_page("<a href=/x>A link with words</a>")?
+    defer p.close()
+    let m = Hand {}
+    assert m.shape(mut p, true) == 0
+    let _ = m.act(mut p, 3, 20.0, 8.0, 0, "")
+    assert m.shape(mut p, true) == 0x200
+    let _ = p.evaluate("document.querySelector('a').style.cursor='wait'")?
+    assert m.shape(mut p, false) == 0x200
+    assert m.shape(mut p, true) == 0x600
+
+    // A right click tells what it is on, and whether the page has a menu of its own.
+    let _ = p.set_content(test_markup("<a href=/to>Some words</a>"), "https://a.test/")
+    m = Hand {}
+    let _ = m.act(mut p, 52, 20.0, 8.0, 0, "menu")
+    assert m.note() == "\u{1}look\n{\"why\":\"menu\",\"link\":\"https://a.test/to\",\"text\":\"Some words\",\"image\":\"\",\"selected\":\"\",\"editable\":false,\"own\":false}"
+    let _ = p.evaluate("oncontextmenu=e=>e.preventDefault()")?
+    let _ = m.act(mut p, 52, 20.0, 8.0, 0, "menu")
+    assert m.note().ends_with("\"own\":true}")
+
+    // Words are chosen with the mouse, but not where the page forbids it.
+    let _ = p.set_content(test_markup("<p id=a style='margin:0'>alpha beta gamma</p><p id=b style='margin:0;user-select:none'>delta</p>"), "https://a.test/")
+    m = Hand {}
+    press(mut m, mut p, 10.0, 8.0, 2)
+    assert p.evaluate("''+getSelection()")? == "\"alpha\""
+    let _ = m.act(mut p, 70, 0.0, 8.0, 1 | 1 << 8 | 1 << 12, "")
+    let _ = m.act(mut p, 3, 390.0, 8.0, 1 << 8, "")
+    let _ = m.act(mut p, 70, 390.0, 8.0, 2 | 1 << 12, "")
+    assert p.evaluate("''+getSelection()")? == "\"alpha beta gamma\""
+    let _ = p.evaluate("getSelection().removeAllRanges()")?
+    press(mut m, mut p, 10.0, 28.0, 2)
+    assert p.evaluate("''+getSelection()")? == "\"\""
 }
 
 test "keys scroll the page unless something takes them" {
@@ -504,30 +522,4 @@ test "keys scroll the page unless something takes them" {
     let _ = p.evaluate("x.blur();onkeydown=e=>e.preventDefault()")?
     let _ = m.act(mut p, 71, 0.0, 0.0, 0, "PageDown")
     assert p.evaluate("scrollY")? == "0"
-}
-
-test "a right click tells what it is on, and whether the page has a menu of its own" {
-    let p = test_page("<a href=/to>Some words</a>")?
-    defer p.close()
-    let m = Hand {}
-    let _ = m.act(mut p, 52, 20.0, 8.0, 0, "menu")
-    assert m.note() == "\u{1}look\n{\"why\":\"menu\",\"link\":\"https://a.test/to\",\"text\":\"Some words\",\"image\":\"\",\"selected\":\"\",\"editable\":false,\"own\":false}"
-    let _ = p.evaluate("oncontextmenu=e=>e.preventDefault()")?
-    let _ = m.act(mut p, 52, 20.0, 8.0, 0, "menu")
-    assert m.note().ends_with("\"own\":true}")
-}
-
-test "words are chosen with the mouse, but not where the page forbids it" {
-    let p = test_page("<p id=a style='margin:0'>alpha beta gamma</p><p id=b style='margin:0;user-select:none'>delta</p>")?
-    defer p.close()
-    let m = Hand {}
-    press(mut m, mut p, 10.0, 8.0, 2)
-    assert p.evaluate("''+getSelection()")? == "\"alpha\""
-    let _ = m.act(mut p, 70, 0.0, 8.0, 1 | 1 << 8 | 1 << 12, "")
-    let _ = m.act(mut p, 3, 390.0, 8.0, 1 << 8, "")
-    let _ = m.act(mut p, 70, 390.0, 8.0, 2 | 1 << 12, "")
-    assert p.evaluate("''+getSelection()")? == "\"alpha beta gamma\""
-    let _ = p.evaluate("getSelection().removeAllRanges()")?
-    press(mut m, mut p, 10.0, 28.0, 2)
-    assert p.evaluate("''+getSelection()")? == "\"\""
 }
