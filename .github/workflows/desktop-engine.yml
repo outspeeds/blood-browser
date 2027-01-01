@@ -36,10 +36,9 @@ jobs:
           apps/desktop/leave-room.sh blood check pagehost.main --all-errors --format=compact
       - name: Test
         run: |
-          blood test pkg/pagehost
-          if [ -f .desktop-tests ]; then
-            while IFS= read -r t; do [ -z "$t" ] || blood test "$t"; done < .desktop-tests
-          fi
+          # All at once: every call compiles the engine again.
+          touch .desktop-tests
+          tr -d '\r' < .desktop-tests | xargs blood test pkg/pagehost
   build:
     if: ${{ !contains(github.event.head_commit.message, '[check only]') }}
     runs-on: ubuntu-24.04
