@@ -4,12 +4,13 @@
 # A copy of packaging/windows/build-x64.sh without the command line's self-updater and version details.
 # LTO=thin turns link-time optimization on: Blood leaves one-line accessors of other files as real calls, even
 # @inline(always) ones, and only the linker can see through them. The link takes longer, so it is for releases.
+# PROFILE=FILE optimizes for what the engine did while profile.sh watched it.
 set -euo pipefail
 ir=${1:?IR directory}; out=$(realpath -m "${2:?output .exe}")
 [ -d "$ir" ] && [ -f "$ir/MANIFEST.txt" ] || { echo "missing IR manifest: $ir" >&2; exit 2; }
 grep -qx 'target: x86_64-pc-windows-msvc' "$ir/MANIFEST.txt" || { echo "IR target is not x86_64-pc-windows-msvc" >&2; exit 2; }
 root=$(cd "$(dirname "$0")/../.." && pwd)
-: "${CC:=clang}"; : "${JOBS:=8}"; lto=${LTO:-}
+: "${CC:=clang}"; : "${JOBS:=8}"; lto=${LTO:-}; profile=${PROFILE:+$(realpath "$PROFILE")}
 trip=x86_64-w64-mingw32
 gcc_lib=$("$trip-gcc" -print-libgcc-file-name); gcc_dir=$(dirname "$gcc_lib")
 syslib=/usr/x86_64-w64-mingw32/lib
@@ -18,6 +19,7 @@ obj=$(mktemp -d "${TMPDIR:-/tmp}/blood-win-obj.XXXXXX")
 trap 'rm -rf "$obj"' EXIT
 cflags=$(sed -n 's/^cflags: //p' MANIFEST.txt)
 linking=()
+[ -z "$profile" ] || cflags="$cflags -fprofile-use=$profile -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled -Wno-backend-plugin"
 if [ -n "$lto" ]; then
   # The code is made while linking, so the linker needs the processor too.
   cpu=$(grep -o -- '-march=[^ ]*' <<<"$cflags" | head -1 || true)
