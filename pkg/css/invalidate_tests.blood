@@ -529,6 +529,7 @@ test "hovering and typing leave alone what only the focus changes" {
     let d = dom.Document.new()
     let x = d.create_element("main")
     let field = d.create_element("input")
+    d.set_attr(field,base.atom.TYPE,"checkbox")
     let cell = d.create_element("i")
     d.append(d.root,x)
     d.append(x,field)
