@@ -24,8 +24,9 @@ pub fn main() -> u8 {
             if std.os.target() is .Windows { let _ = Windows.go_first() }
             return with_io(config, { move io => tab(move io) ?? 1 })
         }
+        if args.len() == 1 && args[0] == "index-fonts" { return with_io(config, { move io => index_fonts(move io) }) }
         if args.len() > 2 && args[0] == "lists" { return compile_lists(args) }
-        if args.len() > 1 && args[0] == "load" { return net.with_io(config, { move io => measure(move io, args) }) }
+        if args.len() > 1 && args[0] == "load" { return with_io(config, { move io => measure(move io, args) }) }
         if args.len() == 3 && args[0] == "probe" {
             let url = args[1].clone()
             let out = args[2].clone()
@@ -57,7 +58,7 @@ priv fn probe(move io: net.Handle, url: str, out: str) -> u8 needs { std.sys.Std
     let opened = try { page.goto_timed(url, 30_000)? }
     match opened {
         .Ok(l) => std.sys.Stdio.eprintln("$url status=${l.status} answer=${ms(std.perf.now_ns() - t)}ms")
-        .Err(e) => { std.sys.Stdio.eprintln("$url failed: ${e.message}"); return 1 }
+        .Err(e) => { std.sys.Stdio.eprintln("$url failed: ${explain(e.message)}"); return 1 }
     }
     let _ = try { page.wait(.Load, 20_000)? }
     std.sys.Stdio.eprintln("title='${page.title()}' loaded=${ms(std.perf.now_ns() - t)}ms")
@@ -69,11 +70,7 @@ priv fn probe(move io: net.Handle, url: str, out: str) -> u8 needs { std.sys.Std
             std.sys.Stdio.eprintln("first picture ${b.w}x${b.h} in ${drawn}ms")
             let made = try { image.png_encode(image.Image { w: b.w, h: b.h, pixels: b.px.clone() })? }
             match move made {
-                .Ok(bytes) => {
-                    // A locked process can't open files. Its output is the file.
-                    let saved = if std.os.target() is .Windows { try std.sys.Stdio.write_out(bytes) } else { try std.sys.Fs.write(out, bytes) }
-                    if saved is .Err(_) { return 1 }
-                }
+                .Ok(bytes) => { if !save_picture(out, bytes) { return 1 } }
                 .Err(_) => return 1
             }
         }
@@ -229,6 +226,7 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.I
         }
         if shield.look(mut p) { d.stale = true }
         if p.host.view.error is .Some(e) { error = e.message.clone() }
+        error = explain(error)
         let loading = p.host.view.phase is .Loading | .Interactive
         let now = std.perf.now_ns()
         // Without its style sheets a page is a jumble, so wait a moment for them.
