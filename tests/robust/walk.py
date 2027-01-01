@@ -44,7 +44,8 @@ kernel.CreateJobObjectW.argtypes = [C.c_void_p, W.LPCWSTR]
 kernel.SetInformationJobObject.argtypes = [W.HANDLE, C.c_int, C.c_void_p, W.DWORD]
 kernel.AssignProcessToJobObject.argtypes = [W.HANDLE, W.HANDLE]
 kernel.CloseHandle.argtypes = [W.HANDLE]
-kernel.GetProcessTimes.argtypes = [W.HANDLE] + [C.POINTER(C.c_uint64)] * 4
+kernel.QueryInformationJobObject.argtypes = [W.HANDLE, C.c_int, C.c_void_p, W.DWORD, C.c_void_p]
+kernel.OpenProcess.restype = W.HANDLE
 
 
 class Gone(Exception):
@@ -106,16 +107,30 @@ class Engine:
         del self.buf[:n]
         return out
 
+    def members(self):
+        """Handles of the engine's processes. A locked engine keeps its page in a child."""
+        ids = (C.c_size_t * 65)()
+        kernel.QueryInformationJobObject(self.job, 3, ids, C.sizeof(ids), None)
+        found = [kernel.OpenProcess(0x1000, False, ids[1 + i]) for i in range(ids[0] >> 32)]
+        return [h for h in found if h]
+
     def memory(self):
-        m = Counters()
-        m.cb = C.sizeof(m)
-        psapi.GetProcessMemoryInfo(int(self.p._handle), C.byref(m), m.cb)
-        return m.private / MB, m.peak_pagefile / MB
+        """MB in all of its processes: now, and the most one of them had."""
+        now = 0
+        for h in self.members():
+            m = Counters()
+            m.cb = C.sizeof(m)
+            if psapi.GetProcessMemoryInfo(h, C.byref(m), m.cb):
+                now += m.private
+            kernel.CloseHandle(h)
+        limits = Limits()
+        kernel.QueryInformationJobObject(self.job, 9, C.byref(limits), C.sizeof(limits), None)
+        return now / MB, limits.peak_process / MB
 
     def cpu(self):
-        t = [C.c_uint64() for _ in range(4)]
-        kernel.GetProcessTimes(int(self.p._handle), *[C.byref(x) for x in t])
-        return (t[2].value + t[3].value) / 1e7
+        t = (C.c_uint64 * 8)()
+        kernel.QueryInformationJobObject(self.job, 1, t, 48, None)
+        return (t[0] + t[1]) / 1e7
 
     def call(self, op, x=0, y=0, amount=0, text=''):
         """One request and its answer: (flags, url, title, error, whether something was painted)."""
