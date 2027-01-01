@@ -74,8 +74,8 @@ test "an icon is square, and its colours are whole again" {
     let b = image.png_encode(image.Image { w: 2, h: 1, pixels: [255, 0, 0, 255, 0, 0, 255, 255] })?
     let .Some(px) = icon_pixels(b.clone()) else { assert false; return }
     assert px.len() == 4096
-    let mid = (16 * 32 + 4) * 4u64
-    assert px[3] == 0 && px[mid] == 255 && px[mid + 2] == 0 && px[mid + 3] == 255 && px[mid + 24 * 4 + 2] == 255
+    let mid = (4 * 32 + 4) * 4u64
+    assert px[(20 * 32 + 4) * 4 + 3] == 0 && px[mid] == 255 && px[mid + 2] == 0 && px[mid + 3] == 255 && px[mid + 24 * 4 + 2] == 255
     assert icon_pixels([1, 2, 3]).is_none()
 }
 
