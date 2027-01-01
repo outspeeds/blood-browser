@@ -31,7 +31,7 @@ priv const MOST_WAITING: u64 = 100_663_296
 /// What was played longer ago than this goes first, in microseconds.
 priv const PAST_US: i64 = 10_000_000
 
-priv fn object(mut rt: js.Runtime, cls: u16) -> Handle {
+priv fn source_object(mut rt: js.Runtime, cls: u16) -> Handle {
     let h = rt.host.slots.event_target.add(EventTarget {}, cls)
     // It lives as long as the page: the state below is found by its number.
     let v = wrap(mut rt, Ref { cls, ix: h.ix })
@@ -264,8 +264,8 @@ pub fn MediaSource_is_type_supported(mut rt: js.Runtime, t: str) -> bool {
 pub fn MediaSource_can_construct_in_dedicated_worker() -> bool { false }
 
 pub fn MediaSource_new(mut rt: js.Runtime) -> Handle {
-    let made = object(mut rt, CLS_MEDIA_SOURCE)
-    let list = object(mut rt, CLS_SOURCE_BUFFER_LIST)
+    let made = source_object(mut rt, CLS_MEDIA_SOURCE)
+    let list = source_object(mut rt, CLS_SOURCE_BUFFER_LIST)
     if media_on(rt.host) {
         let s = studio(mut rt.host)
         s.sources.push(Source { ix: made.ix, list: list.ix })
@@ -301,7 +301,7 @@ pub fn MediaSource_add_source_buffer(mut rt: js.Runtime, this: Handle, kind: str
     if kind.is_empty() { fail rt.type_error("The type is empty") }
     if HTMLMediaElement_can_play_type(mut rt, kind) == "" { fail html_error(mut rt, "NotSupportedError") }
     if source_now(mut rt.host, this).0 != 1 { fail html_error(mut rt, "InvalidStateError") }
-    let made = object(mut rt, CLS_SOURCE_BUFFER)
+    let made = source_object(mut rt, CLS_SOURCE_BUFFER)
     let s = studio(mut rt.host)
     if s.source_of(this) is .Some(k) {
         s.feeds.push(Feed { ix: made.ix, source: k })
