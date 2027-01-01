@@ -621,7 +621,7 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
             }
             let shared = rest
             // Check the actual matches (including structural state), not just the hash.
-            if !same && shared == NO_STYLE && share && cache.get_view(hash) is .Some(old) && parent == old.parent && place == old.place && same_cascade(hits,old.hits) && equivalent(el, doc.at(old.node), old.saw_attr) {
+            if !same && shared == NO_STYLE && share && cache.get_view(hash) is .Some(old) && parent == old.parent && place == old.place && same_cascade(hits,old.hits) && equivalent(el, doc.at(old.node), old.saw_attr) && (doc.unstyled.is_empty() || doc.unstyled.contains(n.ix) == doc.unstyled.contains(old.node.ix)) {
                 for pair in old.pseudos { st.pseudos.insert((n.ix, pair.0), pair.1) }
                 shared = st.of_node[old.node.ix]
                 let exact = st.resolved[shared].asks_parent
