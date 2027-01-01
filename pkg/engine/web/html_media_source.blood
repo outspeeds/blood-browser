@@ -322,10 +322,19 @@ pub fn MediaSource_remove_source_buffer(mut rt: js.Runtime, this: Handle, buffer
     // Its tracks leave the player's file, and those behind them move up.
     let gone = std.mem.take(mut s.feeds[f].lanes)
     let keep: Vec<media.Lane> = []
-    let at: u64 = 0
-    for l in std.mem.take(mut s.players[i].file.lanes) { if !gone.contains(at) { keep.push(move l) }; at += 1 }
+    for at in 0..s.players[i].file.lanes.len() {
+        if !gone.contains(at) { keep.push(std.mem.replace(mut s.players[i].file.lanes[at], media.Lane.empty())) }
+    }
     s.players[i].file.lanes = move keep
-    for o in mut s.feeds { if o.source == k { for x in mut o.lanes { let was = x; for g in gone { if g < was { x -= 1 } } } } }
+    for o in 0..s.feeds.len() {
+        if s.feeds[o].source != k { continue }
+        for j in 0..s.feeds[o].lanes.len() {
+            let was = s.feeds[o].lanes[j]
+            let before: u64 = 0
+            for g in gone { if g < was { before += 1 } }
+            s.feeds[o].lanes[j] = was - before
+        }
+    }
     s.feeds[f].source = NO_SLOT
     s.feeds[f].updating = false
     s.feeds[f].stream = media.Stream.new()
