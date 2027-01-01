@@ -13,6 +13,7 @@
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
 #include <sddl.h>
+#include <aclapi.h>
 #include <bcrypt.h>
 #include <stdio.h>
 #include <wchar.h>
@@ -47,8 +48,8 @@ static const DWORD64 MITIGATIONS =
 
 // The internet, but not the local network or this PC. Windows' sockets and trusted certificates are set up in
 // the registry, so they need registryRead. It also opens the user's own part: see README.md.
-// The last is our own: it opens the font index and nothing else.
-static const WCHAR *CAPABILITIES[] = {L"internetClient", L"registryRead", L"pagehostFontIndex"};
+// The last is our own: it opens the font index and the filter lists, to read, and nothing else.
+static const WCHAR *CAPABILITIES[] = {L"internetClient", L"registryRead", L"pagehostShared"};
 enum { CAPABILITY_COUNT = sizeof CAPABILITIES / sizeof *CAPABILITIES };
 
 typedef BOOL(WINAPI *DeriveSids)(LPCWSTR, PSID **, DWORD *, PSID **, DWORD *);
@@ -246,6 +247,48 @@ static HANDLE create_index(const WCHAR *path) {
     return file;
 }
 
+// Lets locked processes read one more file, and nobody else anything more. 1 if they can now.
+static int share_file(WCHAR *path) {
+    SID_AND_ATTRIBUTES reader;
+    EXPLICIT_ACCESSW read = {0};
+    PSECURITY_DESCRIPTOR all = NULL;
+    PACL old, fresh = NULL;
+    int done = 0;
+    if (!capability(CAPABILITIES[CAPABILITY_COUNT - 1], &reader) ||
+        GetNamedSecurityInfoW(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &old, NULL, &all)) return 0;
+    for (DWORD i = 0; old && i < old->AceCount; i++) {
+        ACCESS_ALLOWED_ACE *ace;
+        if (GetAce(old, i, (void **)&ace) && ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE && EqualSid(&ace->SidStart, reader.Sid)) done = 1;
+    }
+    read.grfAccessPermissions = FILE_GENERIC_READ;
+    read.grfAccessMode = GRANT_ACCESS;
+    read.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    read.Trustee.ptstrName = (WCHAR *)reader.Sid;
+    if (!done && !SetEntriesInAclW(1, &read, old, &fresh))
+        done = !SetNamedSecurityInfoW(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, fresh, NULL);
+    LocalFree(fresh);
+    LocalFree(all);
+    return done;
+}
+
+// The same for a path in UTF-8: for the command that writes the filter lists.
+int pagehost_share(const unsigned char *path, size_t len) {
+    WCHAR wide[1024];
+    int n = len && len < 1024 ? MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)path, (int)len, wide, 1023) : 0;
+    if (n <= 0) return 0;
+    wide[n] = 0;
+    return share_file(wide);
+}
+
+// The compiled filter lists of the window, if there are any. Every start makes sure that pages can read them.
+int pagehost_share_lists(WCHAR *path, size_t room) {
+    const WCHAR *folder = index_folder();
+    if (!*folder || wcslen(folder) + 16 > room) return 0;
+    wcscpy(path, folder);
+    wcscpy(wcsrchr(path, '\\') + 1, L"lists.bin");
+    return share_file(path);
+}
+
 static ULONGLONG changed(const WCHAR *path) {
     WIN32_FILE_ATTRIBUTE_DATA a;
     if (!GetFileAttributesExW(path, GetFileExInfoStandard, &a)) return 0;
@@ -286,6 +329,8 @@ int pagehost_run_locked(const unsigned char *out, size_t out_len, const unsigned
         return failed("the output file");
     if (list_len && (block = open_utf8((const char *)list, list_len, GENERIC_READ, OPEN_EXISTING)) == INVALID_HANDLE_VALUE)
         return failed("the block list");
+    WCHAR lists[MAX_PATH];
+    pagehost_share_lists(lists, MAX_PATH);
     HANDLE page = start_locked(arguments(), file, block, 0);
     if (file) CloseHandle(file);
     // For a page with pipes, Windows' hidden console process would only take up memory.

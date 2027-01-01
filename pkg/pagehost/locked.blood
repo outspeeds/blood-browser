@@ -14,7 +14,10 @@ pub shareable extern service Lock {
     @target(os: "windows")
     fn probe() -> i32 = "pagehost_probe_sandbox";
     @target(os: "windows")
-    fn probe_inside(pid: u32, port: u32, file: [u8]) -> i32 = "pagehost_probe_inside";
+    fn probe_inside(pid: u32, port: u32, file: [u8], shared: [u8]) -> i32 = "pagehost_probe_inside";
+    /// Lets locked processes read a file: for whoever writes the filter lists.
+    @target(os: "windows")
+    fn share(path: [u8]) -> i32 = "pagehost_share";
 }
 
 /// The first argument of a process that must be locked.
@@ -35,10 +38,10 @@ pub fn lock(mut args: Vec<str>) -> Option<u8> needs { Lock } {
         if args[0] == LOCKED {
             if Lock.inside() != 1 { return .Some(3) }
             let _ = try args.remove(0)
-            if args.len() == 4 && args[0] == "probe-sandbox" {
+            if args.len() == 5 && args[0] == "probe-sandbox" {
                 let pid = (std.num.parse_u64(args[1]) ?? return .Some(2)).to_u32()
                 let port = (std.num.parse_u64(args[2]) ?? return .Some(2)).to_u32()
-                return .Some(Lock.probe_inside(pid, port, std.bytes.of_str(args[3])).to_u8())
+                return .Some(Lock.probe_inside(pid, port, std.bytes.of_str(args[3]), std.bytes.of_str(args[4])).to_u8())
             }
             return .None
         }
