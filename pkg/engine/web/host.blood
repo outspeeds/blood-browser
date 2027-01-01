@@ -156,6 +156,7 @@ pub const MAX_FRAMES: u32 = 256
 
 /// Everything about one document except the tree itself.
 pub struct View {
+    pub hidden: HiddenParts = HiddenParts {}
     pub phase: Phase = .Empty
     /// The viewport of a phone: geom_phone.blood.
     pub phone: Option<Phone> = .None
@@ -459,6 +460,7 @@ pub linear struct Host {
     pub events: Events = Events {}
     pub html_api: HtmlState = HtmlState {}
     pub io: net.Handle
+    pub shield: ShieldState = ShieldState {}
     pub jit_stats: Vec<u64> = []
     pub jit: Option<jsjit.Port> = .None
     pub gl_pool: Option<webgl.Pool> = .None

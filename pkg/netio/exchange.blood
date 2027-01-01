@@ -39,11 +39,14 @@ pub fn Io.job_start(mut io: Io, id: net.ReqId, move req: net.Request)
         if req.credentials != .Omit && !has_header(req.headers, "authorization") { req.headers.push(net.Header { name: "authorization", value: basic_auth(user, pass) }) }
         url = strip_userinfo(url)
     }
+    if io.cleaned(req, method, url) is .Some(u) { url = move u }
+    let upgraded = false
+    if io.encrypted(req, method, url) is .Some(u) { url = move u; upgraded = true }
     let limit = if req.timeout_ms > 0 { req.timeout_ms } else if req.stream { 1u64 << 40 } else { std.num.max(io.config.max_time_ms, io.config.timeout_ms) }
     let end = io.now + std.num.min(limit, 1u64 << 40) * 1_000_000
     let state = req.chain
     if state.end_ns != 0 { end = std.num.min(end, state.end_ns) }
-    let job = Job { id, queued_ns: io.now, hops: state.hops, rel: state.rel, tainted: state.tainted, cors: state.cors, req: move req, url: move url, page: move page, method: move method, end_ns: end, phase: .Waiting }
+    let job = Job { id, queued_ns: io.now, hops: state.hops, rel: state.rel, tainted: state.tainted, cors: state.cors, req: move req, url: move url, page: move page, method: move method, upgraded, end_ns: end, phase: .Waiting }
     let j = io.job_place(move job)
     io.ids.insert(id.raw, j)
     io.soon(end)
@@ -89,7 +92,8 @@ pub fn Io.job_send(mut io: Io, j: u32) needs { std.sys.Fs, std.sys.Net, std.sys.
         io.job_fail(j, .Blocked, "Redirect blocked by Content Security Policy", true)
         return
     }
-    if host_in_list(bare_host(host), io.config.block_hosts) { io.job_fail(j, .Blocked, "$host is blocked"); return }
+    if io.blocked.has(bare_host(host)) { io.job_fail(j, .Blocked, "$host is blocked"); return }
+    if io.job_stopped(ji) { io.job_fail(j, .Blocked, SHIELDED); return }
     let rule_dest = io.jobs[ji].req.probe_dest ?? io.jobs[ji].req.dest
     if request_blocked(io.config, host, io.jobs[ji].method, rule_dest) {
         io.job_fail(j, .Blocked, "Request blocked by a network rule")
@@ -161,6 +165,7 @@ pub fn Io.job_queue(mut io: Io, j: u32) {
     // A stream has no total deadline. It must still time out if the peer
     // opens a connection but never permits another stream.
     io.jobs[j.to_u64()].idle_ns = io.now + std.num.min(1u64 << 40, std.num.max(io.config.timeout_ms, io.config.connect_timeout_ms)) * 1000000
+    if io.jobs[j.to_u64()].upgraded { io.jobs[j.to_u64()].idle_ns = io.now + HTTPS_PATIENCE }
     io.soon(io.jobs[j.to_u64()].idle_ns)
     io.jobs[j.to_u64()].phase = .Waiting
     io.jobs[j.to_u64()].conn = NONE
@@ -238,7 +243,8 @@ pub fn Io.job_headers(mut io: Io, ji: u64, h2: bool) -> Vec<net.Header> {
     if io.sends_cookies(ji) {
         let rel = io.cookie_rel(ji)
         let nav = io.jobs[ji].req.dest == .Document && (io.jobs[ji].method == "GET" || io.jobs[ji].method == "HEAD")
-        cookie = io.jar.header(io.jobs[ji].url, rel, nav, io.unix, false, cookie_top(io.jobs[ji].req,io.jobs[ji].url),cookie_ancestor(io.jobs[ji].req,io.jobs[ji].url))
+        cookie = io.jar.header(io.jobs[ji].url, rel, nav, io.unix, false, cookie_top(io.jobs[ji].req,io.jobs[ji].url),cookie_ancestor(io.jobs[ji].req,io.jobs[ji].url),
+            io.keeps_apart(io.jobs[ji].url,cookie_top(io.jobs[ji].req,io.jobs[ji].url)))
     }
     if io.jobs[ji].req.cookies is .Some(own) { cookie = own.clone() }
     request_headers(HeaderInput {
@@ -305,6 +311,11 @@ priv fn Io.sent_headers(io: Io, ji: u64, protocol: str) -> Vec<Header> {
 pub fn Io.job_fail(mut io: Io, j: u32, kind: net.ErrorKind, message: str, csp_blocked: bool = false) needs { std.sys.Net, std.sys.Poll } {
     let ji = j.to_u64()
     if io.jobs[ji].phase == .Free { return }
+    if io.jobs[ji].upgraded && io.jobs[ji].phase == .Waiting && !(kind is .Aborted) {
+        io.job_detach(j)
+        io.jobs[ji].group = NONE
+        if io.fall_back(ji, kind) { io.retry.push(io.jobs[ji].id); io.jobs[ji].idle_ns = io.jobs[ji].end_ns; io.soon(io.now); return }
+    }
     if io.jobs[ji].cors && kind != .Aborted && !io.permissions.is_empty() {
         let origin = io.job_origin(ji)
         forget_permission(mut io.permissions,io.jobs[ji].req.top,origin,io.jobs[ji].url.text)
@@ -375,7 +386,7 @@ pub fn Io.job_head(mut io: Io, j: u32, status: u16, reason: str, headers: Vec<ne
         // A redirect may narrow the next hop's policy but cannot recover
         // details already stripped from the outgoing Referer.
         if io.jobs[ji].page is .Some(page) {
-            let prev = request_referer(io.jobs[ji].req,page,io.jobs[ji].url)
+            let prev = request_referer(io.jobs[ji].req,page,io.jobs[ji].url,io.config.shields.at(page.host).on)
             io.jobs[ji].req.referer_source = move prev
         }
         let policy = response_referrer_policy(headers)
@@ -459,7 +470,7 @@ pub fn Io.emit_head(io: Io, ji: u64, status: u16, reason: str, headers: Vec<net.
     // the filtered result even for a cache hit, including an explicit "".
     let referrer: Option<str> = .None
     if io.jobs[ji].req.mode is .Navigate && io.jobs[ji].page is .Some(page) {
-        referrer = .Some(request_referer(io.jobs[ji].req, page, io.jobs[ji].url))
+        referrer = .Some(request_referer(io.jobs[ji].req, page, io.jobs[ji].url, io.config.shields.at(page.host).on))
     }
     io.emit(.Head { id: io.jobs[ji].id, head: net.Head {
         navigation_referrer: move referrer, timing: move timing, wire: move wire, status, status_text: net.own(reason), url: io.jobs[ji].url.text.clone(), redirected: io.jobs[ji].hops > 0
@@ -557,6 +568,13 @@ priv fn Io.job_redirect(mut io: Io, j: u32, status: u16, location: str, reason: 
         io.jobs[ji].req.non_replayable = false
         io.jobs[ji].req.body = []
         io.jobs[ji].req.headers.retain({ h => !h.name.is_empty() && !names_body(h.name) })
+    }
+    if io.jobs[ji].req.dest == .Document {
+        // A site that leads back to its unencrypted address has nothing else to offer.
+        if to.scheme == "http" && io.jobs[ji].url.scheme == "https" && to.host == io.jobs[ji].url.host { let _ = io.plain.insert(to.host.clone()) }
+        if site_of(to.host) != site_of(io.jobs[ji].url.host) && io.cleaned(io.jobs[ji].req, io.jobs[ji].method, to) is .Some(u) { to = move u }
+        io.jobs[ji].upgraded = false
+        if io.encrypted(io.jobs[ji].req, io.jobs[ji].method, to) is .Some(u) { to = move u; io.jobs[ji].upgraded = true }
     }
     let from = origin_of(io.jobs[ji].url)
     let next = origin_of(to)

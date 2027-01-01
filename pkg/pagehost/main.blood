@@ -33,6 +33,8 @@ pub fn main() -> u8 {
             if std.os.target() is .Windows { let _ = Windows.go_first() }
             return net.with_io(config, { move io => tab(move io) ?? 1 })
         }
+        if args.len() > 2 && args[0] == "lists" { return compile_lists(args) }
+        if args.len() > 1 && args[0] == "load" { return net.with_io(config, { move io => measure(move io, args) }) }
         if args.len() == 3 && args[0] == "probe" {
             let url = args[1].clone()
             let out = args[2].clone()
@@ -51,7 +53,7 @@ pub fn hosts_in(list: str) -> Vec<str> {
     for line in list.split("\n") {
         let words = line.split("#")[0].trim().split(" ")
         let name = words[words.len() - 1].trim()
-        if name.contains(".") && name != "0.0.0.0" && name != "127.0.0.1" { out.push(name.to_lower()) }
+        if name.contains(".") && name != "0.0.0.0" && name != "127.0.0.1" { out.push(net.lower(name)) }
     }
     move out
 }
@@ -162,6 +164,7 @@ priv fn reply(p: web.Page, bitmap: raster.Bitmap, pixels: raster.Bitmap, error: 
     let flags: u32 = if at > 0 { 1 } else { 0 }
     if at + 1 < entries.len() { flags += 2 }
     if p.host.view.phase is .Requested | .Loading | .Interactive { flags += 4 }
+    flags |= stopped_flags(p)
     let b = std.bytes.Bytes.new()
     for v in [bitmap.w, bitmap.h, flags, url.len().to_u32(), title.len().to_u32(), error.len().to_u32()] {
         b.push_u32_le(v)
@@ -206,6 +209,7 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.I
         let raw = receive(n)?
         if raw.len() != n { return 2 }
         let text = std.bytes.Bytes.into_str(move raw) ?? return 2
+        if op == OP_SHIELDS { take_switches(mut p, text); reply(p, nothing(), d.last, "")?; continue }
         let scale = dpi.to_f32() / 96.0
         let x = std.bytes.load_u32_le(b.view_of(), 16).to_f32() / scale
         let y = std.bytes.load_u32_le(b.view_of(), 20).to_f32() / scale
@@ -226,6 +230,7 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.I
             if p.pump_ready(until) != 0 { break }
             d.stale = true
         }
+        if p.host.hide_new() { d.stale = true }
         if p.host.view.error is .Some(e) { error = e.message.clone() }
         let loading = p.host.view.phase is .Loading | .Interactive
         let now = std.perf.now_ns()

@@ -1,0 +1,39 @@
+/// A list of hosts that stays quick however long it is. It answers as `host_in_list` does.
+namespace net
+
+pub struct HostSet { priv names: Set<str>, priv all: bool }
+
+pub fn HostSet.from_list(list: Vec<str>) -> HostSet {
+    let s = HostSet { names: Set.new(), all: false }
+    for raw in list {
+        let entry = policy_host(raw.trim())
+        if entry == "*" { s.all = true; continue }
+        let from: u64 = if entry.starts_with("*.") { 2 } else if entry.starts_with(".") { 1 } else { 0 }
+        let name = bare_host(entry[from..])
+        if !name.is_empty() { let _ = s.names.insert(move name) }
+    }
+    move s
+}
+
+pub fn HostSet.has(s: HostSet, host: str) -> bool {
+    if s.all { return true }
+    if s.names.len() == 0 { return false }
+    let name = policy_host(host)
+    if s.names.contains(name) { return true }
+    // An address isn't below another one.
+    if host_ip(host) is .Some(_) { return false }
+    let b: [u8] = name
+    for i in 0..b.len() {
+        if b[i] == '.' && s.names.contains(net.own(name[i + 1..])) { return true }
+    }
+    false
+}
+
+test "a host set answers as the list does" {
+    let list: Vec<str> = ["example.com", ".dot.test", "*.star.test", "localhost", "127.0.0.1", "[::1]", "UPPER.test.", ""]
+    let s = HostSet.from_list(list)
+    for host in ["example.com", "a.example.com", "badexample.com", "x.dot.test", "star.test", "a.b.star.test", "127.0.0.1", "1.127.0.0.1", "::1", "upper.test", "A.EXAMPLE.COM.", "com", "test", ""] {
+        assert s.has(host) == host_in_list(host, list)
+    }
+    assert HostSet.from_list(["*"]).has("anything") && !HostSet.from_list([]).has("anything")
+}

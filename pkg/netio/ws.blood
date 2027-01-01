@@ -31,11 +31,12 @@ pub fn Io.ws_open(mut io: Io, inspect: bool, id: ReqId, url: str, protocols: Vec
     let port = u.port ?? (if secure { 443 } else { 80 })
     for b in BAD_PORTS { if b == port { io.refuse(id, .Blocked, "blocked port"); return } }
     if !origin_allowed(io.config,u) || io.config.block.contains(.WebSocket) ||
-        host_in_list(bare_host(u.host), io.config.block_hosts) || request_blocked(io.config, u.host, "GET", .WebSocket) ||
+        io.blocked.has(bare_host(u.host)) || request_blocked(io.config, u.host, "GET", .WebSocket) ||
         io.open >= MAX_SOCKETS {
         io.refuse(id, .Blocked, "WebSocket refused by policy")
         return
     }
+    if io.stops(u, origin, T_SOCKET) { io.refuse(id, .Blocked, SHIELDED); return }
     if protocols.len() > 128 { io.refuse(id, .Protocol, "too many WebSocket protocols"); return }
     for i in 0..protocols.len() {
         if !header_ok(Header { name: protocols[i].clone(), value: "" }) { io.refuse(id, .Protocol, "invalid WebSocket protocol"); return }
@@ -75,7 +76,8 @@ pub fn Io.ws_connected(mut io: Io, ci: u32) needs { std.sys.Net, std.sys.Poll, s
     if !origin.is_empty() { headers.push(("Origin", origin.clone())) }
     let page = (try std.url.parse(origin)).ok()
     let rel: SiteRel = if page is .Some(p) && site_of(p.host) == site_of(u.host) && ((p.scheme == "https") == (u.scheme == "wss")) { .SameSite } else { .Cross }
-    let cookie = io.jar.header(u, rel, false, io.unix)
+    let apart = io.keeps_apart(u,origin)
+    let cookie = io.jar.header(u, rel, false, io.unix, false, if apart { origin } else { "" }, false, apart)
     if !cookie.is_empty() { headers.push(("Cookie", move cookie)) }
     headers.push(("User-Agent", if io.config.user_agent.is_empty() { DEFAULT_USER_AGENT } else { io.config.user_agent.clone() }))
     ws_extra(mut headers, io.config.headers)
@@ -141,7 +143,7 @@ pub fn Io.ws_read(mut io: Io, ci: u32) needs { std.sys.Net, std.sys.Poll, std.sy
             io.sockets[i].client = move cl
         }
         if h.status == 101 {
-            for field in h.headers { if field.name == "set-cookie" { io.set_cookie(u, field.value, .Http, .Same, false, io.unix) } }
+            for field in h.headers { if field.name == "set-cookie" { io.set_cookie(u, field.value, .Http, .Same, false, io.unix, if io.keeps_apart(u,io.sockets[i].origin) { io.sockets[i].origin.clone() } else { "" }) } }
         }
     }
     let events: Vec<http.WsEvent> = []

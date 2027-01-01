@@ -41,6 +41,7 @@ pub fn Host.on_event(mut h: Host, move ev: net.Event) {
         h.enter(back)
         return
     }
+    if ev is .Failed { kind: .Blocked, message, .. } && message == net.SHIELDED { h.shield.stopped += 1 }
     if h.o.trace_turns {
         mark_input(mut h, id, ev)
         if ev is .Head { head, .. } && !head.timing.is_empty() { transport_turn(mut h, id, head) }

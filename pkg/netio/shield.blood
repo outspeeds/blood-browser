@@ -1,0 +1,152 @@
+/// The protection switches where requests are made: lists, cookies kept apart, encryption first, and
+/// what the page thread asks about its documents.
+namespace net
+
+/// How long an address that was asked for unencrypted may take to answer encrypted.
+priv const HTTPS_PATIENCE: u64 = 4_000_000_000
+
+priv fn close_lists(move maps: Vec<std.ReadMap>) { Vec.drain_with(move maps, { move m => { let _ = try m.close() } }) }
+
+/// Takes new switches. The lists are mapped, not read: all pages share that memory.
+pub fn Io.set_shields(mut io: Io, move s: Shields) needs { std.sys.Fs } {
+    if s.lists != io.config.shields.lists {
+        close_lists(std.mem.replace(mut io.filters, Vec.new_linear<std.ReadMap>()))
+        if !s.lists.is_empty() {
+            match move (try std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(s.lists))) {
+                .Ok(m) => { if filter_ok(m.view_of()) { io.filters.push_linear(move m) } else { let _ = try m.close() } }
+                .Err(_) => {}
+            }
+            // Forget a file that doesn't work, so the same switches try it again.
+            if io.filters.is_empty_linear() { s.lists = "" }
+        }
+    }
+    io.spared = ("", 0)
+    io.config.shields = move s
+}
+
+priv fn host_of(url: str) -> str {
+    if url.is_empty() { return "" }
+    if (try std.url.parse(url)).ok() is .Some(u) { u.host.clone() } else { "" }
+}
+
+priv fn kind_of(d: Dest) -> u32 {
+    match d {
+        .Script | .Worker => T_SCRIPT, .Image => T_IMAGE, .Style => T_STYLE, .Font => T_FONT, .Media => T_MEDIA
+        .Fetch | .Xhr => T_XHR, .Frame => T_FRAME, .WebSocket => T_SOCKET, .Other => T_OTHER, .Document => 0
+    }
+}
+
+/// What the lists except on the page at `top`. Nearly every question is about the same page.
+priv fn Io.page_exceptions(mut io: Io, top: str) -> u32 {
+    if io.spared.0 != top {
+        let got: u32 = 0
+        if !io.filters.is_empty_linear() && (try std.url.parse(top)).ok() is .Some(u) { got = filter_page(io.filters[0].view_of(), u) }
+        io.spared = (net.own(top), got)
+    }
+    io.spared.1
+}
+
+/// Whether the switches stop a request for `url` from the page at `top`.
+pub fn Io.stops(mut io: Io, url: std.url.Url, top: str, kind: u32) -> bool {
+    if kind == 0 || !io.config.shields.any() { return false }
+    let host = host_of(top)
+    if host.is_empty() { return false }
+    let g = io.config.shields.at(host)
+    if g.scripts && kind == T_SCRIPT { return true }
+    if !g.ads || io.filters.is_empty_linear() || io.page_exceptions(top) & T_PAGE != 0 { return false }
+    filter_verdict(io.filters[0].view_of(), filter_ask(url, host, kind)) == .Block
+}
+
+pub fn Io.job_stopped(mut io: Io, ji: u64) -> bool {
+    if !io.config.shields.any() { return false }
+    let top = if io.jobs[ji].req.top.is_empty() { io.jobs[ji].req.referrer.clone() } else { io.jobs[ji].req.top.clone() }
+    let url = io.jobs[ji].url.clone()
+    io.stops(url, top, kind_of(io.jobs[ji].req.probe_dest ?? io.jobs[ji].req.dest))
+}
+
+/// Whether cookies of `u` are kept apart for each site they are met on: on any page of another site.
+pub fn Io.keeps_apart(io: Io, u: std.url.Url, top: str) -> bool {
+    if !io.config.shields.any() { return false }
+    let host = host_of(top)
+    !host.is_empty() && site_of(host) != site_of(u.host) && io.config.shields.at(host).on
+}
+
+/// The encrypted address to try first for a page, if any.
+pub fn Io.encrypted(io: Io, req: Request, method: str, u: std.url.Url) -> Option<std.url.Url> {
+    if req.dest != .Document || method != "GET" || !tries_https(u) || io.plain.contains(u.host) || !io.config.shields.at(u.host).on { return .None }
+    (try std.url.parse("https${u.text[4..]}")).ok()
+}
+
+/// A page's address without what follows people across sites.
+pub fn Io.cleaned(io: Io, req: Request, method: str, u: std.url.Url) -> Option<std.url.Url> {
+    if req.dest != .Document || method != "GET" || !io.config.shields.at(u.host).on { return .None }
+    let text = without_trackers(u.text) ?? return .None
+    (try std.url.parse(text)).ok()
+}
+
+/// Goes back to the address as it was asked for when encryption doesn't work there. Only before the
+/// request went out: a slow or broken answer is no reason.
+pub fn Io.fall_back(mut io: Io, ji: u64, kind: ErrorKind) -> bool {
+    if !io.jobs[ji].upgraded || io.jobs[ji].phase != .Waiting || !(kind is .Connect | .Tls | .Certificate | .Timeout | .Protocol) { return false }
+    let .Some(u) = (try std.url.parse("http${io.jobs[ji].url.text[5..]}")).ok() else { return false }
+    let _ = io.plain.insert(u.host.clone())
+    io.jobs[ji].url = move u
+    io.jobs[ji].upgraded = false
+    true
+}
+
+/// Sends what `fall_back` changed.
+pub fn Io.send_again(mut io: Io) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    for id in std.mem.take(mut io.retry) {
+        if io.ids.get_cloned(id.raw) is .Some(j) && io.jobs[j].phase is .Waiting && io.jobs[j].group == NONE { io.job_send(j) }
+    }
+}
+
+priv fn hiding(selectors: Vec<str>) -> str {
+    let out = ""
+    // One rule each: a selector that isn't understood must not take others with it.
+    for s in selectors { out.push(s); out.push("{display:none!important}\n") }
+    out
+}
+
+pub const PAGE_ON: u8 = 1
+pub const PAGE_NO_SCRIPTS: u8 = 2
+pub const PAGE_UNIFORM: u8 = 4
+/// Classes and ids that turn up on the page may bring in more rules (`Cmd.NameShield`).
+pub const PAGE_NAMES: u8 = 8
+
+/// The switches for a document at `url` in the page at `top`, then a style sheet that hides its ads.
+pub fn Io.page_shield(mut io: Io, url: str, top: str) -> Vec<u8> {
+    let host = host_of(top)
+    let g = io.config.shields.at(host)
+    let bits: u8 = if g.on { PAGE_ON } else { 0 }
+    if g.scripts { bits |= PAGE_NO_SCRIPTS }
+    if g.prints { bits |= PAGE_UNIFORM }
+    let css = ""
+    if g.ads && !host.is_empty() && !io.filters.is_empty_linear() {
+        let except = io.page_exceptions(top)
+        if except & (T_PAGE | T_HIDE) == 0 {
+            let generic = except & T_GENERIC_HIDE == 0
+            if generic { bits |= PAGE_NAMES }
+            let own = host_of(url)
+            css = hiding(filter_hides(io.filters[0].view_of(), if own.is_empty() { host } else { own }, generic))
+        }
+    }
+    let out: Vec<u8> = [bits]
+    out.push_bytes(css)
+    move out
+}
+
+pub fn Io.name_shield(io: Io, url: str, names: Vec<str>) -> Vec<u8> {
+    if io.filters.is_empty_linear() { return [] }
+    std.bytes.of_str(hiding(filter_named(io.filters[0].view_of(), host_of(url), names)))
+}
+
+/// Starts of the file names of the fonts that come with Windows.
+priv const WINDOWS_FONTS: str = "andmoipa arial ariblk bahnschrift calibri cambria candara cascadia comic consola constan corbel cour ebrima framd gabriola gadugi georgia himalaya holomdl2 impact inkfree javatext l_10646 leelaw leelu lucon malgun marlett micross mingliub mmrtext monbaiti msgothic msjh mstmc msyh msyi mvboli nirmala ntailu pala phagspa sansserifcollection segmdl2 segoe segui simsun sitka sylfaen symbol tahoma taile times trebuc verdana webdings wingding yugoth"
+
+/// Installed fonts tell computers apart better than anything else, so pages only get what everyone has.
+priv fn common_font(file: str) -> bool {
+    for start in WINDOWS_FONTS.split(" ") { if file.starts_with(start) { return true } }
+    false
+}

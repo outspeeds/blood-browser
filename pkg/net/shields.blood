@@ -1,0 +1,112 @@
+/// The user's protection switches, and the rules that need no list.
+namespace net
+
+/// What is switched on for one site. Without `on` nothing is, whatever the others say.
+@derive(Copy, Eq, Show)
+pub struct Guard {
+    pub on: bool = false
+    /// Ads and trackers.
+    pub ads: bool = false
+    /// Fingerprinting.
+    pub prints: bool = false
+    /// Scripts don't run at all.
+    pub scripts: bool = false
+}
+
+@derive(Eq)
+pub struct Shields {
+    /// The compiled lists (`compile_filters`), "" for none.
+    pub lists: str = ""
+    pub usual: Guard = Guard {}
+    /// Sites with switches of their own.
+    pub sites: Vec<(str, Guard)> = []
+}
+
+/// Said of a request the switches stopped. The page counts these.
+pub const SHIELDED: str = "stopped by protection"
+
+priv fn digit(s: str, i: u64) -> bool { i < s.len() && s.byte(i) == '1' }
+
+priv fn guard_from(s: str) -> Guard {
+    let on = digit(s, 0)
+    Guard { on, ads: on && digit(s, 1), prints: on && digit(s, 2), scripts: on && digit(s, 3) }
+}
+
+/// The window's text: `lists PATH`, `usual 1110` and `site example.com 1010` lines. The digits are the
+/// overall switch, ads and trackers, fingerprinting, and scripts blocked.
+pub fn Shields.parse(text: str) -> Shields {
+    let s = Shields {}
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if line.starts_with("lists ") { s.lists = net.own(line[6..]); continue }
+        let words = line.split(" ")
+        if words.len() == 2 && words[0] == "usual" { s.usual = guard_from(words[1]) }
+        if words.len() == 3 && words[0] == "site" { s.sites.push((net.lower(words[1]), guard_from(words[2]))) }
+    }
+    move s
+}
+
+/// Whether anything is on anywhere.
+pub fn Shields.any(s: Shields) -> bool { s.usual.on || s.sites.any({ x => x.1.on }) }
+
+/// The switches for a page at `host`. A site's own ones cover the hosts below it too.
+pub fn Shields.at(s: Shields, host: str) -> Guard {
+    let best: u64 = 0
+    let got = s.usual
+    for site in s.sites {
+        if site.0.len() > best && under(host, site.0) { best = site.0.len(); got = site.1 }
+    }
+    got
+}
+
+/// Parts of an address that only follow a person from one site to the next.
+priv fn follows(name: str) -> bool {
+    name is "fbclid" | "gclid" | "gclsrc" | "gbraid" | "wbraid" | "dclid" | "msclkid" | "yclid" | "ysclid" | "twclid" | "ttclid" | "igshid" | "li_fat_id"
+        | "mc_eid" | "mkt_tok" | "oly_anon_id" | "oly_enc_id" | "vero_id" | "wickedid" | "__s" | "_hsenc" | "_hsmi" | "__hssc" | "__hstc" | "__hsfp" | "hsctatracking"
+        | "s_cid" | "rb_clickid" | "irclickid" | "_openstat" | "guce_referrer" | "guce_referrer_sig" | "ml_subscriber" | "ml_subscriber_hash" | "epik"
+}
+
+/// `url` without such parts, or nothing if it has none. The rest stays exactly as it was.
+pub fn without_trackers(url: str) -> Option<str> {
+    let ask = url.find("?") ?? return .None
+    let hash = url.find_from("#", ask) ?? url.len()
+    let kept = ""
+    let cut = false
+    for part in net.own(url[ask + 1..hash]).split("&") {
+        let end = part.find("=") ?? part.len()
+        if follows(net.lower(part[0..end])) { cut = true; continue }
+        if !kept.is_empty() { kept.push("&") }
+        kept.push(part)
+    }
+    if !cut { return .None }
+    let out = net.own(url[0..ask])
+    if !kept.is_empty() { out.push("?"); out.push(kept) }
+    out.push(url[hash..])
+    .Some(move out)
+}
+
+/// Whether a plain `http:` address should be tried encrypted first: not on this machine or an own network.
+pub fn tries_https(u: std.url.Url) -> bool {
+    u.scheme == "http" && u.port.is_none() && u.host.contains(".") && host_ip(u.host).is_none()
+        && !u.host.ends_with(".localhost") && !u.host.ends_with(".local") && !u.host.ends_with(".test") && !u.host.ends_with(".internal") && !u.host.ends_with(".onion")
+}
+
+test "switches: the usual ones, and a site's own" {
+    let s = Shields.parse("lists C:\\some dir\\a.bin\nusual 1110\r\nsite Shop.test 0111\nsite a.shop.test 1001\nnonsense\n")
+    assert s.lists == "C:\\some dir\\a.bin"
+    assert s.at("news.test") == Guard { on: true, ads: true, prints: true }
+    assert s.at("www.shop.test") == Guard {} && s.at("badshop.test").on
+    assert s.at("x.a.shop.test") == Guard { on: true, scripts: true }
+    assert Shields {}.at("news.test") == Guard {}
+}
+
+test "addresses lose what follows people and nothing else" {
+    assert without_trackers("https://a.test/p?id=1&fbclid=x&b=%20#h") == .Some("https://a.test/p?id=1&b=%20#h")
+    assert without_trackers("https://a.test/p?gclid=x") == .Some("https://a.test/p")
+    assert without_trackers("https://a.test/p?id=1&utm_source=x").is_none() && without_trackers("https://a.test/").is_none()
+}
+
+test "only public names are tried encrypted first" {
+    for u in ["http://example.com/a"] { assert tries_https(std.url.parse(u)?) }
+    for u in ["https://example.com/", "http://example.com:8080/", "http://localhost/", "http://127.0.0.1/", "http://[::1]/", "http://nas/", "http://printer.local/"] { assert !tries_https(std.url.parse(u)?) }
+}
