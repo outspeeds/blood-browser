@@ -15,6 +15,9 @@ jobs:
   # Mistakes show here minutes before the build is done. Name tests to run in .desktop-tests, one filter a line.
   check:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read # To fetch the store of the desktop branch.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -23,13 +26,34 @@ jobs:
       - name: Install the pinned Blood
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld
+          sudo apt-get install -y -qq clang lld gcc-mingw-w64-x86-64 zstd
           packaging/ci/provision-compiler-memory.sh
           version=$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood)
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood-install.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
           echo "56f2d69efbca86a911f67daf073b426152a68a7cae29757f5aa83f20b8008a10  $RUNNER_TEMP/blood-install.sh" | sha256sum -c -
           sh "$RUNNER_TEMP/blood-install.sh" --version "$version"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Compile the C files
+        run: apps/desktop/compile-c.sh
+      # What the compiler learned in this branch's last check, so that only changed code is checked again. GitHub keeps
+      # one branch's caches from the others, and the build job doesn't use them.
+      - name: Fetch the last check's store
+        id: store
+        uses: actions/cache/restore@v6
+        with:
+          path: .blood/store-main
+          key: check-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: check-${{ github.ref_name }}-
+      - name: Or begin with the desktop branch's
+        if: ${{ !steps.store.outputs.cache-matched-key }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=check-store&per_page=50" \
+            --jq '[.artifacts[] | select(.workflow_run.head_branch == "desktop" and (.expired | not))][0].workflow_run.id // empty') || true
+          [ -n "$run" ] || { echo 'No store yet: this check starts from nothing.'; exit 0; }
+          gh run download "$run" -R "$GITHUB_REPOSITORY" -n check-store -D "$RUNNER_TEMP/store" &&
+            tar --zstd -xf "$RUNNER_TEMP/store/store.tar.zst" || { echo 'Could not fetch it.'; rm -rf .blood/store-main; }
       - name: Check
         run: |
           blood pkg fetch
@@ -40,6 +64,22 @@ jobs:
           if [ -f .desktop-tests ]; then
             while IFS= read -r t; do [ -z "$t" ] || blood test "$t"; done < .desktop-tests
           fi
+      - name: Keep the store
+        if: ${{ !cancelled() && hashFiles('.blood/store-main/**') != '' }}
+        uses: actions/cache/save@v6
+        with:
+          path: .blood/store-main
+          key: ${{ steps.store.outputs.cache-primary-key }}
+      - name: Pack the store for new branches
+        if: github.ref_name == 'desktop'
+        run: tar --zstd -cf "$RUNNER_TEMP/store.tar.zst" .blood/store-main
+      - uses: actions/upload-artifact@v7
+        if: github.ref_name == 'desktop'
+        with:
+          name: check-store
+          path: ${{ runner.temp }}/store.tar.zst
+          retention-days: 7
+          compression-level: 0
   build:
     if: ${{ !contains(github.event.head_commit.message, '[check only]') }}
     runs-on: ubuntu-24.04
