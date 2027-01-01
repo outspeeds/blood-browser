@@ -1,12 +1,17 @@
 /// A fresh Windows profile populates trusted roots lazily. Ask the OS to build
-/// the missing end of a chain in a bounded child, without stalling the I/O loop.
+/// the missing end of a chain on a thread, without stalling the I/O loop.
 /// Success only triggers a new handshake using the updated system trust store.
 namespace net
 
 priv linear struct RootCheck {
     group: u32
     until_ns: u64
-    child: std.sys.IoChild
+    check: i32
+}
+
+pub fn RootCheck.forget(move c: RootCheck) {
+    let RootCheck { check, .. } = move c
+    if std.os.target() is .Windows { provide { winroots.Native } { let _ = winroots.Native.drop(check) } }
 }
 
 pub fn Io.check_root(mut io: Io, ci: u32, der: Vec<u8>) -> bool
@@ -20,11 +25,10 @@ pub fn Io.check_root(mut io: Io, ci: u32, der: Vec<u8>) -> bool
     let fingerprint = std.crypto.sha256(der)
     if io.groups[gi].root_attempts.len() >= 3 || io.groups[gi].root_attempts.contains(fingerprint) { return false }
     if io.root_checks.len_linear() >= 8 || io.groups[gi].waiting.is_empty() { return false }
-    let exe = std.sys.Process.self_path() ?? return false
-    let cmd = std.sys.argv_command([move exe, "__windows_root", std.enc.base64_str(der, .Standard)])
-    let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: false }
-    let child = std.sys.spawn_io(cmd, opts) ?? return false
-    io.root_checks.push_linear(RootCheck { group: g, until_ns: io.now + 3 * SEC, child: move child })
+    let check = -1i32
+    if std.os.target() is .Windows { check = provide { winroots.Native } { winroots.Native.start(der.view_of()) } }
+    if check < 0 { return false }
+    io.root_checks.push_linear(RootCheck { group: g, until_ns: io.now + 3 * SEC, check })
     io.groups[gi].root_attempts.push(fingerprint)
     io.groups[gi].root_pending = true
     io.conn_shut(ci, false)
@@ -42,24 +46,22 @@ pub fn Io.poll_roots(mut io: Io) needs { std.sys.Process, std.sys.Fs, std.sys.Tl
         }
         let refresh = false
         if active && io.now < check.until_ns {
-            match try check.child.try_wait() {
-                .Ok(.None) => {
-                    io.soon(std.num.min(check.until_ns, io.now + 10000000))
-                    io.root_checks.push_linear(move check)
-                    continue
-                }
-                .Ok(.Some(status)) => refresh = status is .Code { code: 0 }
-                .Err(_) => {}
+            let said = 0i32
+            if std.os.target() is .Windows { said = provide { winroots.Native } { winroots.Native.poll(check.check) } }
+            if said < 0 {
+                io.soon(std.num.min(check.until_ns, io.now + 10000000))
+                io.root_checks.push_linear(move check)
+                continue
             }
-        }
-        let RootCheck { child, .. } = move check
+            refresh = said == 1
+            let RootCheck { .. } = move check
+        } else { check.forget() }
         if refresh {
-            let _ = try child.close_exit()
             let store = io.read_roots()
             io.roots[0].replace_roots(move store)
-        } else { child.abort() }
+        }
         io.groups[gi].root_pending = false
         io.touch(g)
     }
-    Vec.drain_with(move pending, { move item => { let RootCheck { child, .. } = move item; child.abort() } })
+    Vec.drain_with(move pending, { move item => item.forget() })
 }

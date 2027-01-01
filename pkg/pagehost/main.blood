@@ -6,27 +6,18 @@
 namespace pagehost
 
 pub shareable extern service Windows {
-    @target(os: "windows")
-    fn resolve_root(der: [u8]) -> i32 = "blood_windows_chain";
     fn go_first() -> i32 = "pagehost_go_first";
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, Windows } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Windows, Lock } {
         let args = std.os.args()
-        if args.len() == 2 && args[0] == "__windows_root" {
-            if std.os.target() is .Windows {
-                let der = std.enc.base64_decode_vec(args[1], .Standard) ?? return 2
-                return if Windows.resolve_root(der.view_of()) == 1 { 0 } else { 1 }
-            }
-            return 2
-        }
+        if lock(mut args) is .Some(code) { return code }
         let config = net.Config { allow_file: false, windows_roots: std.os.target() is .Windows }
         if args.len() == 3 && args[0] == "serve" && args[1] == "--block" {
-            let read = try { std.sys.Fs.read(args[2])? }
-            match read {
-                .Ok(list) => config.block_hosts = hosts_in(std.text.from_utf8_lossy(list))
-                .Err(_) => { std.sys.Stdio.eprintln("can't read the block list"); return 2 }
+            match block_list(args[2]) {
+                .Some(list) => config.block_hosts = hosts_in(list)
+                .None => { std.sys.Stdio.eprintln("can't read the block list"); return 2 }
             }
         }
         if args.len() > 0 && args[0] == "serve" {
@@ -38,7 +29,7 @@ pub fn main() -> u8 {
             let out = args[2].clone()
             return net.with_io(config, { move io => probe(move io, url, out) })
         }
-        std.sys.Stdio.eprintln("usage: pagehost serve [--block FILE] | pagehost probe URL OUT.png")
+        std.sys.Stdio.eprintln("usage: pagehost serve [--block FILE] | pagehost probe URL OUT.png | pagehost probe-sandbox")
         2
     }
 }
@@ -51,7 +42,7 @@ pub fn hosts_in(list: str) -> Vec<str> {
     for line in list.split("\n") {
         let words = line.split("#")[0].trim().split(" ")
         let name = words[words.len() - 1].trim()
-        if name.contains(".") && name != "0.0.0.0" && name != "127.0.0.1" { out.push(name.to_lower()) }
+        if name.contains(".") && name != "0.0.0.0" && name != "127.0.0.1" { out.push(net.lower(name)) }
     }
     move out
 }
@@ -76,7 +67,11 @@ priv fn probe(move io: net.Handle, url: str, out: str) -> u8 needs { std.sys.Std
             std.sys.Stdio.eprintln("first picture ${b.w}x${b.h} in ${drawn}ms")
             let made = try { image.png_encode(image.Image { w: b.w, h: b.h, pixels: b.px.clone() })? }
             match move made {
-                .Ok(bytes) => std.sys.Fs.write(out, bytes) catch { std.sys.IoError { .. } => { return 1 } }
+                .Ok(bytes) => {
+                    // A locked process can't open files. Its output is the file.
+                    let saved = if std.os.target() is .Windows { try std.sys.Stdio.write_out(bytes) } else { try std.sys.Fs.write(out, bytes) }
+                    if saved is .Err(_) { return 1 }
+                }
                 .Err(_) => return 1
             }
         }

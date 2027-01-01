@@ -303,7 +303,7 @@ pub fn Io.close(move io: Io) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.
     for i in 0..io.conns.len_linear() { io.conn_shut(i.to_u32(), true) }
     let Io { events, bell, poller, conns, lookups, root_checks, font_lock, .. } = move io
     Vec.drain_with(move font_lock, { move fd => std.sys.Fs.close_quiet(move fd) })
-    Vec.drain_with(move root_checks, { move item => { let RootCheck { child, .. } = move item; child.abort() } })
+    Vec.drain_with(move root_checks, { move item => item.forget() })
     Vec.drain_with(move conns, { move c => c.discard() })
     Vec.drain_with(move lookups, { move l => { let DnsWait { fd, .. } = move l; Vec.drain_with(move fd, { move f => std.sys.Net.close_quiet(move f) }) } })
     let _ = try std.sys.Poll.close(mut poller)

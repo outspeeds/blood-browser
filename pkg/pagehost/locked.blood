@@ -1,0 +1,75 @@
+/// Runs page processes locked down on Windows: see `apps/desktop/sandbox.c`. The process the window starts opens
+/// no page. It starts this program again inside the lock, passes the pipes on and waits.
+namespace pagehost
+
+pub shareable extern service Lock {
+    @target(os: "windows")
+    fn run(out: [u8], list: [u8]) -> i32 = "pagehost_run_locked";
+    @target(os: "windows")
+    fn inside() -> i32 = "pagehost_is_locked";
+    @target(os: "windows")
+    fn list(mut into: [u8]) -> i32 = "pagehost_list";
+    @target(os: "windows")
+    fn probe() -> i32 = "pagehost_probe_sandbox";
+    @target(os: "windows")
+    fn probe_inside(pid: u32, port: u32, file: [u8]) -> i32 = "pagehost_probe_inside";
+}
+
+/// The first argument of a process that must be locked.
+pub const LOCKED: str = "__locked"
+
+/// Where a command's picture goes and which block list it reads: files that only the starter can open.
+pub fn files_of(args: Vec<str>) -> (str, str) {
+    if args.len() == 3 && args[0] == "probe" { return (args[2].clone(), "") }
+    if args.len() == 3 && args[0] == "serve" && args[1] == "--block" { return ("", args[2].clone()) }
+    ("", "")
+}
+
+/// The exit code of a command that is over, or nothing if this process is locked and should go on without the
+/// first argument. There is no way to open a page unlocked.
+pub fn lock(mut args: Vec<str>) -> Option<u8> needs { Lock } {
+    if std.os.target() is .Windows {
+        if args.len() == 0 { return .None }
+        if args[0] == LOCKED {
+            if Lock.inside() != 1 { return .Some(3) }
+            let _ = try args.remove(0)
+            if args.len() == 4 && args[0] == "probe-sandbox" {
+                let pid = std.num.parse<u32>(args[1]) ?? return .Some(2)
+                let port = std.num.parse<u32>(args[2]) ?? return .Some(2)
+                return .Some(Lock.probe_inside(pid, port, std.bytes.of_str(args[3])).to_u8())
+            }
+            return .None
+        }
+        if args[0] == "probe-sandbox" { return .Some(Lock.probe().to_u8()) }
+        if args[0] is "serve" | "probe" {
+            let (out, list) = files_of(args)
+            let code = Lock.run(std.bytes.of_str(out), std.bytes.of_str(list))
+            return .Some(if code < 0 { 3 } else { code.to_u8() })
+        }
+    }
+    .None
+}
+
+/// The block list, from the starter on Windows.
+pub fn block_list(path: str) -> Option<str> needs { Lock, std.sys.Fs } {
+    if std.os.target() is .Windows {
+        let all = std.bytes.Bytes.new()
+        let part: Vec<u8> = Vec.filled(65_536, 0)
+        loop {
+            let n = Lock.list(mut part)
+            if n < 0 { return .None }
+            if n == 0 { break }
+            for i in 0..n.to_u64() { all.push(part[i]) }
+        }
+        return .Some(std.text.from_utf8_lossy(all.view_of()))
+    }
+    let read = try { std.sys.Fs.read(path)? }
+    if read is .Ok(list) { return .Some(std.text.from_utf8_lossy(list)) }
+    .None
+}
+
+test "only the starter opens the files of a command" {
+    assert files_of(["probe", "https://a.test/", "a.png"]) == ("a.png", "")
+    assert files_of(["serve", "--block", "ads.txt"]) == ("", "ads.txt")
+    assert files_of(["serve"]) == ("", "")
+}
