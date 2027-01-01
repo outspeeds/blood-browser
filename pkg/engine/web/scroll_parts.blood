@@ -216,6 +216,32 @@ pub fn Page.wheel_room(p: Page) -> f32 {
     std.f32.max(whole.h - port.h, 0.0)
 }
 
+/// Takes the view to line `to`, where the window already is. The page hears of it as a turn of the wheel at
+/// `x`, `y` and may stop it. But nothing under the pointer scrolls instead: it may have come there only now.
+pub fn Page.scroll_view(mut p: Page, x: f32, y: f32, to: f32) {
+    p.host.enter(p.top)
+    let by = to - p.host.view.scroll.y
+    if std.f32.abs(by) <= 0.01 || p.host.view.phase is .Empty { return }
+    let n = hit_test(mut p.host, x, y)
+    if n.is_none() { n = p.host.doc.root }
+    if p.open_heap(p.top) is .Some(heap) {
+        let goes = wheel_told(mut p.runtimes[heap.ix], n, base.Point { x, y }, by)
+        p.close_heap(heap)
+        if !goes { return }
+    }
+    p.host.enter(p.top)
+    p.host.ensure_layout()
+    let _ = wheel_to(mut p.host, .Viewport, base.Point { x: p.host.view.scroll.x, y: to })
+}
+
+/// Whether the page lets a turn of the wheel go ahead.
+priv fn wheel_told(mut rt: js.Runtime, n: base.NodeId, at: base.Point, by: f32) -> bool {
+    rt.host.events.input.point = at
+    let init = mouse_init(rt, "wheel", 0, base.NO_NODE)
+    let h = WheelEvent_new(mut rt, "wheel", WheelEventInit { base: move init, delta_y: by.to_f64() })
+    dispatch_event(mut rt, node_target(rt.host.doc, n), h, true)
+}
+
 /// A number that changes when a document, its styles or its size do. Scrolling the page doesn't count.
 pub fn Page.looks(mut p: Page) -> u64 {
     let back = p.host.at

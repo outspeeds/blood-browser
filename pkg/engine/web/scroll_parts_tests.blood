@@ -104,3 +104,17 @@ test "looks change with the content and not with the scroll offset" {
     let _ = p.take_apart()?
     assert p.looks() != moved
 }
+
+test "the view goes where the window is, and not what came under the pointer" {
+    let p = parts_page("<!doctype html><body style='margin:0'><div id=a style='overflow:auto;height:60px'><div style='height:200px'></div></div><div style='height:500px'></div>")?
+    defer p.close()
+    let _ = p.evaluate("seen=0;addEventListener('wheel',e=>{seen+=e.deltaY})")?
+    p.scroll_view(10.0, 10.0, 50.0)
+    assert p.host.view.scroll.y == 50.0 && p.evaluate("a.scrollTop+' '+seen")? == "\"0 50\""
+    p.scroll_view(10.0, 10.0, 9000.0)
+    assert p.host.view.scroll.y == 500.0
+    let _ = p.evaluate("a.addEventListener('wheel',e=>e.preventDefault(),{passive:false});scrollTo(0,0)")?
+    p.scroll_view(10.0, 10.0, 50.0)
+    assert p.host.view.scroll.y == 0.0
+    p.scroll_view(10.0, 59.9, 0.0)
+}

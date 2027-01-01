@@ -127,11 +127,7 @@ priv fn obey(mut p: web.Page, r: Request) fails { web.LoadError } {
         CLICK => p.click_at(r.x, r.y)?
         HOVER => p.hover_at(r.x, r.y)?
         WHEEL => p.scroll_at(r.x, r.y, 0.0, r.amount.to_f32())?
-        SCROLL_TO => {
-            // The window is there already. The page still gets its events.
-            let by = r.amount.to_f32() / r.scale - p.host.view.scroll.y
-            if std.f32.abs(by) > 0.01 { p.scroll_at(r.x, r.y, 0.0, by)? }
-        }
+        SCROLL_TO => p.scroll_view(r.x, r.y, r.amount.to_f32() / r.scale)
         PRESS => p.press(r.text)?
         TYPE => if !(p.host.view.phase is .Empty) && p.open_heap(p.top) is .Some(heap) {
             web.user_text(mut p.runtimes[heap.ix], r.text)
