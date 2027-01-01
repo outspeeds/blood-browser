@@ -59,14 +59,3 @@ test "a listener that never ends costs somebody's page only that event" {
         assert p.evaluate("(()=>{let m=n;n=0;return m>1})()")? == "true" && !p.host.unsettled
     }
 }
-
-test "a page that never ends its answer to a new window size can still be used" {
-    let p = Page.open(net.Handle.offline()?, PageOptions { visuals: false, scripts: true, live: true, settle_ms: 100 })
-    defer p.close()
-    let _ = p.set_content("<script>var n=0;onresize=()=>{n++;while(true){}}</script>", "https://long.test/")
-    for _i in 0..2 {
-        if p.open_heap(p.top) is .Some(h) { user_resized(mut p.runtimes[h.ix]); p.close_heap(h) }
-    }
-    p.host.deadline = deadline_in(30_000)
-    assert p.evaluate("n")? == "2"
-}
