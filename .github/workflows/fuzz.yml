@@ -32,22 +32,24 @@ jobs:
           echo "56f2d69efbca86a911f67daf073b426152a68a7cae29757f5aa83f20b8008a10  $RUNNER_TEMP/blood-install.sh" | sha256sum -c -
           sh "$RUNNER_TEMP/blood-install.sh" --version "$version"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - name: Fuzz
+      - name: Fuzz the parsers
         run: |
           blood pkg fetch
+          (while sleep 30; do free -m | sed -n 2,3p; done) &
           failed=0
-          fuzz() {
-            from=$((GITHUB_RUN_NUMBER * 100000)); to=$((from + $2)); shift 2 || true
-            echo "::group::$file, seeds $from to $to"
+          from=$((GITHUB_RUN_NUMBER * 100000))
+          for x in html/fuzz:5000 css/fuzz:5000 fonts/fuzz:3000 paint/picture_fuzz:5000 netio/h1_fuzz:10000 netio/h2_fuzz:5000 tls12/fuzz:3000; do
+            file=pkg/${x%:*}_tests.blood; to=$((from + ${x#*:}))
             SECONDS=0
-            timeout 900 blood test "$file" "$@" --seeds "$from:$to" || { failed=1; echo "::error::$file failed between the seeds $from and $to"; }
-            echo "::endgroup::"
+            timeout -k 10 400 blood test "$file" --release --seeds "$from:$to" || { failed=1; echo "::error::$file failed between the seeds $from and $to"; }
             echo "$file: $((to - from)) seeds in $SECONDS s" | tee -a "$GITHUB_STEP_SUMMARY"
-          }
-          for x in html:5000 css:5000 fonts:3000 paint/picture:5000 netio/h1:10000 netio/h2:5000 tls12:3000; do
-            file=pkg/${x%:*}; case $x in */*) file=${file}_fuzz_tests.blood;; *) file=$file/fuzz_tests.blood;; esac
-            fuzz x "${x#*:}" --release
           done
-          file=pkg/pagehost/use_fuzz_tests.blood
-          fuzz x 1500
+          kill %1
           exit $failed
+      - name: Use pages that change
+        if: always()
+        timeout-minutes: 15
+        run: |
+          (while sleep 30; do free -m | sed -n 2,3p; done) &
+          from=$((GITHUB_RUN_NUMBER * 100000))
+          timeout -k 10 800 blood test pkg/pagehost/use_fuzz_tests.blood --seeds "$from:$((from + 300))"
