@@ -7,3 +7,4 @@ pkg/css/sheet_tests.blood
 pkg/css/invalidate_tests.blood
 pkg/engine/web/css_sheets_perf_tests.blood
 pkg/engine/web/sheet_sync_tests.blood
+pkg/engine/web/shield_tests.blood
