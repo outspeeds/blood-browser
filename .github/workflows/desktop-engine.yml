@@ -98,6 +98,20 @@ jobs:
         run: |
           ./out/pagehost.exe probe-sandbox
           if ($LASTEXITCODE -ne 0) { throw 'the lock leaks' }
+      - name: Block a listed host from inside the lock
+        shell: pwsh
+        run: |
+          $lists = "$env:LOCALAPPDATA\blood-browser\lists.bin"
+          New-Item -ItemType Directory -Force (Split-Path $lists) | Out-Null
+          Set-Content list.txt '||upload.wikimedia.org^'
+          ./out/pagehost.exe lists $lists list.txt
+          $url = 'https://en.wikipedia.org/wiki/Web_browser'
+          $open = (./out/pagehost.exe load $url 2>&1 | Out-String); $open
+          $shut = (./out/pagehost.exe load $url 1100 $lists 2>&1 | Out-String); $shut
+          if ($open -notmatch 'stopped=0 ') { throw 'something was stopped without a list' }
+          if ($shut -notmatch 'stopped=[1-9]') { throw 'the listed host was not stopped' }
+          ./out/pagehost.exe probe-sandbox
+          if ($LASTEXITCODE -ne 0) { throw 'the lock leaks with real lists' }
       - name: Open real pages
         shell: pwsh
         run: |
