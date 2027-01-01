@@ -18,8 +18,8 @@ test "a script that takes too long ends, and the page goes on for a connected cl
 }
 
 test "a script that takes too long doesn't end the others of a page somebody uses" {
-    assert long_script("<script>Promise.resolve().then(()=>L.push('job'));while(true){}</script>", live: true)? == "\"out,job,next,timer\""
-    assert long_script("<script>setTimeout(()=>{while(true){}},20);setTimeout(()=>L.push('later'),30)</script>", live: true)? == "\"next,timer,out,later\""
+    assert long_script("<script>Promise.resolve().then(()=>L.push('job'));while(true){}</script>", true)? == "\"out,job,next,timer\""
+    assert long_script("<script>setTimeout(()=>{while(true){}},20);setTimeout(()=>L.push('later'),30)</script>", true)? == "\"next,timer,out,later\""
 }
 
 
@@ -56,7 +56,7 @@ test "a listener that never ends costs somebody's page only that event" {
         let end = now() + 100_000_000
         while now() < end { let _ = p.pump(end) }
         p.host.deadline = deadline_in(30_000)
-        assert p.evaluate("let m=n;n=0;m>1")? == "true" && !p.host.unsettled
+        assert p.evaluate("(()=>{let m=n;n=0;return m>1})()")? == "true" && !p.host.unsettled
     }
 }
 
