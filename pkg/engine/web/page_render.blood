@@ -310,14 +310,14 @@ priv fn layout_options(h:Host) -> layout.Options {
 }
 
 /// Images that haven't failed but aren't here either, as `natural_sizes` has them.
-priv fn coming_images(h: Host) -> Set<u32> {
-    let out: Set<u32> = Set.new()
-    for n in h.view.lazy { let _ = out.insert(n.ix) }
+priv fn coming_images(h: Host) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for n in h.view.lazy { out.push(n.ix) }
     h.view.images.for_each { node, use =>
-        if h.images[use.ix].state is .Loading { let _ = out.insert(node) }
+        if h.images[use.ix].state is .Loading { out.push(node) }
     }
     for x in h.view.undecided {
-        if h.view.images.lookup(x.0.ix).is_none() && source_of(h, x.0).is_some() { let _ = out.insert(x.0.ix) }
+        if h.view.images.lookup(x.0.ix).is_none() && source_of(h, x.0).is_some() { out.push(x.0.ix) }
     }
     out
 }
