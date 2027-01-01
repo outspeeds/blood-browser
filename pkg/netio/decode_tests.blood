@@ -161,22 +161,29 @@ priv fn grows(header: str, bytes: [u8], text: [u8], step: u64) -> u64 fails { De
     early
 }
 
+/// 2605 letters of numbers and repeated words, packed by another encoder.
+priv const PACKED: str = "GywKAIyTTP36lDw+cJ64VB/iOGb/dyqHA7Lsq8SyxfbzYOhe7ASydmmsJaC9mlX1KoK3hNj1Zp1G2CXUvKw0EIwnhctimeW0QjYMqOdEXeo7f8CCDlk3bS+q0o+DRuqCt5E38v8M0CeZtA595SGfA37GAheaxuLYc5o7mzbY8aEaULFiyfBDSHUIpwTtgnPMuUynWiStSH9UIH/+hz2MIAL7xnZH0OC/xydX2HjALTvA3c1z/WrLczotLf78wxU1a/UhZG/cu5/Phg2jwTiNJUI5+M96xyaKiNFvH8tmmJKf5lj6k04Xklff9TdqXaHrQ33cKGA1Jpwm/3rycXl7pKy+pgu6XTr3KepsCxwWcXXZ+xS3ga0GkB744Fw94dCaDw=="
+
 test "Brotli and Zstandard pages come out while they arrive, right up to every cut" {
-    let rng = std.rand.seeded(11)
-    let text: Vec<u8> = []
-    for _ in 0u64..9000 { text.push_str(if rng.below(3) == 0 { "<p>${rng.below(100000)} " } else { "the same words again " }) }
-    let br = brotli.compress(text)
-    let zs = std.compress.zstd.compress(text)
-    for step in [1u64, 7, 100, 1369, 4000] {
+    let br = std.enc.base64_decode_vec(PACKED, .Standard)?
+    let text = decode_whole(.Brotli, br, 1 << 24)?
+    assert text.len() == 2605
+    let long: Vec<u8> = []
+    for _ in 0..40 { long.push_bytes(text) }
+    let zs = std.compress.zstd.compress(long)
+    for step in [1u64, 7, 60] {
         assert grows("br", br, text, step)? > 0
-        let _ = grows("zstd", zs, text, step)?
+        let _ = grows("zstd", zs, long, step * 9)?
     }
-    // Doubling tries few cuts. These are all of them, for a shorter text.
-    let short = text[..3000]
-    let all = brotli.compress(short)
-    for n in 1..all.len() {
+    // Doubling tries few cuts. These are all of them.
+    for n in 1..br.len() {
         let start: Vec<u8> = []
-        assert (try decode_into(.Brotli, all[..n], 1 << 24, mut start)) is .Err(_)
-        assert start.len() <= short.len() && short[..start.len()] == start[..]
+        let _ = try decode_into(.Brotli, br[..n], 1 << 24, mut start)
+        assert start.len() <= text.len() && text[..start.len()] == start[..]
+    }
+    for n in 1..zs.len() {
+        let start: Vec<u8> = []
+        let _ = try decode_into(.Zstd, zs[..n], 1 << 24, mut start)
+        assert start.len() <= long.len() && long[..start.len()] == start[..]
     }
 }

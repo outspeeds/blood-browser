@@ -185,6 +185,7 @@ pub fn with_io_prepared<T,R>(config: net.Config, prepare: () -> T, body: (move n
     let names: std.sync.Channel<str> = std.sync.Channel.unbounded()
     let ask = names.sink()
     let found = cmds.sink()
+    let wakers: std.sync.Channel<std.sys.Waker> = std.sync.Channel.unbounded()
     let r = scope {
         let t = fork { run_naming(settings, cmds, evs_in, boot, ask) }
         let prepared = prepare()
@@ -193,28 +194,28 @@ pub fn with_io_prepared<T,R>(config: net.Config, prepare: () -> T, body: (move n
         // Keep a second wake reference so even an early return that disposes
         // of a handle without a Quit cannot leave the worker asleep.
         let wake: Option<std.sys.Waker> = match b.waker { .Some(w) => .Some(w.share()), .None => .None }
-        let wake_a = share_waker(wake)
-        let wake_b = share_waker(wake)
-        let wake_c = share_waker(wake)
-        let wake_d = share_waker(wake)
-        let a = fork { find_names(names, found, move wake_a) }
-        let b2 = fork { find_names(names, found, move wake_b) }
-        let c = fork { find_names(names, found, move wake_c) }
-        let d = fork { find_names(names, found, move wake_d) }
+        for _ in 0..4 {
+            if wake is .Some(w) && move wakers.send(w.share()) is .Err(e) { drop_waker(move e) }
+        }
+        let n1 = fork { find_names(names, found, wakers) }
+        let n2 = fork { find_names(names, found, wakers) }
+        let n3 = fork { find_names(names, found, wakers) }
+        let n4 = fork { find_names(names, found, wakers) }
         let r = body(net.Handle.make(move tx, move evs, move b),move prepared)
         std.sync.Channel.close(cmds)
         if move wake is .Some(w) { w.wake(); w.release() }
         std.tasks.Task.join_ok(move t)
         std.sync.Channel.close(names)
-        std.tasks.Task.join_ok(move a)
-        std.tasks.Task.join_ok(move b2)
-        std.tasks.Task.join_ok(move c)
-        std.tasks.Task.join_ok(move d)
+        std.tasks.Task.join_ok(move n1)
+        std.tasks.Task.join_ok(move n2)
+        std.tasks.Task.join_ok(move n3)
+        std.tasks.Task.join_ok(move n4)
         r
     }
     ask.release()
     found.release()
     names.release()
+    std.sync.Channel.close_drain(move wakers, { move w => w.release() })
     evs_in.release()
     cmds.release()
     std.sync.Channel.close_drain(move boot, { move b => b.release() })
@@ -226,6 +227,8 @@ pub fn run(config: net.Config, cmds: std.sync.Channel<net.Cmd>, events: std.sync
     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process } {
     let _ = run_cycle(config, cmds, events, boot, .None)
 }
+
+priv fn drop_waker(move e: std.sync.SendError<std.sys.Waker>) { match move e { .Full { item } => item.release(), .Closed { item } => item.release() } }
 
 /// `run` with name threads at the other end of `names`. Only Windows needs them: elsewhere the thread asks by itself.
 priv fn run_naming(config: net.Config, cmds: std.sync.Channel<net.Cmd>, events: std.sync.Sink<net.Event>, boot: std.sync.Channel<net.Boot>, names: std.sync.Sink<str>)

@@ -11,8 +11,9 @@ pub fn system_addresses(host: str) -> Vec<std.sys.IpAddr> needs { std.sys.Dns } 
     out
 }
 
-/// A name thread: one name after another until the channel closes.
-pub fn find_names(names: std.sync.Channel<str>, found: std.sync.Sink<net.Cmd>, move wake: Option<std.sys.Waker>) {
+/// A name thread: one name after another until the channel closes. It takes one of `wakers` to ring the I/O thread.
+pub fn find_names(names: std.sync.Channel<str>, found: std.sync.Sink<net.Cmd>, wakers: std.sync.Channel<std.sys.Waker>) {
+    let wake: Option<std.sys.Waker> = match move wakers.try_recv() { .Ok(w) => .Some(move w), .Err(_) => .None }
     while move (try names.recv()) is .Ok(host) {
         let addrs = provide { std.sys.Dns.Live } { system_addresses(host) }
         let _ = found.send(.Named { host: host.clone(), addrs: move addrs })
@@ -20,8 +21,6 @@ pub fn find_names(names: std.sync.Channel<str>, found: std.sync.Sink<net.Cmd>, m
     }
     if move wake is .Some(w) { w.release() }
 }
-
-priv fn share_waker(w: Option<std.sys.Waker>) -> Option<std.sys.Waker> { if w is .Some(x) { .Some(x.share()) } else { .None } }
 
 /// Ask the name threads about `host` for connection `ci`. `false` when there are none.
 pub fn Io.names_ask(mut io: Io, ci: u32, host: str) -> bool {
@@ -49,7 +48,9 @@ test "a name thread answers every name it is asked, and ends with the channel" {
     let _ = ask.send("::1")
     ask.release()
     std.sync.Channel.close(names)
-    find_names(names, found, .None)
+    let wakers: std.sync.Channel<std.sys.Waker> = std.sync.Channel.unbounded()
+    find_names(names, found, wakers)
+    std.sync.Channel.close_drain(move wakers, { move w => w.release() })
     found.release()
     let got: Vec<str> = []
     while move cmds.try_recv() is .Ok(c) {
