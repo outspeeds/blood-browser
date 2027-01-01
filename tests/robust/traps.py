@@ -6,7 +6,7 @@
 A trap may be slow or lose its own work. It fails when the engine ends, when an answer takes over a minute, or
 when the page's timers are dead afterwards although nothing but one script went wrong.
 """
-import argparse, http.server, json, os, queue, sys, threading, time
+import argparse, base64, json, os, queue, sys, threading, time
 import limits, walk
 
 TICK = '<body><script>let n=0;setInterval(()=>{document.title="tick"+ ++n},50)</script>'
@@ -14,6 +14,7 @@ SCRIPTS = {
     'loop': 'while(true){}',
     'loop in a timer': 'setTimeout(()=>{while(true){}},300)',
     'loop on the mouse': 'onmousemove=()=>{while(true){}}',
+    'loop on the wheel': 'addEventListener("wheel",()=>{while(true){}})',
     'loop on scroll': 'document.body.style.height="9000px";onscroll=()=>{while(true){}}',
     'loop on resize': 'onresize=()=>{while(true){}}',
     'loop in a frame callback': 'requestAnimationFrame(()=>{while(true){}})',
@@ -50,27 +51,18 @@ def cases():
 CASES = list(cases())
 
 
-class Server(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        i = self.path.strip('/')
-        body = CASES[int(i)][1].encode('utf-8', 'surrogatepass') if i.isdigit() and int(i) < len(CASES) else b'start'
-        self.send_response(200)
-        self.send_header('Content-Type', 'text/html; charset=utf-8')
-        self.send_header('Content-Length', str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, *a):
-        pass
+def address(i):
+    """The page as an address of its own: a locked engine opens nothing from this machine. Requests hold 1 MB."""
+    return 'data:text/html;charset=utf-8;base64,' + base64.b64encode(CASES[i][1].encode('utf-8', 'surrogatepass')).decode()
 
 
-def spring(exe, port, i):
+def spring(exe, i):
     name, html = CASES[i]
     out = {'trap': name, 'result': 'ok'}
     e = walk.Engine(exe, 1536)
     try:
         e.call(walk.IDLE)
-        e.call(walk.OPEN, text=f'http://127.0.0.1:{port}/{i}')
+        e.call(walk.OPEN, text=address(i))
         walk.rest(e, 3)
         for x in range(5):
             e.call(walk.HOVER, 100 + x * 20, 100)
@@ -79,11 +71,14 @@ def spring(exe, port, i):
         e.size = (900, 600, 96)
         e.call(walk.REDRAW)
         before = walk.rest(e, 6)[0][2]
-        after = walk.rest(e, 1)[0][2]
+        got = walk.rest(e, 1)[0]
+        after = got[2]
+        if not got[1].startswith('data:') or got[3]:
+            out['result'] = 'unopened'
         out['alive'] = before != after if 'setInterval' in html else None
         out['title'] = after[:40]
-        e.call(walk.OPEN, text=f'http://127.0.0.1:{port}/start')
-        out['leaves'] = walk.rest(e, 2)[0][1].endswith('/start')
+        e.call(walk.OPEN, text='data:text/html,start')
+        out['leaves'] = walk.rest(e, 2)[0][1].endswith(',start')
     except walk.Gone as why:
         out['result'] = str(why)
         e.listener.join(2)
@@ -103,11 +98,9 @@ def main():
     p.add_argument('--only', default='')
     p.add_argument('--jobs', type=int, default=1, choices=[1, 2, 3])
     a = p.parse_args()
-    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Server)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
     todo, lock, bad = queue.Queue(), threading.Lock(), []
     for i, (name, _) in enumerate(CASES):
-        if a.only in name:
+        if a.only in name and len(address(i)) < 1_000_000:
             todo.put(i)
 
     def work():
@@ -118,7 +111,7 @@ def main():
                 return
             while walk.free_mb() < 700:
                 time.sleep(5)
-            out = spring(os.path.abspath(a.exe), server.server_port, i)
+            out = spring(os.path.abspath(a.exe), i)
             with lock:
                 if out['result'] != 'ok':
                     bad.append(out)
