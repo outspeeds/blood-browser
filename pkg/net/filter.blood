@@ -160,59 +160,13 @@ priv fn usable_selector(s: str) -> bool {
         && !s.starts_with("+js") && !s.starts_with("^")
 }
 
-/// What must be on a page for a selector to match anything: a class (`.name`), an id (`#name`), an
-/// attribute or a custom element (`[name`), or a link to a host (`@host`). Empty if it can't be told.
+/// The one class or id a selector asks for first, with its `.` or `#`; empty if it starts otherwise.
 priv fn first_name(s: str) -> str {
     let b: [u8] = s
-    if b.len() < 2 || s.contains(",") || s.contains("\\") { return "" }
-    if b[0] != '.' && b[0] != '#' { return needed_part(s) }
+    if b.len() < 2 || (b[0] != '.' && b[0] != '#') || s.contains(",") || s.contains("\\") { return "" }
     let i: u64 = 1
     while i < b.len() && (b[i] == '-' || b[i] == '_' || b[i] >= 128 || (b[i] >= '0' && b[i] <= '9') || (b[i] >= 'a' && b[i] <= 'z') || (b[i] >= 'A' && b[i] <= 'Z')) { i += 1 }
     if i == 1 { "" } else { net.own(s[0..i]) }
-}
-
-priv fn name_byte(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' }
-
-priv fn needed_part(s: str) -> str {
-    // What stands in brackets like `:not(...)` needn't be there.
-    if s.contains("(") { return "" }
-    let b: [u8] = s
-    let word: u64 = 0
-    while word < b.len() && name_byte(b[word]) { word += 1 }
-    if word == b.len() && s.contains("-") { return "[${net.lower(s)}" }
-    let host = ""
-    let at: u64 = 0
-    while (try s.find_from("[", at)) is .Ok(open) {
-        let end = open + 1
-        while end < b.len() && name_byte(b[end]) { end += 1 }
-        let name = net.lower(s[open + 1..end])
-        if name.contains("-") { return "[$name" }
-        if name == "href" && host.is_empty() { host = host_in_text(s[end..]) }
-        // Past the value, which may hold brackets of its own.
-        let quote = s.find_from("\"", end) ?? b.len()
-        let shut = s.find_from("]", end) ?? b.len()
-        at = if quote < shut { (s.find_from("\"", quote + 1) ?? b.len() - 1) + 1 } else { shut }
-    }
-    if host.is_empty() { "" } else { "@$host" }
-}
-
-/// The whole host of an address at the start of an attribute test such as `^="https://ads.example/"]`,
-/// or "" if the test leaves the host open.
-priv fn host_in_text(s: str) -> str {
-    if !s.starts_with("^=\"http") && !s.starts_with("=\"http") { return "" }
-    let from = (s.find("://") ?? return "") + 3
-    let host = link_host(net.own(s[from - 3..]))
-    let end = from + host.len()
-    if end < s.len() && s.byte(end) is '/' | ':' | '?' { host } else { "" }
-}
-
-/// The host of a link, in lower case and as it stands, or "".
-pub fn link_host(url: str) -> str {
-    let from = (url.find("://") ?? return "") + 3
-    let b: [u8] = url
-    let end = from
-    while end < b.len() && (name_byte(b[end]) || b[end] == '.') { end += 1 }
-    net.lower(url[from..end])
 }
 
 priv fn put_table(mut out: std.bytes.Bytes, mut head: Vec<u32>, move table: Vec<u64>) {
@@ -544,7 +498,7 @@ pub fn filter_hides(f: [u8], host: str, generic: bool) -> Vec<str> {
     move all
 }
 
-/// Selectors that what was found on a page brings in, named as by `first_name`.
+/// Selectors that the classes (`.name`) and ids (`#name`) found on a page bring in.
 pub fn filter_named(f: [u8], host: str, names: Vec<str>) -> Vec<str> {
     let spared: Set<str> = Set.new()
     let all: Vec<str> = []

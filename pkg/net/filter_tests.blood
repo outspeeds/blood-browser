@@ -23,11 +23,6 @@ $third-party,script,domain=strict.test
 ###top-ad
 ##a[href^="https://ads.test"]
 ##.maybe > .inner
-##[data-ad-cls]
-##a[href^="https://go.link.test/x[1]"][data-z]
-##AD-SLOT
-##div:not([data-no])
-##a[href^="https://open"]
 news.test##.own-ad
 ~calm.test,other.test##.for-other
 news.test#@#.maybe > .inner
@@ -72,14 +67,12 @@ test "request rules: hosts, paths, types, sites and exceptions" {
 test "hiding rules by name, by site and with exceptions" {
     let (bytes, _) = compile_filters([SAMPLE])
     let f = bytes.view_of()
-    assert filter_hides(f, "www.news.test", true) == [".own-ad", r#"a[href^="https://ads.test"]"#, "div:not([data-no])", r#"a[href^="https://open"]"#]
+    assert filter_hides(f, "www.news.test", true) == [".own-ad", r#"a[href^="https://ads.test"]"#]
     assert filter_hides(f, "www.news.test", false) == [".own-ad"]
     assert filter_hides(f, "other.test", false) == [".for-other"]
     assert filter_hides(f, "www.google.co.uk", false) == [".g-ad"]
     assert filter_named(f, "a.test", [".ad-box", "#top-ad", ".maybe", ".never", ".plain"]) == [".ad-box", "#top-ad", ".maybe > .inner"]
     assert filter_named(f, "news.test", [".maybe"]).is_empty()
-    assert filter_named(f, "a.test", ["[data-ad-cls", "[ad-slot", "[data-z"]).len() == 3 && filter_named(f, "a.test", ["[href", "@open.test"]).is_empty()
-    assert first_name(r#"a[href^="https://Go.link.test/x"]"#) == "@go.link.test" && first_name(r#"[href="https://b.test"] > img"#) == ""
     let calm = std.url.parse("https://calm.test/a") ?? return
     let trusted = std.url.parse("https://trusted.test/") ?? return
     assert filter_page(f, calm) == T_GENERIC_HIDE && filter_page(f, trusted) == T_PAGE
