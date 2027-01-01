@@ -113,6 +113,9 @@ pub linear struct Io {
     open: u64
     dns: Dns
     lookups: Vec<DnsWait>
+    /// The way to the threads that ask the system for names (none or one), and the names they are at.
+    names: Vec<std.sync.Sink<str>>
+    naming: Vec<str> = []
     roots: Vec<tls12.Client>
     roots_loaded: i64 = 0
     roots_insecure: bool = false
@@ -179,20 +182,39 @@ pub fn with_io_prepared<T,R>(config: net.Config, prepare: () -> T, body: (move n
     let evs_in = evs.sink()
     let boot: std.sync.Channel<net.Boot> = std.sync.Channel.unbounded()
     let tx = cmds.sink()
+    let names: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let ask = names.sink()
+    let found = cmds.sink()
     let r = scope {
-        let t = fork { run(settings, cmds, evs_in, boot) }
+        let t = fork { run_naming(settings, cmds, evs_in, boot, ask) }
         let prepared = prepare()
         // `run` always sends this, whatever went wrong.
         let b = match move (try boot.recv()) { .Ok(b) => b, .Err(_) => net.Boot.disabled(0.0, [0u8; 32]) }
         // Keep a second wake reference so even an early return that disposes
         // of a handle without a Quit cannot leave the worker asleep.
         let wake: Option<std.sys.Waker> = match b.waker { .Some(w) => .Some(w.share()), .None => .None }
+        let wake_a = share_waker(wake)
+        let wake_b = share_waker(wake)
+        let wake_c = share_waker(wake)
+        let wake_d = share_waker(wake)
+        let a = fork { find_names(names, found, move wake_a) }
+        let b2 = fork { find_names(names, found, move wake_b) }
+        let c = fork { find_names(names, found, move wake_c) }
+        let d = fork { find_names(names, found, move wake_d) }
         let r = body(net.Handle.make(move tx, move evs, move b),move prepared)
         std.sync.Channel.close(cmds)
         if move wake is .Some(w) { w.wake(); w.release() }
         std.tasks.Task.join_ok(move t)
+        std.sync.Channel.close(names)
+        std.tasks.Task.join_ok(move a)
+        std.tasks.Task.join_ok(move b2)
+        std.tasks.Task.join_ok(move c)
+        std.tasks.Task.join_ok(move d)
         r
     }
+    ask.release()
+    found.release()
+    names.release()
     evs_in.release()
     cmds.release()
     std.sync.Channel.close_drain(move boot, { move b => b.release() })
@@ -203,6 +225,21 @@ pub fn with_io_prepared<T,R>(config: net.Config, prepare: () -> T, body: (move n
 pub fn run(config: net.Config, cmds: std.sync.Channel<net.Cmd>, events: std.sync.Sink<net.Event>, boot: std.sync.Channel<net.Boot>)
     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process } {
     let _ = run_cycle(config, cmds, events, boot, .None)
+}
+
+/// `run` with name threads at the other end of `names`. Only Windows needs them: elsewhere the thread asks by itself.
+priv fn run_naming(config: net.Config, cmds: std.sync.Channel<net.Cmd>, events: std.sync.Sink<net.Event>, boot: std.sync.Channel<net.Boot>, names: std.sync.Sink<str>)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process } {
+    match move (try io_open(config, events, boot)) {
+        .Ok(io) => {
+            let left = io
+            if std.os.target() is .Windows { left.names.push_linear(names.share()) }
+            if config.early_roots { left.load_roots() }
+            io_loop(mut left, cmds)
+            left.close()
+        }
+        .Err(e) => refuse_all(cmds, events, .None, "$e")
+    }
 }
 
 /// A long-lived thread can run consecutive jobs, never a shared Io.
@@ -266,7 +303,7 @@ priv fn io_open(config: net.Config, events: std.sync.Sink<net.Event>, boot: std.
         jobs: [], free_jobs: [], ids: Map.new()
         groups: [], group_of: std.SecureMap.with_key(sip), dirty: []
         conns: Vec.new_linear<Conn>(), free_conns: [], open: 0
-        dns: blank_dns(sip), lookups: Vec.new_linear<DnsWait>()
+        dns: blank_dns(sip), lookups: Vec.new_linear<DnsWait>(), names: Vec.new_linear<std.sync.Sink<str>>()
         roots: [], root_checks: Vec.new_linear<RootCheck>()
         jar: Jar.new(), cache: Cache.new(config.cache_bytes, config.cache_dir), sockets: []
         rng: move rng, now: std.sys.Clock.now(), unix: std.sys.Clock.wall().ns / 1_000_000_000, next: 0
@@ -301,7 +338,8 @@ priv fn refuse_all(cmds: std.sync.Channel<net.Cmd>, events: std.sync.Sink<net.Ev
 
 pub fn Io.close(move io: Io) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process } {
     for i in 0..io.conns.len_linear() { io.conn_shut(i.to_u32(), true) }
-    let Io { events, bell, poller, conns, lookups, root_checks, font_lock, .. } = move io
+    let Io { events, bell, poller, conns, lookups, names, root_checks, font_lock, .. } = move io
+    Vec.drain_with(move names, { move s => s.release() })
     Vec.drain_with(move font_lock, { move fd => std.sys.Fs.close_quiet(move fd) })
     Vec.drain_with(move root_checks, { move item => { let RootCheck { child, .. } = move item; child.abort() } })
     Vec.drain_with(move conns, { move c => c.discard() })
@@ -541,6 +579,7 @@ priv fn Io.command(mut io: Io, move c: net.Cmd)
             io.config.insecure = ignore
         }
         .SetHeaders(h) => { io.config.headers = move h }
+        .Named { host, addrs } => io.named(host, addrs)
         .Quit => { io.quit = true }
     }
 }

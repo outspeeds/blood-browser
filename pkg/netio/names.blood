@@ -1,0 +1,61 @@
+/// Windows looks names up with a call that waits. On the I/O thread that held up every other request, so a few
+/// threads wait instead, and a page's servers are found side by side. Each answer comes back as a command.
+namespace net
+
+/// What the system says about `host`, or nothing.
+pub fn system_addresses(host: str) -> Vec<std.sys.IpAddr> needs { std.sys.Dns } {
+    let out: Vec<std.sys.IpAddr> = []
+    for address in std.sys.Dns.resolve(host) ?? [] {
+        if (try std.sys.IpAddr.parse_bytes(address)).ok() is .Some(ip) { out.push(ip) }
+    }
+    out
+}
+
+/// A name thread: one name after another until the channel closes.
+pub fn find_names(names: std.sync.Channel<str>, found: std.sync.Sink<net.Cmd>, move wake: Option<std.sys.Waker>) {
+    while move (try names.recv()) is .Ok(host) {
+        let addrs = provide { std.sys.Dns.Live } { system_addresses(host) }
+        let _ = found.send(.Named { host: host.clone(), addrs: move addrs })
+        if wake is .Some(w) { w.wake() }
+    }
+    if move wake is .Some(w) { w.release() }
+}
+
+priv fn share_waker(w: Option<std.sys.Waker>) -> Option<std.sys.Waker> { if w is .Some(x) { .Some(x.share()) } else { .None } }
+
+/// Ask the name threads about `host` for connection `ci`. `false` when there are none.
+pub fn Io.names_ask(mut io: Io, ci: u32, host: str) -> bool {
+    if io.names.is_empty_linear() { return false }
+    io.conns[ci.to_u64()].asking = net.own(host)
+    if !io.naming.contains(host) {
+        io.naming.push(net.own(host))
+        let _ = io.names[0].send(net.own(host))
+    }
+    true
+}
+
+pub fn Io.named(mut io: Io, host: str, addrs: Vec<std.sys.IpAddr>) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
+    io.naming.retain({ n => n != host })
+    io.dns.remember(host, addrs, DNS_MIN_TTL, io.now)
+    io.dns_notify(host, addrs, false)
+}
+
+test "a name thread answers every name it is asked, and ends with the channel" {
+    let names: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let cmds: std.sync.Channel<net.Cmd> = std.sync.Channel.unbounded()
+    let ask = names.sink()
+    let found = cmds.sink()
+    let _ = ask.send("127.0.0.1")
+    let _ = ask.send("::1")
+    ask.release()
+    std.sync.Channel.close(names)
+    find_names(names, found, .None)
+    found.release()
+    let got: Vec<str> = []
+    while move cmds.try_recv() is .Ok(c) {
+        if move c is .Named { host, addrs } { assert addrs.len() == 1; got.push(host) }
+    }
+    assert got == ["127.0.0.1", "::1"]
+    names.release()
+    cmds.release()
+}

@@ -141,3 +141,42 @@ test "flush preserves gzip errors and does not duplicate its prefix" {
     let truncated_seen = flushed_at(cut, [cut.len() - 6], 1 << 24)?
     assert truncated_seen[truncated_seen.len() - 1] == text
 }
+
+/// As a page gets it: feed and flush piece by piece, and every time what came out must be a beginning of `text`.
+priv fn grows(header: str, bytes: [u8], text: [u8], step: u64) -> u64 fails { DecodeError } {
+    let .Some(d) = Decoding.from_header(header, 1 << 24) else { return 0 }
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    let early: u64 = 0
+    while at < bytes.len() {
+        let to = std.num.min(at + step, bytes.len())
+        d.feed(bytes[at..to], mut out)?
+        d.flush(mut out)
+        assert out.len() <= text.len() && text[..out.len()] == out[..]
+        at = to
+        if at < bytes.len() / 2 + step { early = out.len() }
+    }
+    d.finish(mut out)?
+    assert out == text
+    early
+}
+
+test "Brotli and Zstandard pages come out while they arrive, right up to every cut" {
+    let rng = std.rand.seeded(11)
+    let text: Vec<u8> = []
+    for _ in 0u64..9000 { text.push_str(if rng.below(3) == 0 { "<p>${rng.below(100000)} " } else { "the same words again " }) }
+    let br = brotli.compress(text)
+    let zs = std.compress.zstd.compress(text)
+    for step in [1u64, 7, 100, 1369, 4000] {
+        assert grows("br", br, text, step)? > 0
+        let _ = grows("zstd", zs, text, step)?
+    }
+    // Doubling tries few cuts. These are all of them, for a shorter text.
+    let short = text[..3000]
+    let all = brotli.compress(short)
+    for n in 1..all.len() {
+        let start: Vec<u8> = []
+        assert (try decode_into(.Brotli, all[..n], 1 << 24, mut start)) is .Err(_)
+        assert start.len() <= short.len() && short[..start.len()] == start[..]
+    }
+}
