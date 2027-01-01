@@ -67,14 +67,14 @@ priv fn shield_document(mut h: Host) {
         h.o.screen = if h.shield.uniform { screen } else { base.Size { w: 0.0, h: 0.0 } }
     }
     h.view.css.media = media_of(h.o, h.view.size)
-    h.view.hidden = HiddenParts { names: bits & net.PAGE_NAMES != 0 }
+    h.view.shielded = HiddenParts { names: bits & net.PAGE_NAMES != 0 }
     hide_more(mut h, got[1..])
 }
 
 priv fn hide_more(mut h: Host, more: [u8]) {
     if more.is_empty() { return }
-    h.view.hidden.css.push(std.text.from_utf8_lossy(more))
-    let sheet = css.parse_sheet(h.view.hidden.css, "")
+    h.view.shielded.css.push(std.text.from_utf8_lossy(more))
+    let sheet = css.parse_sheet(h.view.shielded.css, "")
     h.view.css.set_user_sheets([move sheet])
     h.view.sheets_dirty = true
     h.view.layout_dirty = true
@@ -86,12 +86,12 @@ pub fn Host.hide_new(mut h: Host) -> bool {
     let back = h.at
     let any = false
     for i in 0..h.documents() {
-        if frame_view(h, i).retired || !frame_view(h, i).hidden.names { continue }
+        if frame_view(h, i).retired || !frame_view(h, i).shielded.names { continue }
         h.enter(i)
         let to = h.doc.atoms.count()
-        let from = h.view.hidden.seen
+        let from = h.view.shielded.seen
         if to > from {
-            h.view.hidden.seen = to
+            h.view.shielded.seen = to
             let names: Vec<str> = []
             for n in from..to {
                 let name = h.doc.atoms.text(base.Atom { ix: n.to_u32() })

@@ -156,7 +156,7 @@ pub const MAX_FRAMES: u32 = 256
 
 /// Everything about one document except the tree itself.
 pub struct View {
-    pub hidden: HiddenParts = HiddenParts {}
+    pub shielded: HiddenParts = HiddenParts {}
     pub phase: Phase = .Empty
     /// The viewport of a phone: geom_phone.blood.
     pub phone: Option<Phone> = .None
