@@ -3,3 +3,6 @@ pkg/engine/web/input_mouse_tests.blood
 pkg/engine/js/pressure_tests.blood
 pkg/css/shadow_tests.blood
 pkg/paint/picture_fuzz_tests.blood
+pkg/engine/web/anim_start_tests.blood
+pkg/engine/web/transition_sites_tests.blood
+pkg/engine/web/observe_frame_tests.blood

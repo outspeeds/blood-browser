@@ -444,7 +444,8 @@ pub fn anim_reverse(mut h: Host, a: u32) fails { AnimError } {
 
 /// A new animation of the current document around `effect`.
 pub fn new_anim(mut h: Host, effect: u32, move kind: AnimKind) -> u32 {
-    let id = h.cssom.anims.len().to_u32()
+    let free = h.cssom.free_anims.pop()
+    let id = free ?? h.cssom.anims.len().to_u32()
     h.cssom.anim_seq += 1
     let seq = h.cssom.anim_seq
     let doc = h.at
@@ -453,11 +454,49 @@ pub fn new_anim(mut h: Host, effect: u32, move kind: AnimKind) -> u32 {
         mine.push(id)
         h.cssom.anims_of.insert((doc, node.ix), move mine)
     }
-    h.cssom.anims.push(Anim { doc, kind: move kind, effect, seq })
+    let x = Anim { doc, kind: move kind, effect, seq }
+    if free.is_some() { h.cssom.anims[id] = move x } else { h.cssom.anims.push(move x) }
     if effect != NO_SLOT { h.cssom.effects[effect].anim = id }
     id
 }
+/// Empties the entries of this document's CSS animations that are over, if nothing can name them any more.
+/// A page that keeps making animated elements would otherwise grow without end.
+pub fn free_anims(mut h: Host) {
+    let doc = h.at
+    let over: Vec<u32> = []
+    for a in 0..h.cssom.anims.len().to_u32() {
+        let x: view Anim = h.cssom.anims[a]
+        if x.doc != doc || !x.loose || x.kind is .Script || x.obj.is_some() || x.keep is .Some(_) || !(x.pending is .None) { continue }
+        if x.effect == NO_SLOT || h.cssom.effects[x.effect].obj.is_some() || h.cssom.committing == a { continue }
+        if play_state(h, a) is .Idle | .Finished { over.push(a) }
+    }
+    if over.is_empty() { return }
+    let waiting: Set<u32> = Set.new()
+    for e in h.cssom.motion_events { waiting.insert(e.anim) }
+    for e in h.cssom.playback { waiting.insert(e.anim) }
+    for n in h.cssom.notes { waiting.insert(note_anim(n)) }
+    for a in over {
+        if waiting.contains(a) { continue }
+        let node: u32 = NO_SLOT
+        if h.cssom.anims[a].kind is .Css { node: n, .. } { node = n.ix }
+        if node != NO_SLOT {
+            let mine = h.cssom.anims_of.remove((doc, node)) ?? []
+            mine.retain { x => x != a }
+            if !mine.is_empty() { h.cssom.anims_of.insert((doc, node), move mine) }
+        }
+        let effect = h.cssom.anims[a].effect
+        h.cssom.effects[effect] = Effect {}
+        h.cssom.free_effects.push(effect)
+        h.cssom.anims[a] = Anim { doc: NO_SLOT }
+        h.cssom.free_anims.push(a)
+        h.cssom.motion_dirty = true
+    }
+}
 pub fn new_effect(mut h: Host, move e: Effect) -> u32 {
+    if h.cssom.free_effects.pop() is .Some(id) {
+        h.cssom.effects[id] = move e
+        return id
+    }
     h.cssom.effects.push(move e)
     h.cssom.effects.len().to_u32() - 1
 }

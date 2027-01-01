@@ -24,6 +24,9 @@ pub struct Cssom {
     pub rule_fonts: Map<u32, Handle>
     /// Animations of every document (anim_model.blood). Entries stay: scripts name them by index.
     pub anims: Vec<Anim> = []
+    /// Entries of `anims` and `effects` that CSS let go of and no script has seen, for those to come.
+    pub free_anims: Vec<u32> = []
+    pub free_effects: Vec<u32> = []
     /// Those that come from CSS, by document and element: thousands of elements can each have one.
     pub anims_of: Map<(u32, u32), Vec<u32>> = Map.new()
     pub effects: Vec<Effect> = []
