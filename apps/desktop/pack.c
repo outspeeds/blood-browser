@@ -117,6 +117,7 @@ unsigned pagehost_pack(void) {
 
     n_kept = 0;
     size_t total = 0, chunks = 0, used = 0, have = 0, n = 0;
+    unsigned done = 0;
     char here = 0, *store = NULL, *tools = NULL;
     Chunk *list = NULL;
     MEMORY_BASIC_INFORMATION m;
@@ -147,6 +148,8 @@ unsigned pagehost_pack(void) {
             char *p = (char *)m.BaseAddress + o;
             uint32_t size = m.RegionSize - o < CHUNK ? (uint32_t)(m.RegionSize - o) : CHUNK;
             if (n == chunks) goto give_up;
+            // Somebody came back in the meantime.
+            if (n % 16 == 0 && (!PeekNamedPipe(in, NULL, 0, NULL, &waiting, NULL) || waiting > 0)) goto give_up;
             if (all_zero(p, size)) { list[n++] = (Chunk){ p, size, 0 }; continue; }
             if (have < used + CHUNK) {
                 if (!VirtualAlloc(store + have, (size_t)1 << 20 < total + CHUNK - have ? (size_t)1 << 20 : total + CHUNK - have, MEM_COMMIT, PAGE_READWRITE)) goto give_up;
@@ -189,10 +192,11 @@ unsigned pagehost_pack(void) {
             TerminateProcess(self, 90); // The window opens the page again. Going on without its memory would be worse.
         from += list[i].packed;
     }
+    done = (unsigned)((used + 1023) / 1024);
 give_up:
     if (store) VirtualFree(store, 0, MEM_RELEASE);
     if (list) VirtualFree(list, 0, MEM_RELEASE);
     if (tools) VirtualFree(tools, 0, MEM_RELEASE);
     resume_others();
-    return (unsigned)((used + 1023) / 1024);
+    return done;
 }

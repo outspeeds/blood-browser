@@ -1,0 +1,6 @@
+namespace fonts
+
+test "a page can ask for small raised or lowered digits everywhere, but not for the forms of a place in a word" {
+    for name in ["numr","dnom","sups","frac"] { assert !is_positional(tag4(name)) }
+    for name in ["init","medi","fina","isol"] { assert is_positional(tag4(name)) }
+}

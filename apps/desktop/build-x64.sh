@@ -31,6 +31,7 @@ done < MANIFEST.txt
 "$trip-gcc" -O2 -c "$root/packaging/windows/roots.c" -o "$obj/roots.o"
 "$trip-gcc" -c "$root/packaging/windows/fltused.c" -o "$obj/fltused.o"
 "$trip-gcc" -O2 -c "$root/apps/desktop/priority.c" -o "$obj/priority.o"
+"$trip-gcc" -O2 -c "$root/apps/desktop/load.c" -o "$obj/load.o"
 "$trip-gcc" -O2 -c "$root/apps/desktop/rest.c" -o "$obj/rest.o"
 for c in sandbox sandbox_probe; do "$trip-gcc" -O2 -c "$root/apps/desktop/$c.c" -o "$obj/$c.o"; done
 "$trip-gcc" -O2 -c "$root/apps/desktop/pack.c" -o "$obj/pack.o"
