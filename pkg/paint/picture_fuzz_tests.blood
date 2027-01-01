@@ -47,7 +47,7 @@ test "fuzz pictures with bytes changed or missing" (seed: u64) {
     if p is .Encoded(e) {
         // What a page may ask for is checked where it is drawn. This is about the readers.
         if e.w.to_u64() * e.h.to_u64() > 1_000_000 { return }
-        for need in [1.0, 16.0, 4000.0] {
+        for need in [1.0f32, 16.0, 4000.0] {
             if e.decode(need, need) is .Some(m) { assert m.px.len() == m.w.to_u64() * m.h.to_u64() * 4 }
         }
     }

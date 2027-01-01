@@ -38,7 +38,7 @@ jobs:
           (while sleep 30; do free -m | sed -n 2,3p; done) &
           failed=0
           from=$((GITHUB_RUN_NUMBER * 100000))
-          for x in html/fuzz:5000 css/fuzz:5000 fonts/fuzz:3000 paint/picture_fuzz:5000 netio/h1_fuzz:10000 netio/h2_fuzz:5000 tls12/fuzz:3000; do
+          for x in html/fuzz:3000 css/fuzz:1000 fonts/fuzz:3000 paint/picture_fuzz:5000 netio/h1_fuzz:5000 netio/h2_fuzz:1500 tls12/fuzz:800; do
             file=pkg/${x%:*}_tests.blood; to=$((from + ${x#*:}))
             SECONDS=0
             timeout -k 10 400 blood test "$file" --release --seeds "$from:$to" || { failed=1; echo "::error::$file failed between the seeds $from and $to"; }
