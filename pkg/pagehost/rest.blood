@@ -7,6 +7,7 @@ pub shareable extern service Memory {
     fn give_back() -> i32 = "pagehost_give_back";
     fn sleep(on: i32) -> i32 = "pagehost_sleep";
     fn unused(ms: u32) -> i32 = "pagehost_unused";
+    fn pack() -> u32 = "pagehost_pack";
 }
 
 pub const SLEEP: u32 = 11

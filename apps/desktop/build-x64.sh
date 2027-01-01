@@ -33,6 +33,7 @@ done < MANIFEST.txt
 "$trip-gcc" -O2 -c "$root/apps/desktop/priority.c" -o "$obj/priority.o"
 "$trip-gcc" -O2 -c "$root/apps/desktop/rest.c" -o "$obj/rest.o"
 for c in sandbox sandbox_probe; do "$trip-gcc" -O2 -c "$root/apps/desktop/$c.c" -o "$obj/$c.o"; done
+"$trip-gcc" -O2 -c "$root/apps/desktop/pack.c" -o "$obj/pack.o"
 "$CC" --target=x86_64-w64-windows-gnu -fuse-ld=lld -O3 -Wl,--stack,8388608 -Wl,-Xlink=-force:multipleres -static -o "$out" \
   "$obj"/*.o blood0.res -L"$gcc_dir" -L"$syslib" \
   -lmingw32 -lgcc -lmingwex -lsynchronization -lbcrypt -lws2_32 -lcrypt32 -ladvapi32 -lucrt -lmsvcrt -lkernel32
