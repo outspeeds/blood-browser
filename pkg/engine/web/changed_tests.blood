@@ -1,0 +1,57 @@
+namespace web
+
+/// Styles and boxes as they are for a picture `ms` later.
+priv fn later(mut p: Page, ms: u64) fails { LoadError } {
+    let until = std.perf.now_ns() + ms * 1_000_000
+    while std.perf.now_ns() < until { let _ = p.pump(until) }
+    let _ = p.screenshot_clip(ShotOptions {})?
+}
+
+/// How many places changed, or -1 when it can be any.
+priv fn places_changed(mut p: Page, mut seen: Watched) -> i64 {
+    match p.changed(mut seen) {
+        .Some(list) => list.len().to_i64()
+        .None => -1
+    }
+}
+
+test "only the place of a moving dot changes, and nothing does on a scroll" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { width: 400.0, height: 300.0, scripts: true, visuals: false })
+    defer p.close()
+    p.host.set_content("""<!doctype html><style>body{margin:0;height:3000px}a{transition:color 1s}
+        @keyframes k{from{transform:scale(.5)}to{transform:scale(1)}}
+        #dot{position:absolute;left:100px;top:50px;width:20px;height:20px;background:blue;animation:k 1s linear infinite}</style>
+        <a href=x>link</a><div id=dot></div>""", "https://example.test/")
+    later(mut p, 50)?
+    later(mut p, 50)?
+    let seen = Watched.new()
+    assert places_changed(mut p, mut seen) == -1
+    later(mut p, 100)?
+    let list = p.changed(mut seen) ?? []
+    assert list.len() == 1
+    let r = list[0].at
+    assert r.x >= 97.0 && r.y >= 47.0 && r.right() <= 123.0 && r.bottom() <= 73.0 && r.w >= 10.0
+    let _ = p.evaluate("dot.style.animationPlayState='paused'")?
+    later(mut p, 20)?
+    assert places_changed(mut p, mut seen) == -1
+    later(mut p, 50)?
+    assert places_changed(mut p, mut seen) == 0
+    let _ = p.evaluate("scrollTo(0,200)")?
+    later(mut p, 20)?
+    assert places_changed(mut p, mut seen) == 0
+    let _ = p.evaluate("document.links[0].textContent='other'")?
+    later(mut p, 20)?
+    assert places_changed(mut p, mut seen) == -1
+}
+
+test "a width that moves changes boxes, so any place" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { width: 400.0, height: 300.0, scripts: true, visuals: false })
+    defer p.close()
+    p.host.set_content("""<!doctype html><style>@keyframes k{from{width:10px}to{width:300px}}
+        #bar{height:20px;background:blue;animation:k 1s linear infinite}</style><div id=bar></div>""", "https://example.test/")
+    later(mut p, 20)?
+    let seen = Watched.new()
+    let _ = p.changed(mut seen)
+    later(mut p, 100)?
+    assert places_changed(mut p, mut seen) == -1
+}
