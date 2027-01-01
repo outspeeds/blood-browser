@@ -39,7 +39,7 @@ priv fn script_asks(mut rt: js.Runtime, kind: str, text: str, value: str) -> Opt
     if !rt.host.tools.person() || rt.host.tools.out.is_none() { return .None }
     let d = rt.host.ask_person(kind, text, value)
     // Where scripts have a limit, this one starts again with a full one.
-    rt.set_deadline(std.num.min(rt.host.deadline, deadline_in(if live(rt.host) { LIVE_TASK_MS } else { rt.host.o.settle_ms })))
+    rt.set_deadline(if live(rt.host) { deadline_in(LIVE_TASK_MS) } else { rt.host.deadline })
     .Some(move d)
 }
 
