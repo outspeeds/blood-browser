@@ -18,7 +18,7 @@ priv fn media_page(markup: str) -> Page fails { std.sys.IoError } {
 }
 
 /// The request that is out, and the first and last byte it wants.
-priv fn asked(mut p: Page) -> Option<(u64, u64, u64)> {
+priv fn pending_piece(mut p: Page) -> Option<(u64, u64, u64)> {
     let s = studio(mut p.host)
     let out: Option<(u64, u64, u64)> = .None
     for m in s.players { if m.fetch is .Some(w) { out = .Some((m.request, w.0, w.1)) } }
@@ -34,7 +34,7 @@ priv fn feed(mut p: Page) fails { ScriptError } {
         let _ = p.media_turn()
         let id: u64 = 0
         let piece: (u64, u64) = (0, 0)
-        if asked(mut p) is .Some(x) { id = x.0; piece = (x.1, x.2) }
+        if pending_piece(mut p) is .Some(x) { id = x.0; piece = (x.1, x.2) }
         if id != 0 {
             let to = std.num.min(piece.1 + 1, size)
             let raw = net.ReqId { raw: id }
@@ -119,7 +119,7 @@ test "the first source that can be played is taken, and a broken file is an erro
     assert p.evaluate("[v.currentSrc, v.readyState, v.canPlayType('video/webm'), v.canPlayType('video/mp4'), v.canPlayType('video/mp4; codecs=\"avc1.42E01E\"'), v.canPlayType('video/mp4; codecs=\"av01.0.05M.08\"')]")? ==
         "[\"https://example.test/v.mp4\",4,\"\",\"maybe\",\"probably\",\"\"]"
     let _ = p.evaluate("v.innerHTML = ''; v.src = '/gone.mp4'; start()")?
-    let id = net.ReqId { raw: match asked(mut p) { .Some(x) => x.0, .None => 0 } }
+    let id = net.ReqId { raw: match pending_piece(mut p) { .Some(x) => x.0, .None => 0 } }
     p.host.on_event(.Done { id, bytes: [1, 2, 3] })
     let _ = p.evaluate("0")?
     assert p.evaluate("[v.networkState, v.error.code, v.paused]")? == "[3,4,false]" || p.evaluate("[v.networkState, v.error.code]")? == "[3,4]"
@@ -129,10 +129,10 @@ test "pausing breaks off a play that hasn't begun, and nothing is asked for with
     let p = media_page("<video preload=none src=/v.mp4></video>")?
     defer p.close()
     let _ = p.media_turn()
-    assert asked(mut p).is_none()
+    assert pending_piece(mut p).is_none()
     p.host.user_gesture()
     let _ = p.evaluate("start()")?
-    assert asked(mut p).is_some()
+    assert pending_piece(mut p).is_some()
     let _ = p.evaluate("v.pause()")?
     assert p.evaluate("[said, v.paused]")? == "[\"AbortError\",true]"
 }
