@@ -935,20 +935,25 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                     } else {
                         let top = rt.top
                         let args = base + b
-                        // A hot method call with an object receiver needs no
-                        // boxing, constructor, activation or stack growth.
-                        // Publish the full frame before running any bytecode.
+                        // A hot call needs no boxing, constructor, activation
+                        // or stack growth. Publish the full frame before
+                        // running any bytecode. `this` is as in push_frame:
+                        // arrows and sloppy functions called without one get
+                        // the global object, and a primitive is boxed there.
                         let end = top.to_u64() + rt.funcs[n].regs.to_u64()
                         if op != NEW && rt.funcs[n].start != NIL && fi < 15999 &&
                             end <= rt.max_stack && end <= rt.stack.len() &&
                             rt.units[rt.funcs[n].unit].realm == rt.realm &&
                             !rt.funcs[n].async_fn && !rt.funcs[n].generator &&
-                            (rt.funcs[n].kind is .Normal | .Method) &&
-                            (rt.funcs[n].strict || rt.stack[args+1].is_object()) {
+                            (rt.funcs[n].kind is .Normal | .Method | .Arrow) &&
+                            (rt.funcs[n].strict || rt.funcs[n].kind is .Arrow || rt.stack[args+1].is_object() || rt.stack[args+1].is_nullish()) {
                             let copied = std.num.min(rt.funcs[n].prefix.to_u32(), c)
                             rt.stack[top] = UNDEFINED
                             rt.stack[top+1] = Value { bits: rt.heap[f.ix()+3] }
-                            rt.stack[top+2] = rt.stack[args+1]
+                            rt.stack[top+2] = if rt.funcs[n].kind is .Arrow {
+                                if rt.units[rt.funcs[n].unit].tree.is_module { UNDEFINED } else { rt.intrinsics[rt.realm * INTRINSICS + P_GLOBAL] }
+                            } else if !rt.funcs[n].strict && !rt.stack[args+1].is_object() { rt.intrinsics[rt.realm * INTRINSICS + P_GLOBAL] }
+                                else { rt.stack[args+1] }
                             rt.stack[top+3] = f
                             rt.stack[top+4] = UNDEFINED
                             for i in 0u32..copied { rt.stack[top+5+i] = rt.stack[args+2+i] }
