@@ -17,7 +17,11 @@ pub fn Page.rest(mut p: Page, sleep: bool, free: (mut [u64]) -> ()) {
         p.runtimes[h.ix].each_free_run(free)
         p.close_heap(h)
     }
-    if !sleep { return }
+    if !sleep {
+        // The memory for the next picture is quickly had again.
+        p.host.paint_cache.reuse(raster.Bitmap { w: 0, h: 0, px: [] })
+        return
+    }
     // A font on its way would otherwise count as dropped and as wanted.
     if p.host.font.reading > 0 { wait_fonts(mut p.host, false) }
     let selection = std.mem.take(mut p.host.paint_cache.selection)

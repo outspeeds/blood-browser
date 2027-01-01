@@ -176,7 +176,7 @@ priv fn cookie_date(s: str) -> Option<i64> {
     .Some(std.time.days_from_civil(d) * 86400 + (h * 3600 + m * 60 + sec).to_i64())
 }
 
-pub fn Jar.set_line(mut jar: Jar, u: std.url.Url, line: str, src: CookieFrom, rel: SiteRel, nav: bool, now: i64, top: str = "", ancestor: bool = false) {
+pub fn Jar.set_line(mut jar: Jar, u: std.url.Url, line: str, src: CookieFrom, rel: SiteRel, nav: bool, now: i64, top: str = "", ancestor: bool = false, apart: bool = false) {
     if line.len() > 16384 || u.host.is_empty() || !(u.scheme == "http" || u.scheme == "https" || u.scheme == "ws" || u.scheme == "wss") { return }
     let parts = line.split(";")
     if parts.is_empty() { return }
@@ -209,6 +209,12 @@ pub fn Jar.set_line(mut jar: Jar, u: std.url.Url, line: str, src: CookieFrom, re
             _ => {}
         }
     }
+    // A third party gets a jar of its own on each site.
+    if apart && c.partition == "" {
+        c.partition = cookie_site(top)
+        c.cross_site_ancestor = ancestor
+        if c.partition == "" { return }
+    }
     if net.lower(c.name).starts_with("__host-") && (!root || !domain.is_empty()) { return }
     if !domain.is_empty() {
         if domain.starts_with(".") { domain = net.own(domain[1..]) }
@@ -231,11 +237,12 @@ pub fn Jar.set_line(mut jar: Jar, u: std.url.Url, line: str, src: CookieFrom, re
     jar.put(move c, now, true)
 }
 
-pub fn Jar.header(jar: Jar, u: std.url.Url, rel: SiteRel, nav: bool, now: i64, script: bool = false, top: str = "", ancestor: bool = false) -> str {
+pub fn Jar.header(jar: Jar, u: std.url.Url, rel: SiteRel, nav: bool, now: i64, script: bool = false, top: str = "", ancestor: bool = false, apart: bool = false) -> str {
     let site: Option<str> = .None
     let keys: Vec<u64> = []
     for i in 0..jar.list.len() {
         let c = jar.list[i]
+        if apart && c.partition == "" { continue }
         if c.partition != "" {
             if site.is_none() { site = .Some(cookie_site(top)) }
             if c.cross_site_ancestor != ancestor || !(site is .Some(key) && c.partition == key) { continue }
@@ -274,7 +281,7 @@ priv fn strangers(u: std.url.Url, above: [str]) -> bool {
 /// Every input path uses the same bounded publication queue. The page forwards
 /// full batches to its context before the tail returned by CookieChanges.
 pub fn Io.set_cookie(mut io: Io, u: std.url.Url, line: str, src: CookieFrom, rel: SiteRel, nav: bool, now: i64, top: str = "", ancestor: bool = false) {
-    io.jar.set_line(u,line,src,rel,nav,now,top,ancestor)
+    io.jar.set_line(u,line,src,rel,nav,now,top,ancestor,io.keeps_apart(u,top))
     let batch = io.jar.take_full_changes()
     if !batch.is_empty() { io.emit(.CookieBatch(move batch)) }
 }
@@ -286,5 +293,5 @@ pub fn Io.document_cookie(mut io: Io, url: str, set: str, top: str, above: [str]
     // In a frame below another site only `SameSite=None` cookies are there, for scripts too.
     let rel: SiteRel = if ancestor { .Cross } else { .Same }
     if !set.is_empty() { io.set_cookie(u, set, .Script, rel, false, io.unix,top,ancestor) }
-    io.jar.header(u, rel, false, io.unix, true,top,ancestor)
+    io.jar.header(u, rel, false, io.unix, true,top,ancestor,io.keeps_apart(u,top))
 }

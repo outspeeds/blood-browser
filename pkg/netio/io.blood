@@ -37,6 +37,8 @@ priv struct Job {
     retries: u32 = 0
     uploaded: u64 = 0
     upload_open: bool = false
+    /// Asked for as `http:` and tried as `https:` first: shield.blood.
+    upgraded: bool = false
     rel: SiteRel = .Same
     /// The chain left the page's origin and came through another, so `Origin` is "null".
     tainted: bool = false
@@ -118,10 +120,25 @@ pub linear struct Io {
     roots_insecure: bool = false
     roots_custom_ca: bool = false
     root_checks: Vec<RootCheck>
+    /// The same where no process may be started: chains to ask for, and the answers still to come.
+    root_asks: Vec<RootAsk>
+    root_waits: Vec<RootWait>
     jar: Jar
     cache: Cache
     permissions: Vec<PreflightPermission> = []
     sockets: Vec<WsState>
+    /// `config.block_hosts`, and the compiled lists of `config.shields` (one or none).
+    blocked: HostSet
+    filters: Vec<std.ReadMap>
+    /// Hosts that only answer unencrypted, and requests to send there.
+    plain: Set<str> = Set.new()
+    retry: Vec<net.ReqId> = []
+    spared_top: str = ""
+    spared: u32 = 0
+    /// Requests of the page so far, how many protection stopped, and what it hides, by document.
+    asked: u32 = 0
+    stopped: u32 = 0
+    hiding: Map<u64, Hiding> = Map.new()
     issuers: Vec<Issuer> = []
     rng: Entropy
     now: u64
@@ -173,6 +190,19 @@ pub fn with_io<R>(config: net.Config, body: (move net.Handle) -> R) -> R
 /// The job still receives only the ordinary linear handle, after boot.
 pub fn with_io_prepared<T,R>(config: net.Config, prepare: () -> T, body: (move net.Handle,move T) -> R) -> R
     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.tasks.Tasks, std.sys.Process } {
+    let asks: std.sync.Channel<RootAsk> = std.sync.Channel.unbounded()
+    let said: std.sync.Channel<RootSaid> = std.sync.Channel.unbounded()
+    let ask = asks.sink()
+    let r = with_io_asking(config, ask, said, prepare, body)
+    ask.release()
+    asks.release()
+    said.release()
+    r
+}
+
+/// The same with somebody at the other end of `asks`: see `Config.root_line`.
+pub fn with_io_asking<T,R>(config: net.Config, asks: std.sync.Sink<RootAsk>, said: std.sync.Channel<RootSaid>, prepare: () -> T, body: (move net.Handle,move T) -> R) -> R
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.tasks.Tasks, std.sys.Process } {
     let settings = host_paths(config)
     let cmds: std.sync.Channel<net.Cmd> = std.sync.Channel.unbounded()
     let evs: std.sync.Channel<net.Event> = std.sync.Channel.unbounded()
@@ -180,7 +210,7 @@ pub fn with_io_prepared<T,R>(config: net.Config, prepare: () -> T, body: (move n
     let boot: std.sync.Channel<net.Boot> = std.sync.Channel.unbounded()
     let tx = cmds.sink()
     let r = scope {
-        let t = fork { run(settings, cmds, evs_in, boot) }
+        let t = fork { run_asking(settings, cmds, evs_in, boot, asks, said) }
         let prepared = prepare()
         // `run` always sends this, whatever went wrong.
         let b = match move (try boot.recv()) { .Ok(b) => b, .Err(_) => net.Boot.disabled(0.0, [0u8; 32]) }
@@ -205,16 +235,33 @@ pub fn run(config: net.Config, cmds: std.sync.Channel<net.Cmd>, events: std.sync
     let _ = run_cycle(config, cmds, events, boot, .None)
 }
 
+priv fn run_asking(config: net.Config, cmds: std.sync.Channel<net.Cmd>, events: std.sync.Sink<net.Event>, boot: std.sync.Channel<net.Boot>, asks: std.sync.Sink<RootAsk>, said: std.sync.Channel<RootSaid>)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process } {
+    let _ = cycle(config, cmds, events, boot, .None, asks, said)
+}
+
 /// A long-lived thread can run consecutive jobs, never a shared Io.
 /// Report failed boot or poller shutdown to the process supervisor.
 /// `bell` is for a page that waits on a poller of its own.
 pub fn run_cycle(config: net.Config, cmds: std.sync.Channel<net.Cmd>, events: std.sync.Sink<net.Event>, boot: std.sync.Channel<net.Boot>, move bell: Option<net.Bell>) -> bool
     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process } {
+    let asks: std.sync.Channel<RootAsk> = std.sync.Channel.unbounded()
+    let said: std.sync.Channel<RootSaid> = std.sync.Channel.unbounded()
+    let ask = asks.sink()
+    let stopped = cycle(config, cmds, events, boot, move bell, ask, said)
+    ask.release()
+    asks.release()
+    said.release()
+    stopped
+}
+
+priv fn cycle(config: net.Config, cmds: std.sync.Channel<net.Cmd>, events: std.sync.Sink<net.Event>, boot: std.sync.Channel<net.Boot>, move bell: Option<net.Bell>, asks: std.sync.Sink<RootAsk>, said: std.sync.Channel<RootSaid>) -> bool
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process } {
     match move (try io_open(config, events, boot)) {
         .Ok(io) => {
             let left = io
             net.drop_bell(std.mem.replace(mut left.bell, move bell))
-            io_loop(mut left, cmds)
+            io_loop(mut left, cmds, asks, said)
             let stopped = left.quit
             left.close()
             stopped
@@ -267,8 +314,9 @@ priv fn io_open(config: net.Config, events: std.sync.Sink<net.Event>, boot: std.
         groups: [], group_of: std.SecureMap.with_key(sip), dirty: []
         conns: Vec.new_linear<Conn>(), free_conns: [], open: 0
         dns: blank_dns(sip), lookups: Vec.new_linear<DnsWait>()
-        roots: [], root_checks: Vec.new_linear<RootCheck>()
+        roots: [], root_checks: Vec.new_linear<RootCheck>(), root_asks: [], root_waits: []
         jar: Jar.new(), cache: Cache.new(config.cache_bytes, config.cache_dir), sockets: []
+        blocked: HostSet.from_list(config.block_hosts), filters: Vec.new_linear<std.ReadMap>()
         rng: move rng, now: std.sys.Clock.now(), unix: std.sys.Clock.wall().ns / 1_000_000_000, next: 0
         net_in: std.bytes.Bytes.with_capacity(65_536), quit: false
     }
@@ -301,7 +349,8 @@ priv fn refuse_all(cmds: std.sync.Channel<net.Cmd>, events: std.sync.Sink<net.Ev
 
 pub fn Io.close(move io: Io) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process } {
     for i in 0..io.conns.len_linear() { io.conn_shut(i.to_u32(), true) }
-    let Io { events, bell, poller, conns, lookups, root_checks, font_lock, .. } = move io
+    let Io { events, bell, poller, conns, lookups, root_checks, font_lock, filters, .. } = move io
+    close_lists(move filters)
     Vec.drain_with(move font_lock, { move fd => std.sys.Fs.close_quiet(move fd) })
     Vec.drain_with(move root_checks, { move item => { let RootCheck { child, .. } = move item; child.abort() } })
     Vec.drain_with(move conns, { move c => c.discard() })
@@ -311,11 +360,12 @@ pub fn Io.close(move io: Io) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.
     net.drop_bell(move bell)
 }
 
-priv fn io_loop(mut io: Io, cmds: std.sync.Channel<net.Cmd>)
+priv fn io_loop(mut io: Io, cmds: std.sync.Channel<net.Cmd>, asks: std.sync.Sink<RootAsk>, said: std.sync.Channel<RootSaid>)
     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process } {
     let evs: Vec<std.sys.PollEvent> = []
     while true {
         if !io.root_checks.is_empty_linear() { io.poll_roots() }
+        if !io.root_waits.is_empty() { io.poll_asked(asks, said) }
         io.settle()
         io.now = std.sys.Clock.now()
         let wait: Option<u64> = if io.next == std.u64.MAX { .None } else { .Some(if io.next > io.now { io.next - io.now } else { 0 }) }
@@ -359,6 +409,7 @@ pub fn Io.soon(mut io: Io, at: u64) { if at < io.next { io.next = at } }
 /// Give waiting jobs their connections until nothing changes.
 priv fn Io.settle(mut io: Io)
     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
+    if !io.retry.is_empty() { io.send_again() }
     let rounds: u64 = 0
     while !io.dirty.is_empty() && rounds < 10_000 {
         rounds += 1
@@ -505,7 +556,7 @@ priv fn Io.command(mut io: Io, move c: net.Cmd)
                 .None => io.emit(.Failed { id, kind: .NotFound, message: "can't read $path" })
             }
         }
-        .LoadCache { id, name } => { let bytes = load_profile(io.config, name); io.emit(.Done { id, bytes: move bytes }) }
+        .LoadCache { id, name } => { let bytes = if name.starts_with(SHIELD_ASK) { io.shield_ask(name) } else { load_profile(io.config, name) }; io.emit(.Done { id, bytes: move bytes }) }
         .SaveCache { name, bytes } => save_profile(io.config, name, bytes)
         .ListFonts(id) => io.request_fonts(id, io.now + 2_000_000_000)
         .FinishFonts(id) => {

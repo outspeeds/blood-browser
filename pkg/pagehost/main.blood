@@ -6,39 +6,33 @@
 namespace pagehost
 
 pub shareable extern service Windows {
-    @target(os: "windows")
-    fn resolve_root(der: [u8]) -> i32 = "blood_windows_chain";
     fn go_first() -> i32 = "pagehost_go_first";
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, Windows, Memory } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Windows, Lock, Memory } {
         let args = std.os.args()
-        if args.len() == 2 && args[0] == "__windows_root" {
-            if std.os.target() is .Windows {
-                let der = std.enc.base64_decode_vec(args[1], .Standard) ?? return 2
-                return if Windows.resolve_root(der.view_of()) == 1 { 0 } else { 1 }
-            }
-            return 2
-        }
+        if lock(mut args) is .Some(code) { return code }
         let config = net.Config { allow_file: false, windows_roots: std.os.target() is .Windows }
         if args.len() == 3 && args[0] == "serve" && args[1] == "--block" {
-            let read = try { std.sys.Fs.read(args[2])? }
-            match read {
-                .Ok(list) => config.block_hosts = hosts_in(std.text.from_utf8_lossy(list))
-                .Err(_) => { std.sys.Stdio.eprintln("can't read the block list"); return 2 }
+            match block_list(args[2]) {
+                .Some(list) => config.block_hosts = hosts_in(list)
+                .None => { std.sys.Stdio.eprintln("can't read the block list"); return 2 }
             }
         }
         if args.len() > 0 && args[0] == "serve" {
             if std.os.target() is .Windows { let _ = Windows.go_first() }
-            return net.with_io(config, { move io => tab(move io) ?? 1 })
+            return with_io(config, { move io => tab(move io) ?? 1 })
         }
+        if args.len() == 1 && args[0] == "index-fonts" { return with_io(config, { move io => index_fonts(move io) }) }
+        if args.len() > 2 && args[0] == "lists" { return compile_lists(args) }
+        if args.len() > 1 && args[0] == "load" { return with_io(config, { move io => measure(move io, args) }) }
         if args.len() == 3 && args[0] == "probe" {
             let url = args[1].clone()
             let out = args[2].clone()
-            return net.with_io(config, { move io => probe(move io, url, out) })
+            return with_io(config, { move io => probe(move io, url, out) })
         }
-        std.sys.Stdio.eprintln("usage: pagehost serve [--block FILE] | pagehost probe URL OUT.png")
+        std.sys.Stdio.eprintln("usage: pagehost serve [--block FILE] | pagehost probe URL OUT.png | pagehost probe-sandbox")
         2
     }
 }
@@ -64,7 +58,7 @@ priv fn probe(move io: net.Handle, url: str, out: str) -> u8 needs { std.sys.Std
     let opened = try { page.goto_timed(url, 30_000)? }
     match opened {
         .Ok(l) => std.sys.Stdio.eprintln("$url status=${l.status} answer=${ms(std.perf.now_ns() - t)}ms")
-        .Err(e) => { std.sys.Stdio.eprintln("$url failed: ${e.message}"); return 1 }
+        .Err(e) => { std.sys.Stdio.eprintln("$url failed: ${explain(e.message)}"); return 1 }
     }
     let _ = try { page.wait(.Load, 20_000)? }
     std.sys.Stdio.eprintln("title='${page.title()}' loaded=${ms(std.perf.now_ns() - t)}ms")
@@ -76,7 +70,7 @@ priv fn probe(move io: net.Handle, url: str, out: str) -> u8 needs { std.sys.Std
             std.sys.Stdio.eprintln("first picture ${b.w}x${b.h} in ${drawn}ms")
             let made = try { image.png_encode(image.Image { w: b.w, h: b.h, pixels: b.px.clone() })? }
             match move made {
-                .Ok(bytes) => std.sys.Fs.write(out, bytes) catch { std.sys.IoError { .. } => { return 1 } }
+                .Ok(bytes) => { if !save_picture(out, bytes) { return 1 } }
                 .Err(_) => return 1
             }
         }
@@ -155,13 +149,14 @@ priv fn act(mut p: web.Page, op: u32, x: f32, y: f32, delta: f32, text: str) fai
 
 /// The binary header is shared with the window's page client. Pixels
 /// stay in Blood's top-down RGBA format. No encoding, snapshot files or server.
-priv fn reply(p: web.Page, bitmap: raster.Bitmap, pixels: raster.Bitmap, error: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn reply(p: web.Page, s: Shielding, bitmap: raster.Bitmap, pixels: raster.Bitmap, error: str, cursor: u32) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let url = p.host.doc.url.clone()
     let title = p.title()
     let (entries, at) = p.host.page_history(p.host.window_of(p.top))
-    let flags: u32 = if at > 0 { 1 } else { 0 }
+    let flags: u32 = cursor + if at > 0 { 1 } else { 0 }
     if at + 1 < entries.len() { flags += 2 }
     if p.host.view.phase is .Requested | .Loading | .Interactive { flags += 4 }
+    flags |= s.flags()
     let b = std.bytes.Bytes.new()
     for v in [bitmap.w, bitmap.h, flags, url.len().to_u32(), title.len().to_u32(), error.len().to_u32()] {
         b.push_u32_le(v)
@@ -193,8 +188,10 @@ priv fn nothing() -> raster.Bitmap { raster.Bitmap { w: 0, h: 0, px: [] } }
 priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio, Memory } fails { std.sys.IoError } {
     let p = web.Page.open(move io, web.PageOptions { scripts: true, visuals: true, observe_wait: true })
     defer p.close()
+    let shield = Shielding {}
     let d = Drawing { last: nothing(), stale: false, gap_ns: SHORTEST_GAP, next_ns: 0, opened_ns: 0 }
     let rest = Rest.at_start()
+    let hand = Hand {}
     loop {
         let b = receive(32)?
         if b.len() != 32 { return 0 }
@@ -207,14 +204,15 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio, Memory } fails { s
         let raw = receive(n)?
         if raw.len() != n { return 2 }
         let text = std.bytes.Bytes.into_str(move raw) ?? return 2
+        rest.wake(mut p, op)
+        if op == OP_SHIELDS { shield.take(mut p, text); reply(p, shield, nothing(), d.last, "", 0)?; continue }
         let scale = dpi.to_f32() / 96.0
-        let x = std.bytes.load_u32_le(b.view_of(), 16).to_f32() / scale
-        let y = std.bytes.load_u32_le(b.view_of(), 20).to_f32() / scale
+        let x = std.bytes.load_u32_le(b.view_of(), 16).to_i32().to_f32() / scale
+        let y = std.bytes.load_u32_le(b.view_of(), 20).to_i32().to_f32() / scale
         let delta = std.bytes.load_u32_le(b.view_of(), 24).to_i32().to_f32()
         p.host.deadline = web.deadline_in(30_000)
-        rest.wake(mut p, op)
         if op == SLEEP {
-            reply(p, nothing(), nothing(), "")?
+            reply(p, shield, nothing(), nothing(), "", hand.cursor << 8)?
             if rest.after(mut p, op, std.perf.now_ns()) {
                 d.last = nothing()
                 let _ = Memory.give_back()
@@ -226,10 +224,13 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio, Memory } fails { s
         let at_once = resize(mut p, w.to_f32() / scale, h.to_f32() / scale, scale) || !(op is 0 | 3)
         if op is 1 | 6 | 7 | 8 { d.opened_ns = std.perf.now_ns() }
         let error = ""
-        act(mut p, op, x, y, delta, text) catch {
-            web.LoadError { message, .. } => { if op is 1 | 8 { error = message.clone() } }
+        if !hand.act(mut p, op, x, y, delta.to_i32(), text) {
+            act(mut p, op, x, y, delta, text) catch {
+                web.LoadError { message, .. } => { if op is 1 | 8 { error = message.clone() } }
+            }
         }
-        if op != 0 { d.stale = true }
+        if op != 0 || hand.rest(mut p) { d.stale = true }
+        if hand.blinks() { d.stale = true; d.next_ns = 0 }
         if op == 3 { d.next_ns = std.num.min(d.next_ns, std.perf.now_ns() + 2 * SHORTEST_GAP) }
         // An answer to the user mustn't wait for the page's own work.
         let until = web.deadline_in(if op == 0 { 12 } else { 3 })
@@ -237,7 +238,9 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio, Memory } fails { s
             if p.pump_ready(until) != 0 { break }
             d.stale = true
         }
+        if shield.look(mut p) { d.stale = true }
         if p.host.view.error is .Some(e) { error = e.message.clone() }
+        error = explain(error)
         let loading = p.host.view.phase is .Loading | .Interactive
         let now = std.perf.now_ns()
         // Without its style sheets a page is a jumble, so wait a moment for them.
@@ -247,17 +250,21 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio, Memory } fails { s
             let shot = p.screenshot(web.ShotOptions {}) catch {
                 web.LoadError { message, .. } => { error = message.clone(); nothing() }
             }
+            let view = p.host.view.size
+            hand.draw_caret(mut p, mut shot, base.Rect { x: p.host.view.scroll.x, y: p.host.view.scroll.y, w: view.w, h: view.h })
             let done = std.perf.now_ns()
             let changed = shot.w != d.last.w || shot.h != d.last.h || shot.px != d.last.px
             d.gap_ns = next_gap(d.gap_ns, done - now, changed, loading)
             d.next_ns = done + d.gap_ns
             d.stale = false
             if op == 10 || changed {
-                d.last = move shot
+                p.host.paint_cache.reuse(std.mem.replace(mut d.last, move shot))
                 bitmap = raster.Bitmap { w: d.last.w, h: d.last.h, px: [] }
-            }
+            } else { p.host.paint_cache.reuse(move shot) }
         }
-        reply(p, bitmap, d.last, error)?
+        let cursor = hand.shape(mut p, op != 0 || bitmap.w > 0)
+        if error.is_empty() { error = hand.note() }
+        reply(p, shield, bitmap, d.last, error, cursor)?
         let _ = rest.after(mut p, op, std.perf.now_ns())
     }
 }

@@ -183,6 +183,7 @@ priv fn list_fonts(c: Config, mut watch: Watch) -> Vec<FontFile> needs { std.sys
             // Recheck ambiguous entries and symlinks. Skip the stat only for
             // ordinary files we know we could not use (e.g. X11 bitmaps).
             if !supported && item.kind is .File { continue }
+            if c.shields.usual.prints && std.os.target() is .Windows && supported && !common_font(n) { continue }
             let path = std.path.join(dir, item.name)
             let .Some(s) = (try std.sys.Fs.stat(path)).ok() else { watch.valid = false; continue }
             if s.kind is .Dir { dirs.push(move path); continue }
