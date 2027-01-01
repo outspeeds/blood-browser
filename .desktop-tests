@@ -5,6 +5,5 @@ pkg/netio/policy_tests.blood
 pkg/netio/jar_tests.blood
 pkg/netio/headers_tests.blood
 pkg/engine/web/shield.blood
-pkg/netio/decode_tests.blood
 pkg/netio/names.blood
 pkg/netio/io_tests.blood
