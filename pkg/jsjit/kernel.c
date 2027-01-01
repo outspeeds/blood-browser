@@ -6,10 +6,23 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#if defined(__linux__) && defined(__x86_64__) && !defined(__ILP32__) && !defined(BB_NO_JIT)
-#include <sys/mman.h>
+#if (defined(__linux__) || defined(_WIN64)) && defined(__x86_64__) && !defined(__ILP32__) && !defined(BB_NO_JIT)
 #include <string.h>
+#ifdef _WIN64
+// The same private W -> RX steps through the Windows API. Declared here: windows.h defines `byte`.
+__declspec(dllimport) void *__stdcall VirtualAlloc(void *, size_t, unsigned long, unsigned long);
+__declspec(dllimport) int __stdcall VirtualProtect(void *, size_t, unsigned long, unsigned long *);
+__declspec(dllimport) int __stdcall VirtualFree(void *, size_t, unsigned long);
+enum { PROT_READ = 1, PROT_WRITE = 2, PROT_EXEC = 4, MAP_PRIVATE = 0, MAP_ANONYMOUS = 0, _SC_PAGESIZE = 0 };
+#define MAP_FAILED NULL
+static long sysconf(int name) { (void)name; return 4096; } // x64 Windows always uses 4 KiB pages
+static void *mmap(void *at, size_t n, int prot, int flags, int fd, long off) { return VirtualAlloc(at, n, 0x3000, 0x04); }
+static int mprotect(void *p, size_t n, int prot) { unsigned long old; return VirtualProtect(p, n, 0x20, &old) ? 0 : -1; }
+static int munmap(void *p, size_t n) { return p && VirtualFree(p, 0, 0x8000) ? 0 : -1; }
+#else
+#include <sys/mman.h>
 #include <unistd.h>
+#endif
 
 enum { PAGE = 4096, MAX_OPS = 20, MAX_FLOW = 56, FIRST = 11, LANES = 4096, HEADER = 32, EXITS_CAP = 2 * MAX_FLOW + 16 };
 typedef struct {
@@ -1847,7 +1860,7 @@ void *bb_kernel_build(const uint32_t *ops, size_t count, uint32_t mode) {
 
 int32_t bb_kernel_run(void *p, uint64_t *data, size_t size, uint32_t n, uint32_t offset) {
     if (!p || !data || size != HEADER + LANES || !n || n > 256 || offset > LANES - n) return 0;
-    return ((int32_t (*)(uint64_t *, uint64_t *, uint32_t))p)(data, data + HEADER + offset, n);
+    return ((int32_t (__attribute__((sysv_abi)) *)(uint64_t *, uint64_t *, uint32_t))p)(data, data + HEADER + offset, n);
 }
 
 void bb_kernel_free(void *p) { if (p) munmap(p, PAGE); }
