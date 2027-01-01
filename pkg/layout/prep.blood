@@ -220,9 +220,9 @@ pub fn Ctx.ready_from(mut c:Ctx,mut db:fonts.FontDb,i:u32,t:css.TextStyle) {
         ready: true, face, size, ascent, descent, x_height: m.x_height, cap_height: m.cap_height, zero: m.zero_advance
         line_height: match t.line_height {
             .Normal => normal
-            // Unitless leading truncates after multiplying by font size.
+            // Unitless leading truncates after multiplying by font size, itself rounded to a layout unit.
             // Fixed lengths instead round to the nearest layout unit.
-            .Number(n) => (fmax(sane(n * css_size), 0.0) * 64.0).floor() / 64.0
+            .Number(n) => (fmax(sane(n * (css_size * 64.0).round()), 0.0)).floor() / 64.0
             .Px(p) => (fmax(sane(p * t.zoom), 0.0) * 64.0).round() / 64.0
         }
         normal_lh: t.line_height is .Normal, trims: !t.space_all
@@ -738,9 +738,13 @@ priv fn last_char(t: str) -> u32 {
     0u32 + std.text.decode_char(t, at).c
 }
 
+/// Letters a font may set closer to their neighbours: alphabets, kana and full-width marks. Not ideographs, of which
+/// there are too many pairs to measure.
+priv fn kerns(ch: u32) -> bool { ch < 0x530 || ch >= 0x3000 && ch < 0x3100 || ch >= 0xFF00 && ch < 0xFFF0 }
+
 /// Kern the last letter before the edge of an inline element with the first one after it.
 priv fn close_seam(mut c: Ctx, mut p: Prep, s: css.Styles, mut db: fonts.FontDb, seam: Seam, tx: u32, next: u32) {
-    if seam.last <= 32 && next <= 32 || seam.last >= 0x530 || next >= 0x530 || !text_at(c,s,tx).kerning { return }
+    if seam.last <= 32 && next <= 32 || !kerns(seam.last) || !kerns(next) || !text_at(c,s,tx).kerning { return }
     let key = (seam.group, seam.face, (seam.last.to_u64() << 32) | next.to_u64())
     let by = p.pairs.lookup(key) ?? std.f32.NAN
     if by.is_nan() {
@@ -754,7 +758,7 @@ priv fn close_seam(mut c: Ctx, mut p: Prep, s: css.Styles, mut db: fonts.FontDb,
         p.pairs.insert(key,by)
     }
     // A ligature across the edge isn't made, and a rounding error isn't kerning.
-    if by.abs() < 0.001 || by.abs() > c.ts[tx].size * 0.5 { return }
+    if by.abs() < 0.001 || by.abs() > c.ts[tx].size * 0.51 { return }
     c.segs[seam.seg].w = sane(c.segs[seam.seg].w + by)
     if seam.last == 32 && c.segs[seam.seg].sp > 0.0 { c.segs[seam.seg].sp = sane(c.segs[seam.seg].sp + by) }
 }

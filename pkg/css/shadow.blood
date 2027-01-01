@@ -107,6 +107,26 @@ priv fn flattened_slot(d:dom.Document, slot:base.NodeId, depth:u32, mut budget:u
 /// hops, leaving room for both inner and outer encapsulation contexts.
 priv const LOCAL_TREE:u8 = 128
 
+/// The trees whose `::slotted` and `::part` rules can match `n`. `projected` decides which of them do.
+priv fn reaching(d: dom.Document, n: base.NodeId, tree: base.NodeId) -> Vec<base.NodeId> {
+    let out: Vec<base.NodeId> = []
+    let slot = assigned_slot(d, n)
+    while slot.is_some() && out.len() <= 32 {
+        out.push(d.root_of(slot))
+        slot = assigned_slot(d, slot)
+    }
+    if attribute(d, n, "part") is .None { return out }
+    let host = d.at(tree).host
+    for _i in 0..34 {
+        if host.is_none() { break }
+        let root = d.root_of(host)
+        out.push(d.at(host).shadow)
+        out.push(root)
+        host = d.at(root).host
+    }
+    out
+}
+
 /// For slot::slotted(S) match S on the light child, then the prefix on
 /// the slot. For host::part(name) match the prefix on the exposing host.
 priv fn projected(d: dom.Document, n: base.NodeId, tree: base.NodeId, sh: Sheet, sel: Selector, anchor: base.NodeId, mut budget: Work, mut encapsulation:u8) -> bool {

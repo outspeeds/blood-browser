@@ -128,6 +128,7 @@ pub fn Document_import_node(mut rt: js.Runtime, this: base.NodeId, value: js.Val
         let made = rt.host.doc.nodes.len()
         let copy = import_peer(mut rt, this, pair.0, pair.1.as_node(), deep, false)?
         let _ = markup_made(mut rt.host, made)
+        csp_styles_copied(mut rt.host, made)
         return copy
     }
     let node = web.bind.to_node(mut rt,value,CLS_NODE,CLS_NODE_END)?
@@ -140,6 +141,7 @@ pub fn Document_import_node(mut rt: js.Runtime, this: base.NodeId, value: js.Val
     let made = rt.host.doc.nodes.len()
     let copy = clone_using(mut rt, node, deep, this, .Some(registry))
     let _ = markup_made(mut rt.host, made)
+    csp_styles_copied(mut rt.host, made)
     images_made(mut rt, copy, this)
     copy
 }

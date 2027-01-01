@@ -1,0 +1,94 @@
+/// Sheets that came since the cascade was built.
+namespace web
+
+/// Where a sheet of the cascade comes from: a slot of the loader or a constructed sheet, and its tree.
+@derive(Copy)
+priv struct Wanted { slot: u32 = NO_SLOT, made: u32 = NO_SLOT, edition: u64, tree: base.NodeId }
+
+/// The sheets of the cascade, in order.
+priv fn wanted_sheets(h: Host, order: [u32]) -> Vec<Wanted> {
+    let out: Vec<Wanted> = []
+    for ix in order {
+        let root = h.doc.root_of(h.view.sheets[ix].owner)
+        out.push(Wanted { slot: ix, edition: h.view.sheets[ix].edition, tree: if h.doc.at(root).host.is_some() { root } else { base.NO_NODE } })
+    }
+    let doc = h.at
+    for key in h.cssom.adopted.keys_view() {
+        if key.0 != doc { continue }
+        let .Some(a) = h.cssom.adopted.get_view(key) else { continue }
+        let tree = base.NodeId { ix: key.1 }
+        if tree.ix >= h.doc.nodes.len() || !connected(h.doc, tree) { continue }
+        for id in a.sheets {
+            let s: view SheetNode = h.cssom.sheets[id]
+            if s.disabled || !media_ok(h, std.text.join(s.media, ", ")) { continue }
+            if s.flat is .Some(f) { out.push(Wanted { made: id, edition: f.edition, tree: if tree == h.doc.root { base.NO_NODE } else { tree } }) }
+        }
+    }
+    out
+}
+
+/// Fast path for `rebuild_sheets`: everything that is indexed stays, and each new sheet comes after the others of its
+/// tree. A page of components makes one shadow tree after the other, and asks for styles in between.
+priv fn try_added_sheets(mut h: Host) -> bool {
+    if !h.view.styled || !h.view.css.can_append_rules(h.doc.quirks) { return false }
+    let doc = h.at
+    for id in 0..h.cssom.sheets.len().to_u32() {
+        let s: view SheetNode = h.cssom.sheets[id]
+        if s.doc != doc { continue }
+        if !s.pending.is_empty() { return false }
+        if s.stale && in_cascade(h, id) {
+            // Its slot gets its rules back from the cascade first.
+            if s.slot != NO_SLOT { return false }
+            flatten(mut h, id)
+        }
+    }
+    let order = slot_order(h)
+    let want = wanted_sheets(h, order)
+    let by_tree: Map<u32, Vec<u32>> = Map.new()
+    for i in 0..want.len() {
+        if want[i].edition == 0 { return false }
+        by_tree.push_entry(want[i].tree.ix, i.to_u32())
+    }
+    let met: Map<u32, u64> = Map.new()
+    for old in h.view.css.installed() {
+        let .Some(list) = by_tree.get_view(old.1) else { return false }
+        let k = met.lookup(old.1) ?? 0
+        if k >= list.len() || want[list[k]].edition != old.0 { return false }
+        met.insert(old.1, k + 1)
+    }
+    let added: Vec<Wanted> = []
+    let passed: Map<u32, u64> = Map.new()
+    for w in want {
+        let k = passed.lookup(w.tree.ix) ?? 0
+        passed.insert(w.tree.ix, k + 1)
+        if k < (met.lookup(w.tree.ix) ?? 0) { continue }
+        if w.slot != NO_SLOT {
+            if h.view.sheets[w.slot].depth != 0 || !h.view.sheets[w.slot].sheet.is_appendable() { return false }
+        } else if h.cssom.sheets[w.made].flat is .Some(f) { if !f.is_appendable() { return false } }
+        added.push(w)
+    }
+    for w in added {
+        if w.slot != NO_SLOT {
+            let ix = w.slot
+            let sh = css.Sheet {
+                owner: h.view.sheets[ix].owner, edition: w.edition, source: "", base_url: h.view.sheets[ix].sheet.base_url.clone()
+                rules: std.mem.take(mut h.view.sheets[ix].sheet.rules)
+                at_rules: std.mem.take(mut h.view.sheets[ix].sheet.at_rules)
+                layers: std.mem.take(mut h.view.sheets[ix].sheet.layers)
+            }
+            scope_sheet(h.doc, mut sh)
+            h.view.sheets[ix].cascade_index = h.view.css.append_sheet(move sh)
+            continue
+        }
+        let first = h.view.css.holder_of(w.edition)
+        let sh = if first is .Some(same) { css.Sheet { base_url: "", source: "", edition: w.edition, same } }
+            else if h.cssom.sheets[w.made].flat is .Some(f) { f.clone() } else { continue }
+        if w.tree.is_some() { sh.in_tree(w.tree) }
+        let at = h.view.css.append_sheet(move sh)
+        h.cssom.sheets[w.made].adopted_index = if first is .None { at } else { NO_SLOT }
+    }
+    h.view.sheet_order_stamp = order_stamp(h, order)
+    h.view.sheet_elements = h.doc.elements
+    h.view.css.host_stamp = sheets_stamp(h)
+    true
+}
