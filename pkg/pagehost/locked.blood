@@ -82,7 +82,7 @@ pub fn with_io<R>(config: net.Config, body: (move net.Handle) -> R) -> R needs {
 }
 
 /// Writes a picture to `out`. A locked process can't open files: there its standard output is the file.
-pub fn save_picture(out: str, bytes: [u8]) -> bool needs { std.sys.Stdio, std.sys.Fs } {
+pub fn save_picture(out: str, bytes: Vec<u8>) -> bool needs { std.sys.Stdio, std.sys.Fs } {
     let saved = if std.os.target() is .Windows { try std.sys.Stdio.write_out(bytes) } else { try std.sys.Fs.write(out, bytes) }
     saved is .Ok(_)
 }
