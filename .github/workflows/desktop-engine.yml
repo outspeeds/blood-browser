@@ -3,7 +3,7 @@ name: Desktop engine
 on:
   workflow_dispatch:
   push:
-    branches: [desktop]
+    branches: [desktop, 'work/**']
     paths: ['pkg/**', 'apps/desktop/**', 'packaging/windows/**', 'workspace.blood', 'package.lock', '.github/workflows/desktop-engine.yml']
 permissions:
   contents: read
@@ -11,6 +11,34 @@ concurrency:
   group: desktop-engine-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  # Mistakes show here minutes before the build is done. Name tests to run in .desktop-tests, one filter a line.
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install the pinned Blood
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld
+          packaging/ci/provision-compiler-memory.sh
+          version=$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood)
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood-install.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
+          echo "56f2d69efbca86a911f67daf073b426152a68a7cae29757f5aa83f20b8008a10  $RUNNER_TEMP/blood-install.sh" | sha256sum -c -
+          sh "$RUNNER_TEMP/blood-install.sh" --version "$version"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Check
+        run: |
+          blood pkg fetch
+          blood check pagehost.main --all-errors --format=compact
+      - name: Test
+        run: |
+          blood test pkg/pagehost
+          if [ -f .desktop-tests ]; then
+            while IFS= read -r t; do [ -z "$t" ] || blood test "$t"; done < .desktop-tests
+          fi
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
