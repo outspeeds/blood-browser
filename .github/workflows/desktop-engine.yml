@@ -80,6 +80,22 @@ jobs:
           path: ${{ runner.temp }}/store.tar.zst
           retention-days: 7
           compression-level: 0
+  # One store a branch fits in GitHub's 10 GB. This job alone may delete caches, and runs none of the branch's code.
+  tidy:
+    needs: check
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete this branch's older stores
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh cache list --ref "$GITHUB_REF" --key "check-$GITHUB_REF_NAME-" --sort created_at --order desc --limit 100 \
+            --json id --jq '.[1:][].id' | while read -r id; do gh cache delete "$id" || true; done
   build:
     if: ${{ !contains(github.event.head_commit.message, '[check only]') }}
     runs-on: ubuntu-24.04
