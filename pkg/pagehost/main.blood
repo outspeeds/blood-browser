@@ -134,7 +134,7 @@ priv fn obey(mut p: web.Page, r: Request) fails { web.LoadError } {
 
 /// One page, from its first request until the window is gone.
 priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let p = web.Page.open(move io, web.PageOptions { scripts: true, visuals: true, observe_wait: true })
+    let p = web.Page.open(move io, web.PageOptions { scripts: true, visuals: true, observe_wait: true, live: true })
     defer p.close()
     let easel = Easel {}
     let hand = Hand {}
