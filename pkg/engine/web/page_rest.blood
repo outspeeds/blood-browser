@@ -1,10 +1,9 @@
 /// Pages nobody looks at for a while: they keep their whole state, and nothing that can be made again.
 namespace web
 
-/// Whether the page is through with loading, so that nothing waits for it to go on.
-pub fn Page.at_rest(p: Page) -> bool {
-    !(p.host.view.phase is .Requested | .Loading | .Interactive) && p.host.active == 0 && p.host.backlog.is_empty() && p.host.font.reading == 0
-}
+/// Whether the page is through with loading. Requests may still be open: many pages always keep one, and answers
+/// that come meanwhile wait until the page goes on.
+pub fn Page.at_rest(p: Page) -> bool { !(p.host.view.phase is .Requested | .Loading | .Interactive) }
 
 /// Collect garbage in every document. `free` gets memory that holds nothing now. To `sleep` the page also drops
 /// decoded pictures, glyphs, font files, parsed scripts and the HTTP cache: call `wake` before using it again.
@@ -19,6 +18,8 @@ pub fn Page.rest(mut p: Page, sleep: bool, free: (mut [u64]) -> ()) {
         p.close_heap(h)
     }
     if !sleep { return }
+    // A font on its way would otherwise count as dropped and as wanted.
+    if p.host.font.reading > 0 { wait_fonts(mut p.host, false) }
     let selection = std.mem.take(mut p.host.paint_cache.selection)
     p.host.paint_cache = paint.Cache.new()
     p.host.paint_cache.selection = move selection
