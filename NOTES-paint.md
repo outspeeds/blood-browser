@@ -19,5 +19,8 @@ Branch `work/paint`, started from 67d6e95. Goal: much faster drawing without cha
   (pkg/engine/web/changed.blood) says where running animations can have changed the page. The scroll job wires it into
   its easel, on origin/work/scroll 1384159, when I send it a checked commit.
 - **Found:** fixed and sticky boxes move in the tree on every scroll, so the scene is rebuilt then. Next to fix.
+- **After the redrawing of unchanged parts:** DuckDuckGo's side menu (button at the top right of the results) has no
+  background, so its text lies over the results. Seen on eaa4eb8 with the old drawing code. First see whether work/next
+  7c54145 still does it. If it is styles or stacking, it goes to the layout job.
 - **Next:** the top of the new profile for the text page. Ideas: a cheaper scene key than a hash of every box, drawing
   in bands on several threads, inset shadows, a scene that is updated instead of rebuilt.
