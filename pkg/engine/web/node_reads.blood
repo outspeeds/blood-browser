@@ -809,7 +809,7 @@ pub fn dom_commit_dirty_width(mut rt: js.Runtime, list_v: js.Value, n: u32, base
         let text = decls.serialize()
         rt.host.doc.set_attr(nid, base.atom.STYLE, text)
         rt.host.attr_changed(nid, base.atom.STYLE)
-        if !rt.host.doc.unstyled.is_empty() { let _ = rt.host.doc.unstyled.remove(nid.ix) }
+        csp_style_object(mut rt.host, nid)
     }
     rt.host.ensure_style()
 }

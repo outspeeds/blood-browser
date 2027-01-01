@@ -8,3 +8,20 @@ test "a button's command reaches its target as a CommandEvent, for commands of t
     assert p.evaluate("d.close(); d.addEventListener('command', e => e.preventDefault()); b.click(); d.open")? == "false"
     assert p.evaluate("var e=new CommandEvent('x',{command:'c',source:a}); [e.command,e.source===a,new CommandEvent('y').source].join()")? == "\"c,true,\""
 }
+
+test "a policy against inline styles leaves styles written through the style object and copies alone" {
+    let p = input_page("")?
+    defer p.close()
+    let _ = p.set_content("<!doctype html><head><meta http-equiv=Content-Security-Policy content=\"style-src 'self'\"></head><body><p id=parsed style='display:none'>x</p><template id=t><p style='display:none'>x</p></template></body>", "https://events.test/")
+    let _ = try p.wait(.Load, 1000)
+    let _ = p.evaluate("""
+    var C=e=>getComputedStyle(e).display, put=e=>{ document.body.append(e); return C(e) }, made=()=>document.createElement('p');
+    1
+    """)?
+    assert p.evaluate("var a=made(); a.style.display='none'; var in1=put(a), in2=put(a.cloneNode(true)); a.remove(); [in1,in2,put(a)].join()")? == "\"none,none,none\""
+    assert p.evaluate("var w=document.createElement('div'), g=made(); g.style.cssText='display:none'; w.append(g); put(w); C(g)")? == "\"none\""
+    assert p.evaluate("[put(t.content.cloneNode(true).firstChild), put(document.importNode(t.content,true).firstChild)].join()")? == "\"none,none\""
+    // What a page's markup or an attribute says is still refused.
+    assert p.evaluate("var s=made(); s.setAttribute('style','display:none'); var h=document.createElement('div'); h.innerHTML='<p style=\"display:none\">x</p>'; [C(parsed),put(s),put(h.firstChild)].join()")? == "\"block,block,block\""
+    assert p.evaluate("a.setAttribute('style','display:none'); C(a)")? == "\"block\""
+}
