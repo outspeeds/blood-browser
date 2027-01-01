@@ -20,10 +20,11 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: benchmarks-${{ github.ref }}
+  group: benchmarks-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   compare:
+    if: ${{ !contains(github.event.head_commit.message, '[check only]') }}
     runs-on: windows-2025
     timeout-minutes: 120
     defaults:
