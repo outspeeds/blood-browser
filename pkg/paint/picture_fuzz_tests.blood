@@ -1,0 +1,54 @@
+/// Damaged pictures. A longer campaign:
+/// blood test pkg/paint/picture_fuzz_tests.blood --release --seeds 0:20000
+namespace paint
+
+priv fn whole_picture(mut rng: std.rand.Rng) -> Vec<u8> {
+    let w = 1 + rng.below(40)
+    let h = 1 + rng.below(40)
+    let px: Vec<u8> = []
+    for i in 0..w * h * 4 { px.push(((i * 7) ^ rng.below(32)).to_u8()) }
+    let img = image.Image { w: w.to_u32(), h: h.to_u32(), pixels: move px }
+    match rng.below(4) {
+        0 => image.png_encode(img) ?? []
+        1 => image.webp_encode(img) ?? []
+        2 => {
+            // A bitmap of 24 bits, and now and then an icon around it.
+            let b = std.bytes.Bytes.new()
+            let size = ((w * 3 + 3) / 4 * 4 * h).to_u32()
+            b.push_str("BM")
+            for v in [54 + size, 0u32, 54, 40, w.to_u32(), h.to_u32(), 0x0018_0001, 0, size, 2835, 2835, 0, 0] { b.push_u32_le(v) }
+            for _i in 0..size { b.push_byte(rng.next().to_u8()) }
+            if rng.below(2) == 0 { std.slice.to_vec(b.view_of()) } else {
+                let c = std.bytes.Bytes.new()
+                // One picture: its size, no palette, 1 plane, 24 bits, and then how long it is and where.
+                c.push_u32_le(65536)
+                for v in [1u8, 0, w.to_u8(), h.to_u8(), 0, 0, 1, 0, 24, 0] { c.push_byte(v) }
+                for v in [size + 40, 22u32] { c.push_u32_le(v) }
+                c.push_bytes(b.view_range(14, b.len()))
+                std.slice.to_vec(c.view_of())
+            }
+        }
+        _ => image.jpeg_encode(img, 60) ?? []
+    }
+}
+
+test "fuzz pictures with bytes changed or missing" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let b = whole_picture(mut rng)
+    if b.is_empty() { return }
+    for _i in 0..rng.below(6) {
+        // Sizes and tables are near the start.
+        let at = rng.below(if rng.below(2) == 0 { std.num.min(b.len(), 64) } else { b.len() })
+        b[at] = if rng.below(2) == 0 { rng.next().to_u8() } else { b[at] ^ (1u8 << rng.below(8).to_u8()) }
+    }
+    if rng.below(5) == 0 { b.truncate(rng.below(b.len())) }
+    let p = probe(move b)
+    let _ = p.natural()
+    if p is .Encoded(e) {
+        // What a page may ask for is checked where it is drawn. This is about the readers.
+        if e.w.to_u64() * e.h.to_u64() > 1_000_000 { return }
+        for need in [1.0, 16.0, 4000.0] {
+            if e.decode(need, need) is .Some(m) { assert m.px.len() == m.w.to_u64() * m.h.to_u64() * 4 }
+        }
+    }
+}

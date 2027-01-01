@@ -1,0 +1,56 @@
+/// Pages that change under the hands of whoever uses them. A longer campaign:
+/// blood test pkg/pagehost/use_fuzz_tests.blood --release --seeds 0:5000
+namespace pagehost
+
+priv const TAGS: [str; 20] = ["div", "p", "a href=#x", "button", "span", "ul", "li", "table", "tr", "td", "iframe srcdoc='<p onmouseover=parent.turn(this)>in'", "input", "select", "details", "summary",
+    "dialog open", "svg width=90 height=40", "label", "canvas", "textarea"]
+priv const STYLES: [str; 30] = ["display:flex", "display:grid", "display:none", "display:contents", "display:inline-block", "float:left", "position:absolute;top:9px", "position:fixed;bottom:0", "position:sticky;top:0"
+    "overflow:scroll;height:60px", "overflow:hidden;max-height:3em", "columns:3", "transform:rotate(9deg)", "filter:blur(2px)", "opacity:.5", "transition:all .05s", "animation:k .1s infinite alternate"
+    "container-type:inline-size", "content-visibility:auto", "width:0", "height:200%", "margin:-20px", "font-size:200px", "writing-mode:vertical-rl", "border-radius:50%;border:3px dashed red"
+    "background:linear-gradient(red,blue)", "box-shadow:0 0 9px red", "clip-path:circle(20px)", "mix-blend-mode:multiply", "will-change:transform"]
+/// What a page does to the element under the pointer, or to one somewhere else.
+priv const TURNS: [str; 24] = ["e.remove()", "o.remove()", "e.replaceWith(...e.childNodes)", "o.append(e)", "e.before(o)", "document.body.innerHTML='<p onmousemove=turn(this)>new'", "o.innerHTML='<b>x</b>y'"
+    "e.outerHTML='<i onmouseout=turn(this)>z</i>'", "e.style.display='none'", "o.style.display='block'", "e.attachShadow({mode:'open'}).innerHTML='<slot></slot>s'", "e.scrollIntoView()", "scrollTo(0,9999)"
+    "getSelection().selectAllChildren(o)", "e.focus()", "e.setPointerCapture(1)", "o.cloneNode(true)&&document.body.append(o.cloneNode(true))", "e.normalize();e.textContent='t'", "document.styleSheets[0].insertRule('p{color:red}')"
+    "document.styleSheets[0].disabled=!document.styleSheets[0].disabled", "e.animate([{opacity:0},{opacity:1}],50)", "document.open();document.write('<p>again');document.close()", "document.elementFromPoint(9,9)?.remove()", "e.getBoundingClientRect();o.className='c'+n%9"]
+priv const HEARD: [str; 8] = ["onmouseover", "onmousemove", "onmouseout", "onmouseenter", "onpointermove", "onclick", "onwheel", "onscroll"]
+
+priv fn busy_page(mut rng: std.rand.Rng) -> str {
+    let s = "<!doctype html><style>@keyframes k{to{transform:scale(2)}} body{margin:0}"
+    for i in 0..9u64 { s.push(".c$i{${STYLES[rng.below(STYLES.len)]}} .c$i:hover{${STYLES[rng.below(STYLES.len)]}} .c$i:hover~*{${STYLES[rng.below(STYLES.len)]}}") }
+    s.push("@media(max-width:500px){*{${STYLES[rng.below(STYLES.len)]}}}</style><script>let n=0;function turn(e){let all=document.querySelectorAll('body *'),o=all[n*7%all.length]||e;switch(n++%4){")
+    for i in 0..4u64 { s.push("case $i:${TURNS[rng.below(TURNS.len)]};break;") }
+    s.push("}}</script><body>")
+    for _i in 0..8 + rng.below(40) {
+        if rng.below(4) == 0 { s.push("</div>"); continue }
+        s.push("<${TAGS[rng.below(TAGS.len)]} class=c${rng.below(9)}")
+        if rng.below(3) == 0 { s.push(" ${HEARD[rng.below(HEARD.len)]}=turn(this)") }
+        s.push(">text עברית 京")
+    }
+    move s
+}
+
+test "fuzz the mouse, the wheel and the window's size over pages that change" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true, visuals: true, observe_wait: true, live: true, width: 400.0, height: 300.0 })
+    defer p.close()
+    let _ = p.set_content(busy_page(mut rng), "https://busy.test/")
+    for _i in 0..40 {
+        p.host.deadline = web.deadline_in(30_000)
+        let x = rng.below(400).to_f32()
+        let y = rng.below(300).to_f32()
+        // A place without an element is an answer, too.
+        let _ = match rng.below(10) {
+            0 => try { p.click_at(x, y)? }
+            1 | 2 => try { p.scroll_at(x, y, 0.0, rng.below(600).to_f32() - 200.0)? }
+            _ => try { p.hover_at(x, y)? }
+        }
+        if rng.below(12) == 0 { let _ = resize(mut p, 1.0 + rng.below(900).to_f32(), 1.0 + rng.below(700).to_f32(), if rng.below(2) == 0 { 1.0 } else { 1.5 }) }
+        let until = web.deadline_in(2)
+        while std.perf.now_ns() < until { if p.pump_ready(until) != 0 { break } }
+        if rng.below(3) == 0 {
+            let shot = try { p.screenshot(web.ShotOptions {})? }
+            if shot is .Ok(b) { assert b.px.len() == b.w.to_u64() * b.h.to_u64() * 4 }
+        }
+    }
+}

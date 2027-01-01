@@ -1,0 +1,5 @@
+pkg/engine/web/long_script_tests.blood
+pkg/engine/web/input_mouse_tests.blood
+pkg/html/fuzz_tests.blood
+pkg/netio/h1_fuzz_tests.blood
+pkg/paint/picture_fuzz_tests.blood

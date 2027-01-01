@@ -1,0 +1,53 @@
+# Feeds broken data to everything that reads what a site sends, and uses pages that change under the mouse.
+# Every run has seeds of its own. To repeat a failure: blood test FILE --release --seeds SEED:SEED+1
+name: Fuzz
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 3 * * 1'
+  push:
+    branches: [desktop, work/crash]
+    paths: ['pkg/**/*fuzz_tests.blood', 'pkg/html/**', 'pkg/css/**', 'pkg/fonts/**', 'pkg/netio/**', 'pkg/tls12/**', 'pkg/avif/**', '.github/workflows/fuzz.yml']
+permissions:
+  contents: read
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install the pinned Blood
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld
+          packaging/ci/provision-compiler-memory.sh
+          version=$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood)
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood-install.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
+          # Same pin as programs.yml. Update both with the toolchain.
+          echo "56f2d69efbca86a911f67daf073b426152a68a7cae29757f5aa83f20b8008a10  $RUNNER_TEMP/blood-install.sh" | sha256sum -c -
+          sh "$RUNNER_TEMP/blood-install.sh" --version "$version"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Fuzz
+        run: |
+          blood pkg fetch
+          failed=0
+          fuzz() {
+            from=$((GITHUB_RUN_NUMBER * 100000)); to=$((from + $2)); shift 2 || true
+            echo "::group::$file, seeds $from to $to"
+            SECONDS=0
+            timeout 900 blood test "$file" "$@" --seeds "$from:$to" || { failed=1; echo "::error::$file failed between the seeds $from and $to"; }
+            echo "::endgroup::"
+            echo "$file: $((to - from)) seeds in $SECONDS s" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+          for x in html:5000 css:5000 fonts:3000 paint/picture:5000 netio/h1:10000 netio/h2:5000 tls12:3000; do
+            file=pkg/${x%:*}; case $x in */*) file=${file}_fuzz_tests.blood;; *) file=$file/fuzz_tests.blood;; esac
+            fuzz x "${x#*:}" --release
+          done
+          file=pkg/pagehost/use_fuzz_tests.blood
+          fuzz x 1500
+          exit $failed
