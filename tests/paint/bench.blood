@@ -23,7 +23,7 @@ priv fn sample_pictures(doc: dom.Document, mut images: paint.Images) -> Map<u32,
     for i in 0..doc.nodes.len() {
         let n = base.NodeId { ix: i.to_u32() }
         if !doc.is_element(n, base.atom.IMG) { continue }
-        let src = doc.attr(n, base.atom.SRC) ?? ""
+        let src = base.own(doc.attr(n, base.atom.SRC) ?? "")
         if !src.starts_with("sample:") { continue }
         let part = src[7..].split("x")
         if part.len() < 2 { continue }
