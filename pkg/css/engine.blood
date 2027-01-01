@@ -119,9 +119,6 @@ priv struct Index {
     classes: Map<str, Vec<Ref>>
     tags: Map<str, Vec<Ref>>
     other: Vec<Ref> = []
-    /// What a shadow tree's own sheets would add to `other`, by the tree. Without `::part`, it is about what is in the
-    /// tree, its host, and what its slots show.
-    trees: Map<u32, Vec<Ref>> = Map.new()
 }
 // Keep filters out of the hit list: it is sorted and copied for sharing.
 @derive(Copy, Eq)
@@ -129,7 +126,7 @@ priv struct RuleKey { sheet: u32, rule: u32, block_id: u32, sel: u32, layer_id: 
 @derive(Copy, Eq)
 priv struct Hit { encapsulation: u8 = LOCAL_TREE, r: RuleKey, spec: u32, pseudo: Pseudo, distance: u32 = std.u32.MAX }
 @derive(Copy)
-priv struct Ref { projected: bool = false, subject: u64, bloom: Needs, hit: Hit, direct: bool, root_only: bool, host: bool, state: u32, tree: base.NodeId = base.NO_NODE }
+priv struct Ref { projected: bool = false, subject: u64, bloom: Needs, hit: Hit, direct: bool, root_only: bool, host: bool, state: u32 }
 
 /// The sheet that holds the rules of sheet `i`: itself, unless another tree adopted the same one before.
 priv fn holder(sheets: Vec<Sheet>, i: u32, author_start: u32) -> u32 {
@@ -416,18 +413,17 @@ priv fn index_rule(mut e: Engine, rule: Rule, origin: u8, sheet_idx: u32, rule_i
             }
         }
         let r = Ref { hit: Hit { r: key, spec: sel.spec, pseudo: sel.pseudo }, root_only, host, state,
-            direct: !conditional && bucket_match(sel, c), bloom: required(sel, false), subject: subject_mask(c), tree: e.sheets[sheet_idx].tree }
+            direct: !conditional && bucket_match(sel, c), bloom: required(sel, false), subject: subject_mask(c) }
         if crosses(c, kw.SLOTTED) || crosses(c, kw.PART) {
             r.projected = true
             r.bloom = Needs {}; r.subject = 0
-            if r.tree.is_some() && !crosses(c, kw.PART) { e.index.trees.push_entry(r.tree.ix, r) } else { e.index.other.push(r) }
+            e.index.other.push(r)
         } else if c.id != "" { index_named(mut e.index.ids, if e.quirks { to_lower(c.id) } else { c.id.clone() }, r) }
         else if !c.classes.is_empty() { index_named(mut e.index.classes, if e.quirks { to_lower(c.classes[0]) } else { c.classes[0].clone() }, r) }
         else if c.tag != "" {
             e.index.tags.push_entry(c.tag.clone(), r)
             if c.foreign_tag != "" { e.index.tags.push_entry(c.foreign_tag.clone(), r) }
         }
-        else if r.tree.is_some() { e.index.trees.push_entry(r.tree.ix, r) }
         else { e.index.other.push(r) }
     }
 }
@@ -540,8 +536,6 @@ priv fn collect(e: Engine, d: dom.Document, n: base.NodeId, refs: [Ref], tree: b
         let ix = refs[i].bloom.slots[0]
         if ix != 0 && bloom.bits[ix >> 6] & (1u64 << (ix & 63)) == 0 { continue }
         let candidate = refs[i]
-        // A component used a hundred times brings a hundred sheets with the same names.
-        if candidate.tree.is_some() && !candidate.projected && candidate.tree != tree && candidate.tree != d.at(n).shadow { continue }
         if candidate.direct {
             let sh = e.sheets[candidate.hit.r.sheet]
             if candidate.hit.r.origin == 0 || sh.tree == tree || (sh.tree.is_none() && tree == d.root) { hits.push(candidate.hit) }

@@ -55,20 +55,6 @@ pub fn assigned_slot(d: dom.Document, n: base.NodeId) -> base.NodeId {
     }
     base.NO_NODE
 }
-/// The shadow trees whose sheets can be about `n`, which is in `tree`, without `::part`: that one, its own, and those
-/// it is slotted into.
-priv fn shadow_trees(d: dom.Document, n: base.NodeId, tree: base.NodeId) -> Vec<u32> {
-    let out: Vec<u32> = []
-    if tree != d.root { out.push(tree.ix) }
-    if d.at(n).shadow.is_some() { out.push(d.at(n).shadow.ix) }
-    let slot = assigned_slot(d, n)
-    while slot.is_some() && out.len() < 36 {
-        let t = d.root_of(slot)
-        if !out.contains(t.ix) { out.push(t.ix) }
-        slot = assigned_slot(d, slot)
-    }
-    out
-}
 priv fn crosses(c: Compound, k: u16) -> bool {
     for t in c.tests { if t.k == k { return true } }
     false

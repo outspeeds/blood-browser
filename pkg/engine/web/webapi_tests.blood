@@ -83,7 +83,8 @@ test "a person's page may call into a frame after its turn of the loop is over" 
             const count = document.querySelector("iframe").contentWindow.Function("var n=0; for (var i=0; i<300000; i++) n++; return n")
             for (const t = Date.now(); Date.now() - t < 80;);
             try { got = count() } catch (e) { got = String(e) }
-        }, 1)</script>""", "https://events.test/")
+        }, 1)</script>
+    """, "https://events.test/")
     for _ in 0..40 {
         let until = deadline_in(20)
         p.host.deadline = until
