@@ -182,7 +182,8 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.I
         }
         send(words_of(scene, flags, easel.parts, easel.news, r.scale, p.host.doc.url, p.title(), why), scene, easel.parts, easel.news)?
         easel.sent()
-        for shot in std.mem.take(mut scene.shots) { p.host.paint_cache.reuse(move shot) }
+        let shots = std.mem.take(mut scene.shots)
+        for shot in move shots { p.host.paint_cache.reuse(move shot) }
     }
     0
 }
