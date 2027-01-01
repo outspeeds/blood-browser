@@ -75,6 +75,7 @@ pub struct PageOptions {
     /// Test probes only: compare with a cold solve, record one row per pass.
     pub check_layout: bool = false
     pub trace_layout: bool = false
+    /// 0 for a page that a person uses: no script is stopped for good, and one task may take `LIVE_TASK_MS`.
     pub settle_ms: u64 = 5000
     /// A later action or explicit wait can observe the passage of time.
     pub observe_wait: bool = false

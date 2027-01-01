@@ -123,7 +123,8 @@ priv fn csp_strict(r: CspRule, name: str) -> bool { name.starts_with("script-src
 /// Whether every enforced policy lets an explicit origin use `url` for `name`. `node` is the element
 /// that asks, `parser` whether the parser made it. What isn't allowed is told, unless `quiet`.
 priv fn csp_url_from(mut h: Host, name: str, url: str, own: net.CspOrigin, node: base.NodeId, parser: bool, quiet: bool, redirected: bool = false) -> bool {
-    if h.view.csp.is_empty() { return true }
+    // Nothing is fetched for these, so no policy is asked.
+    if h.view.csp.is_empty() || name == "frame-src" && url.starts_with("about:") { return true }
     let u = std.url.parse(url) catch { std.Malformed { .. } => return true }
     let nonce = if name is "script-src-elem" | "style-src-elem" { csp_nonce(h, node) } else { "" }
     // A policy that lists every hash of the element's `integrity` allows the file, which is checked when it comes.

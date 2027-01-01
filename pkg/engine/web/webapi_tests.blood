@@ -25,3 +25,35 @@ test "a policy against inline styles leaves styles written through the style obj
     assert p.evaluate("var s=made(); s.setAttribute('style','display:none'); var h=document.createElement('div'); h.innerHTML='<p style=\"display:none\">x</p>'; [C(parsed),put(s),put(h.firstChild)].join()")? == "\"block,block,block\""
     assert p.evaluate("a.setAttribute('style','display:none'); C(a)")? == "\"block\""
 }
+
+test "a style element in a document without a window has a sheet that parses rules" {
+    let p = input_page("<p id=p>x</p>")?
+    defer p.close()
+    assert p.evaluate("var d=document.implementation.createHTMLDocument(''), s=d.createElement('style'); d.head.append(s); var h=s.sheet; h.insertRule('p{display:none}',0); [h.cssRules.length, h.cssRules[0] instanceof CSSStyleRule, h.cssRules[0].cssText, s.sheet===h, getComputedStyle(p).display].join('|')")? == "\"1|true|p { display: none; }|true|block\""
+    assert p.evaluate("s.textContent='a{} b{}'; [s.sheet.cssRules.length, d.createElement('style').sheet].join('|')")? == "\"2|\""
+    assert p.evaluate("new DOMParser().parseFromString('<style>i{color:red}</style>','text/html').querySelector('style').sheet.cssRules[0].selectorText")? == "\"i\""
+}
+
+test "a blank frame needs no leave from a frame policy" {
+    let p = input_page("")?
+    defer p.close()
+    let _ = p.set_content("<!doctype html><head><meta http-equiv=Content-Security-Policy content=\"frame-src https://frames.test\"></head><body></body>", "https://events.test/")
+    let _ = try p.wait(.Load, 1000)
+    assert p.evaluate("var f=document.createElement('iframe'); f.src='about:blank'; document.body.append(f); f.contentDocument!==null && f.contentWindow.location.href")? == "\"about:blank\""
+}
+
+/// A script that never returns, and a timer after it. Whether the timer ran, and whether the page was stopped.
+priv fn after_endless(settle_ms: u64, limit_ms: u64) -> (str, bool) fails { LoadError, ScriptError, std.sys.IoError } {
+    let p = Page.open(net.Handle.offline()?, PageOptions { visuals: false, scripts: true, settle_ms })
+    defer p.close()
+    let _ = p.set_content("<!doctype html><script>var n=0; setInterval(()=>n++,10); setTimeout(()=>{ for(;;); },1)</script>", "https://events.test/")
+    let until = deadline_in(limit_ms)
+    while now() < until { let _ = p.pump(until) }
+    let out = (p.evaluate("n>0")?, p.host.unsettled)
+    move out
+}
+
+test "one endless task ends a page that somebody waits for, not one that a person uses" {
+    assert after_endless(300, 800)? == ("false", true)
+    assert after_endless(0, LIVE_TASK_MS + 2000)? == ("true", false)
+}

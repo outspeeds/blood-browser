@@ -26,7 +26,9 @@ priv fn run_for(mut p: web.Page, ms: u64) {
 }
 
 priv fn survey(move io: net.Handle, url: str, script: str) -> u8 needs { std.sys.Stdio } {
-    let p = web.Page.open(move io, web.PageOptions { scripts: true, visuals: true, observe_wait: true, console: true })
+    let o = person()
+    o.console = true
+    let p = web.Page.open(move io, move o)
     defer p.close()
     let t = std.perf.now_ns()
     let opened = try { p.goto_timed(url, 30_000)? }
