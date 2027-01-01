@@ -102,6 +102,9 @@ jobs:
       - name: Say at once that local pages don't open
         shell: pwsh
         run: |
+          # The first start on a machine also makes the font index before it ends, so it only gets printed.
+          $first = Measure-Command { ./out/pagehost.exe probe http://localhost/ out/none.png 2>&1 | Out-Null }
+          "first locked start on this machine: $($first.TotalMilliseconds) ms"
           foreach ($url in 'http://127.0.0.1:8000/', 'http://localhost:8000/', 'http://192.168.1.1/', 'http://[::1]:8000/') {
             $took = Measure-Command { $script:said = (./out/pagehost.exe probe $url out/none.png 2>&1 | Out-String) }
             "$url $($took.TotalMilliseconds) ms: $said"
