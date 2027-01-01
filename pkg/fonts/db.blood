@@ -15,9 +15,8 @@ priv struct FontFile {
     web: bool = false
     /// Nothing usable in it.
     bad: bool = false
-    /// Its bytes were dropped while the page rests: `FontDb.rest`.
-    away: bool = false
-    /// FontDb.version when bytes arrived that weren't there from the start.
+    /// FontDb.version when bytes arrived that weren't there from the start. With AWAY, they were dropped while the
+    /// page rests: rest.blood. A field of its own would take `js.Runtime` over what Blood can analyse.
     stamp: u64 = 0
 }
 
@@ -93,8 +92,8 @@ pub fn FontDb.new() -> FontDb {
 pub fn FontDb.add_file(mut db: FontDb, path: str, move bytes: Vec<u8>) {
     if (db.by_path.lookup_str(path)) is .Some(ix) {
         let f = ix.to_u64()
-        let same = db.files[f].away && bytes.len() == db.files[f].size
-        db.files[f].away = false
+        let same = db.files[f].stamp & AWAY != 0 && bytes.len() == db.files[f].size
+        db.files[f].stamp &= ~AWAY
         db.files[f].data = move bytes
         if same { return }
         db.files[f].wanted = false

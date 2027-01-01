@@ -25,10 +25,12 @@ pub fn Runtime.rest(mut rt: Runtime, sleep: bool) {
 /// Hands `give` the inside of every large free run. Nothing reads it until it's been written again, so the
 /// system may take the memory behind it.
 pub fn Runtime.each_free_run(mut rt: Runtime, give: (mut [u64]) -> ()) {
-    for i in 0..rt.runs.len() {
-        let from = rt.runs[i].to_u32().to_u64()
-        let end = from + (rt.runs[i] >> 32)
+    let runs = rt.runs.clone()
+    let words = rt.heap.view_of_mut()
+    for run in runs {
+        let from = run.to_u32().to_u64()
+        let end = from + (run >> 32)
         // Two words at the start say how long it is.
-        if end - from >= 2048 { give(mut rt.heap[from + 2..end]) }
+        if end - from >= 2048 { give(mut words[from + 2..end]) }
     }
 }

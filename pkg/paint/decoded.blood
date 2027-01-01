@@ -5,41 +5,44 @@ namespace paint
 priv const DECODED_KEPT: u64 = 50_331_648
 
 /// Picture `ix` was drawn in this render.
-priv fn drew(mut c: Cache, ix: u32) { c.drawn.insert(ix, c.renders) }
+priv fn drew(mut c: Cache, ix: u32) { c.drawn.push(ix) }
 
 /// Drop the pictures drawn longest ago until the rest fits in `keep` bytes. What this render drew stays.
 priv fn shed_decoded(mut c: Cache, keep: u64) {
     let total: u64 = 0
-    let old: Vec<(u64, u32)> = []
-    for ix in c.decoded.keys_view().to_vec() {
+    let seen: Set<u32> = Set.new()
+    let order: Vec<u32> = []
+    let now = true
+    for back in 0..c.drawn.len() {
+        let ix = c.drawn[c.drawn.len() - 1 - back]
+        if ix == NONE { now = false; continue }
+        if !seen.insert(ix) { continue }
         let size = if c.decoded.get_view(ix) is .Some(bm) { bm.px.len() } else { 0 }
+        if !now && total + size > keep {
+            let _ = c.decoded.remove(ix)
+            continue
+        }
         total += size
-        let at = c.drawn.lookup(ix) ?? 0
-        if size > 0 && at < c.renders { old.push((at, ix)) }
+        order.push(ix)
     }
-    c.renders += 1
-    if total <= keep { return }
-    old.sort()
-    for (_, ix) in old {
-        if total <= keep { return }
-        if move c.decoded.remove(ix) is .Some(bm) { total -= bm.px.len() }
-        let _ = c.drawn.remove(ix)
+    order.reverse()
+    c.drawn = move order
+}
+
+priv fn draw_these(mut c: Cache, list: [u32], keep: u64) {
+    c.drawn.push(NONE)
+    for ix in list {
+        if !c.decoded.contains(ix) { c.decoded.insert(ix, raster.Bitmap { w: 5, h: 5, px: Vec.zeroed_u8(100) }) }
+        drew(mut c, ix)
     }
+    shed_decoded(mut c, keep)
 }
 
 test "pictures drawn longest ago go first, and those on screen never" {
     let c = Cache.new()
-    for ix in 0..4u32 {
-        c.decoded.insert(ix, raster.Bitmap { w: 5, h: 5, px: Vec.zeroed_u8(100) })
-        drew(mut c, ix)
-        shed_decoded(mut c, 1000)
-    }
-    drew(mut c, 0)
-    drew(mut c, 3)
-    shed_decoded(mut c, 250)
-    assert c.decoded.contains(0) && c.decoded.contains(3) && !c.decoded.contains(1) && !c.decoded.contains(2)
-    drew(mut c, 0)
-    drew(mut c, 3)
-    shed_decoded(mut c, 50)
-    assert c.decoded.contains(0) && c.decoded.contains(3)
+    for ix in 0..4u32 { draw_these(mut c, [ix], 1000) }
+    draw_these(mut c, [0, 3, 3], 350)
+    assert c.decoded.contains(0) && c.decoded.contains(3) && !c.decoded.contains(1) && c.decoded.contains(2)
+    draw_these(mut c, [0, 3], 50)
+    assert c.decoded.contains(0) && c.decoded.contains(3) && !c.decoded.contains(2)
 }
