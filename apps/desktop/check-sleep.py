@@ -13,7 +13,7 @@ import urllib.parse
 
 IDLE, OPEN, REDRAW, TYPE, SLEEP = 0, 1, 10, 9, 11
 PAGE = """<!doctype html><title>-</title><body style="font:20px %s"><p>Words in a system font, and some <b>bold</b> and <i>slanted</i> ones.</p>
-<input id=i autofocus style="font:20px %s;caret-color:transparent"><script>i.focus(); var kept = { n: 41 };
+<input id=i autofocus style="font:20px %s"><script>i.focus(); var kept = { n: 41 };
 setInterval(function () { document.title = i.value + ',' + (kept.n + 1) + ',' + document.activeElement.id }, 50)</script>"""
 FONTS = ['Verdana', 'Georgia', 'Segoe UI', 'Arial', 'Consolas']
 
@@ -55,6 +55,21 @@ class Page:
         self.ask(REDRAW)
         return self.picture
 
+    def both(self):
+        """The pictures of the next second: the caret blinks, so there are two."""
+        seen, end = [], time.time() + 1.3
+        while time.time() < end:
+            if self.look() not in seen:
+                seen.append(self.picture)
+            time.sleep(.05)
+        return seen
+
+
+def box(a, b):
+    """Where two pictures differ, as left, top, right and bottom."""
+    at = [i // 4 for i in range(0, len(a), 4) if a[i:i + 4] != b[i:i + 4]]
+    return (min(i % 640 for i in at), at[0] // 640, max(i % 640 for i in at) + 1, at[-1] // 640 + 1) if at else None
+
 
 exe, asleep = os.path.abspath(sys.argv[1]), float(sys.argv[2]) if len(sys.argv) > 2 else 35
 pages = [Page(exe, f) for f in FONTS]
@@ -62,8 +77,11 @@ for p in pages:
     p.go_on(2)
     p.ask(TYPE, 'half a sente')
     p.go_on(.5)
-    p.before, p.said = p.look(), p.title
-    if p.said != 'half a sente,42,i' or len(set(p.before[i:i + 4] for i in range(0, len(p.before), 4))) < 8:
+    p.before, p.said = p.both(), p.title
+    caret = box(*p.before) if len(p.before) == 2 else None
+    if not caret or caret[2] - caret[0] > 3 or caret[3] - caret[1] > 40:
+        raise SystemExit('%s: more than a caret changes by itself: %d pictures, %s' % (p.font, len(p.before), caret))
+    if p.said != 'half a sente,42,i' or len(set(p.picture[i:i + 4] for i in range(0, len(p.picture), 4))) < 8:
         raise SystemExit('%s: the page was not ready to sleep: %r' % (p.font, p.said))
 bad = []
 for turn in range(2):
@@ -75,9 +93,10 @@ for turn in range(2):
         now = p.look()
         ms = (time.time() - t) * 1000
         p.go_on(2)
-        later = p.look()
-        ok = now == p.before and later == p.before and p.title == p.said
-        print('%-10s woke and drew in %.0f ms: %s' % (p.font, ms, 'the same' if ok else 'DIFFERENT, at once %s, later %s, state %r' % (now == p.before, later == p.before, p.title)))
+        later = p.both()
+        at_once, after = now in p.before, sorted(later) == sorted(p.before)
+        ok = at_once and after and p.title == p.said
+        print('%-10s woke and drew in %.0f ms: %s' % (p.font, ms, 'the same' if ok else 'DIFFERENT, at once %s, later %s, state %r' % (at_once, after, p.title)))
         if not ok:
             bad.append(p.font)
 for p in pages:
