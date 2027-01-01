@@ -206,6 +206,16 @@ priv fn fill_box(mut p: Painter, b: RBox, color: base.Color) {
     }
 }
 
+/// The page's own background colour, when nothing below it shows and nothing blends with it.
+priv fn canvas_color(v: View) -> Option<base.Color> {
+    let b = v.scene.canvas_bg
+    if b == NONE || v.tree.boxes.is_empty() { return .None }
+    let s = style(v, b)
+    if s.background.a != 255 { return .None }
+    for l in s.bg_layers { if l.blend != 0 { return .None } }
+    .Some(s.background)
+}
+
 /// The page's own background over the whole canvas. Its images are placed in the root element's box.
 priv fn paint_canvas(mut p: Painter, mut db: fonts.FontDb, v: View, page: base.Rect) {
     let b = v.scene.canvas_bg
@@ -214,7 +224,7 @@ priv fn paint_canvas(mut p: Painter, mut db: fonts.FontDb, v: View, page: base.R
     if p.c.economy && !v.css.texts[s.text].print_exact { return }
     let all = grow(page, 1.0)
     let isolated = isolate_background(mut p, s, all)
-    if s.background.a != 0 { p.c.fill_rect(all, s.background) }
+    if s.background.a != 0 && !p.on_ground { p.c.fill_rect(all, s.background) }
     if s.bg_layers.len() == 0 { return }
     let root = b
     for _ in 0..MAX_DEPTH {

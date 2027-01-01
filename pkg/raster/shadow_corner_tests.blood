@@ -50,8 +50,8 @@ priv fn wedge(k: Kernel, mut row: [f32], origin: i32, y: i32, x0: f32, y0: f32, 
 test "a corner cut eight columns at a time is the same to the last bit" {
     for sigma in [0.7f32, 1.5, 4.0, 11.3, 20.0, 64.0] {
         let k = kernel(sigma)
-        let back = k.backwards()
         for stride in [1i32, corner_stride(k)] {
+            let back = k.backwards(stride)
             for rad in [0.4f32, 3.0, 12.0, 90.5] {
                 for x0 in [20.25f32, 1037.6, 3.0] {
                     for sx in [1.0f32, -1.0, 1.25] {

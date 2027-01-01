@@ -4,7 +4,7 @@ namespace raster
 
 /// Integral of the discrete Gaussian, with linear interpolation for
 /// fractional edge coverage. Entry i includes tap i-radius.
-priv struct Kernel { r: i32, sum: Vec<f32> }
+struct Kernel { r: i32, sum: Vec<f32> }
 
 priv fn kernel(s: f32) -> Kernel {
     let r = spread_of(s)
@@ -20,7 +20,7 @@ priv fn kernel(s: f32) -> Kernel {
 }
 
 @inline
-priv fn Kernel.cdf(k: Kernel, x: f32) -> f32 {
+fn Kernel.cdf(k: Kernel, x: f32) -> f32 {
     let a = x + k.r.to_f32()
     if a <= 0.0 { return 0.0 }
     if a >= (2 * k.r + 1).to_f32() { return 1.0 }
@@ -28,14 +28,23 @@ priv fn Kernel.cdf(k: Kernel, x: f32) -> f32 {
     k.sum[i] + (k.sum[i + 1] - k.sum[i]) * (a - i.to_f32())
 }
 
-/// The integral from its end to its start, with room to read eight at a time.
-priv fn Kernel.backwards(k: Kernel) -> Vec<f32> {
+/// The integral from its end to its start, every `stride`th entry together, so that eight columns that are `stride`
+/// apart read eight neighbours.
+struct Back { stride: u64, rows: u64, at: Vec<f32> }
+
+fn Kernel.backwards(k: Kernel, stride: i32) -> Back {
+    let step = stride.to_u64()
     let n = k.sum.len()
-    let out: Vec<f32> = Vec.with_capacity(n + 8)
-    for i in 0..n { out.push(k.sum[n - 1 - i]) }
-    for _ in 0..8 { out.push(0.0) }
-    out
+    // Room to read eight at a time past the end.
+    let rows = (n + step - 1) / step + 8
+    let b = Back { stride: step, rows, at: Vec.filled(rows * step, 0.0) }
+    for i in 0..n { b.at[i % step * rows + i / step] = k.sum[n - 1 - i] }
+    b
 }
+
+/// Eight entries from `i` places before the end of the integral, going back.
+@inline
+fn Back.eight(b: Back, i: u64) -> simd<f32, 8> { std.simd.f32x8.load_slice(b.at, i % b.stride * b.rows + i / b.stride) }
 
 /// Recognize Path.round_rect by geometry, not a hint that path edits could invalidate.
 priv fn corners(p: Path) -> Option<(base.Rect, Radii)> {
@@ -59,34 +68,37 @@ priv fn corners(p: Path) -> Option<(base.Rect, Radii)> {
     .Some((r, rs))
 }
 
-/// `cdf(edge - x)` for the columns from `x0` on, one for each place in `out`. Every value is the one `cdf` gives:
-/// the eight of a group lie next to each other in the table, which `back` holds from its end.
+/// `cdf(edge - x)` for the columns from `x0` on that are `back.stride` apart, one for each place in `out`. Every
+/// value is the one `cdf` gives.
 @overflow(wrap)
-priv fn Kernel.along(k: Kernel, back: [f32], edge: f32, x0: i32, mut out: [f32]) {
+fn Kernel.along(k: Kernel, back: Back, edge: f32, x0: i32, mut out: [f32]) {
     let n = out.len()
     let reach = k.r.to_f32()
     let end = (2 * k.r + 1).to_f32()
     let last = k.sum.len() - 1
+    let stride = back.stride.to_u32()
     let big = splat8(8388608.0)
-    let down = std.simd.u32x8.from_array([0, 1, 2, 3, 4, 5, 6, 7])
+    let steps = std.simd.u32x8.from_array([0, stride, 2 * stride, 3 * stride, 4 * stride, 5 * stride, 6 * stride, 7 * stride])
+    let apart = byte_f32(steps)
     let i: u64 = 0
     while i < n {
-        let first = edge - (x0 + i.to_i32()).to_f32() + reach
+        let x = x0 + i.to_i32() * stride.to_i32()
         if i + 8 <= n {
-            let final = edge - (x0 + i.to_i32() + 7).to_f32() + reach
+            let first = edge - x.to_f32() + reach
+            let final = edge - (x + 7 * stride.to_i32()).to_f32() + reach
             if first <= 0.0 { std.simd.f32x8.store_slice(splat8(0.0), mut out, i); i += 8; continue }
             if final >= end { std.simd.f32x8.store_slice(splat8(1.0), mut out, i); i += 8; continue }
+            // `byte_f32` holds for steps under 2^23.
             if final > 0.0 && first < end {
-                let col = (x0 + i.to_i32()).to_f32()
-                let a = (splat8(edge) - (splat8(col) + std.simd.f32x8.from_array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]))) + splat8(reach)
+                let a = (splat8(edge) - (splat8(x.to_f32()) + apart)) + splat8(reach)
                 // Rounded down, and as the low bits of a float of 2^23 and more.
                 let near = (a + big) - big
                 let low = sel(near > a, near - splat8(1.0), near)
                 let at = first.to_u64()
-                let ok = f32_u32(low + big) == std.simd.u32x8.splat(0x4B00_0000 + at.to_u32()) - down
+                let ok = f32_u32(low + big) == std.simd.u32x8.splat(0x4B00_0000 + at.to_u32()) - steps
                 if std.simd.boolx8.all(ok) {
-                    let from = std.simd.f32x8.load_slice(back, last - at)
-                    let to = std.simd.f32x8.load_slice(back, last - at - 1)
+                    let from = back.eight(last - at)
+                    let to = back.eight(last - at - 1)
                     std.simd.f32x8.store_slice(from + (to - from) * (a - low), mut out, i)
                     i += 8
                     continue
@@ -95,7 +107,7 @@ priv fn Kernel.along(k: Kernel, back: [f32], edge: f32, x0: i32, mut out: [f32])
         }
         let stop = std.num.min(n, i + 8)
         while i < stop {
-            out[i] = k.cdf(edge - (x0 + i.to_i32()).to_f32())
+            out[i] = k.cdf(edge - (x0 + i.to_i32() * stride.to_i32()).to_f32())
             i += 1
         }
     }
@@ -119,7 +131,7 @@ priv fn take_product(mut out: [f32], k: f32, a: [f32], b: [f32]) {
 
 /// What a rounded corner takes away from the blur of its square one, row by row. Each thin horizontal slice of the
 /// corner removes an interval. Rows that cut the corner into the same slices share the integrals along them.
-priv struct Corner {
+struct Corner {
     x0: f32
     y0: f32
     w: f32
@@ -139,7 +151,7 @@ priv struct Corner {
 }
 
 /// The corner at `x0`, `y0`, for a row of `len` pixels that starts at `origin`. Nothing when it can't show.
-priv fn corner(k: Kernel, back: [f32], origin: i32, len: u64, x0: f32, y0: f32, sx: f32, sy: f32, rad: base.Size, stride: i32) -> Option<Corner> {
+priv fn corner(k: Kernel, back: Back, origin: i32, len: u64, x0: f32, y0: f32, sx: f32, sy: f32, rad: base.Size, stride: i32) -> Option<Corner> {
     let w = rad.w * sx
     let h = rad.h * sy
     if w == 0.0 || h == 0.0 { return .None }
@@ -150,25 +162,20 @@ priv fn corner(k: Kernel, back: [f32], origin: i32, len: u64, x0: f32, y0: f32, 
     let n = if stride > 1 { ((b - a - 1) / stride + 2).to_u64() } else { (b - a).to_u64() }
     let straight: Vec<f32> = Vec.filled(n, 0.0)
     let c = Corner { x0, y0, w, h, a, b, stride, n }
-    c.columns(k, back, x0, mut straight)
+    k.along(back, x0, a, mut straight)
     c.straight = move straight
     .Some(move c)
 }
 
-priv fn Corner.columns(c: Corner, k: Kernel, back: [f32], edge: f32, mut out: [f32]) {
-    if c.stride == 1 { k.along(back, edge, c.a, mut out); return }
-    for i in 0..out.len() { out[i] = k.cdf(edge - (c.a + i.to_i32() * c.stride).to_f32()) }
-}
-
 /// Whether the blur of the corner touches pixel row `y`.
-priv fn Corner.reaches(c: Corner, k: Kernel, y: i32) -> bool {
+fn Corner.reaches(c: Corner, k: Kernel, y: i32) -> bool {
     let reach = k.r.to_f32()
     let fy = y.to_f32()
     min32(fy + reach + 1.0, max32(c.y0, c.y0 + c.h)) > max32(fy - reach, min32(c.y0, c.y0 + c.h))
 }
 
 /// Takes the corner out of pixel row `y`. Slices end at source pixel boundaries for small sigmas.
-priv fn Corner.cut(mut c: Corner, k: Kernel, back: [f32], mut row: [f32], origin: i32, y: i32) {
+fn Corner.cut(mut c: Corner, k: Kernel, back: Back, mut row: [f32], origin: i32, y: i32) {
     let reach = k.r.to_f32()
     let fy = y.to_f32()
     let lo = max32(fy - reach, min32(c.y0, c.y0 + c.h))
@@ -191,7 +198,7 @@ priv fn Corner.cut(mut c: Corner, k: Kernel, back: [f32], mut row: [f32], origin
         let at = slice * n
         if !known {
             let line = std.mem.take(mut c.round)
-            c.columns(k, back, edge, mut line[at..at + n])
+            k.along(back, edge, c.a, mut line[at..at + n])
             c.round = move line
         }
         from = to
@@ -209,10 +216,16 @@ priv fn Corner.cut(mut c: Corner, k: Kernel, back: [f32], mut row: [f32], origin
     if c.stride > 1 {
         let stride = c.stride.to_u64()
         let start = (c.a - origin).to_u64()
-        for i in 0..(c.b - c.a).to_u64() {
-            let at = i / stride
-            let part = (i % stride).to_f32() / stride.to_f32()
-            row[start + i] -= c.sparse[at] + (c.sparse[at + 1] - c.sparse[at]) * part
+        let len = (c.b - c.a).to_u64()
+        for j in 0..stride {
+            let part = j.to_f32() / stride.to_f32()
+            let i = j
+            let at: u64 = 0
+            while i < len {
+                row[start + i] -= c.sparse[at] + (c.sparse[at + 1] - c.sparse[at]) * part
+                i += stride
+                at += 1
+            }
         }
     }
 }
@@ -300,7 +313,7 @@ priv fn box_shadow(mut c: Canvas, shape: Path, sigma: f32, color: base.Color) ->
     // The last row that no corner reached: the rows in the middle of a box are all alike.
     let flat: Vec<u8> = Vec.filled(n, 0)
     let flat_v: f32 = -1.0
-    let back = k.backwards()
+    let back = k.backwards(stride)
     let round: Vec<Corner> = []
     if corner(k, back, x0, n, a.x, a.y, m.a, m.d, rs.tl, stride) is .Some(c) { round.push(move c) }
     if corner(k, back, x0, n, z.x, a.y, -m.a, m.d, rs.tr, stride) is .Some(c) { round.push(move c) }
@@ -330,7 +343,7 @@ priv fn box_shadow(mut c: Canvas, shape: Path, sigma: f32, color: base.Color) ->
         c.scan.runs.clear()
         c.scan.runs.push(Run { x0: 0, x1: n.to_u32(), v: FROM_COV })
         clip_runs(mut c.scan, c.clip, c.masks, y)
-        paint_runs(mut c.bm, mut c.half, c.ox, c.oy, c.scan, y, ink, none, mut c.line)
+        paint_runs(mut c.bm, mut c.half, c.ox, c.oy, c.scan, y, ink, none, mut c.line, mut c.taps)
     }
     true
 }

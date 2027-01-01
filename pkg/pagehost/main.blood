@@ -242,9 +242,9 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.I
             d.next_ns = done + d.gap_ns
             d.stale = false
             if op == 10 || changed {
-                d.last = move shot
+                p.host.paint_cache.reuse(std.mem.replace(mut d.last, move shot))
                 bitmap = raster.Bitmap { w: d.last.w, h: d.last.h, px: [] }
-            }
+            } else { p.host.paint_cache.reuse(move shot) }
         }
         reply(p, bitmap, d.last, error)?
     }

@@ -20,6 +20,13 @@ priv struct Glyphs {
     bytes: u64
     /// Contrast tables by level, 256 entries each, made when first used.
     curves: Vec<Vec<u8>>
+    /// The glyphs drawn last, each at a place its key picks: text uses the same few over and over.
+    recent: Vec<(GlyphKey, u32)> = []
+    /// How far glyphs reach left and right in a band, by face, glyph and the band's edges: see `crossing`.
+    crossings: Map<(u32, u32, u32, u32), (f32, f32)> = Map.new()
+    /// The last colour and its contrast level.
+    ink: base.Color = base.BLACK
+    ink_level: u32 = 0
 }
 
 /// Forget everything past this many bytes: a page that animates its font size would fill memory.
@@ -50,6 +57,33 @@ priv fn contrast_curve(level: u32) -> Vec<u8> {
 priv fn contrast_level(c: base.Color) -> u32 {
     let l = 0.2126 * std.f32.pow(c.r.to_f32() / 255.0, 1.2) + 0.7152 * std.f32.pow(c.g.to_f32() / 255.0, 1.2) + 0.0722 * std.f32.pow(c.b.to_f32() / 255.0, 1.2)
     (std.f32.pow(l, 1.0 / 1.2) * 255.0 + 0.5).to_u32() >> 5
+}
+
+/// Places in `Glyphs.recent`.
+priv const RECENT: u64 = 512
+
+@inline
+@overflow(wrap)
+priv fn recent_place(k: GlyphKey) -> u64 { ((k.glyph * 4 + k.how * 37 + k.face * 211 + (k.size >> 16)) % 512).to_u64() }
+
+/// Where the glyph's mask is, or `NONE`.
+@inline
+priv fn Glyphs.find(mut gs: Glyphs, k: GlyphKey) -> u32 {
+    if gs.recent.is_empty() { gs.recent = Vec.filled(RECENT, (k, NONE)) }
+    let at = recent_place(k)
+    let (had, slot) = gs.recent[at]
+    if slot != NONE && had == k { return slot }
+    let found = gs.index.lookup(k) ?? NONE
+    if found != NONE { gs.recent[at] = (k, found) }
+    found
+}
+
+priv fn Glyphs.level_of(mut gs: Glyphs, c: base.Color) -> u32 {
+    if c != gs.ink {
+        gs.ink = c
+        gs.ink_level = contrast_level(c)
+    }
+    gs.ink_level
 }
 
 /// Slant of a made-up italic, as Skia's.
@@ -175,7 +209,7 @@ priv fn lcd_size(size: f32) -> bool { size <= 48.0 }
 priv fn draw_run(mut p: Painter, mut db: fonts.FontDb, run: fonts.Run, x: f32, y: f32, color: base.Color) {
     if color.a == 0 || run.size <= 0.0 || run.size > 20_000.0 { return }
     let upright = p.m.b == 0.0 && p.m.c == 0.0 && p.m.a == p.m.d && p.m.a > 0.0
-    let level = contrast_level(color)
+    let level = p.cache.glyphs.level_of(color)
     let size = run.size * (if upright { p.m.a } else { scale_of(p.m) })
     if !(size > 0.05) { return }
     let style: u32 = (level << 2) | (if run.synth_bold { 32 } else { 0 }) | (if run.synth_italic { 64 } else { 0 })
@@ -206,8 +240,7 @@ priv fn draw_run(mut p: Painter, mut db: fonts.FontDb, run: fonts.Run, x: f32, y
         let ix = std.f32.floor(ax)
         let sub = ((ax - ix) * 4.0).to_u32() & 3
         let key = GlyphKey { face: run.face.ix, glyph: g.id, size: std.f32.to_bits(size), how: sub | style }
-        let slot: u32 = NONE
-        if p.cache.glyphs.index.get_view(key) is .Some(s) { slot = s.to_owned() }
+        let slot = p.cache.glyphs.find(key)
         if slot == NONE && draw_color(mut p,mut db,run,g.id,gx,y-g.dy,size,color) { continue }
         if slot == NONE { slot = add_glyph(mut p.cache.glyphs, mut db, key, run, size, sub, level) }
         let iy = std.f32.floor(at.y + 0.5).to_i32()
@@ -223,7 +256,7 @@ priv fn draw_run(mut p: Painter, mut db: fonts.FontDb, run: fonts.Run, x: f32, y
             // Only the glyphs touching a soft edge need grayscale. Never
             // bypass a mask or use a direct editor on a layer.
             key.how &= ~128u32
-            slot = p.cache.glyphs.index.lookup(key) ?? NONE
+            slot = p.cache.glyphs.find(key)
             if slot == NONE { slot = add_glyph(mut p.cache.glyphs,mut db,key,run,size,sub,level) }
         }
         p.c.canvas.draw_coverage(p.cache.glyphs.masks[slot],ix.to_i32(),iy,color)
@@ -234,6 +267,7 @@ priv fn draw_run(mut p: Painter, mut db: fonts.FontDb, run: fonts.Run, x: f32, y
 priv fn add_glyph(mut gs: Glyphs, mut db: fonts.FontDb, key: GlyphKey, run: fonts.Run, size: f32, sub: u32, level: u32) -> u32 {
     if gs.bytes > GLYPH_BYTES {
         gs.index = Map.new()
+        gs.recent.clear()
         gs.masks.clear()
         gs.bytes = 0
     }
@@ -578,7 +612,7 @@ priv fn underline(mut p: Painter, mut db: fonts.FontDb, v: View, run: fonts.Run,
     if color.a == 0 { return }
     let height = line_height_px(t, v.scale)
     let reach = if d.d.style is .Double { height * 2.0 + 1.0 } else if d.d.style is .Wavy { t * 4.0 + 2.0 } else { height }
-    let gaps: Vec<(f32, f32)> = if skip { ink_gaps(mut db, run, x, y, top, top + reach, min2(t, 13.0)) } else { [] }
+    let gaps: Vec<(f32, f32)> = if skip { ink_gaps(mut p.cache.glyphs, mut db, run, x, y, top, top + reach, min2(t, 13.0)) } else { [] }
     if gaps.len() == 0 { deco_line(mut p, v, d, x, top, w, t, color, 1.0); return }
     // Paint the pieces between descenders. Patterned lines keep their phase, so clip those instead.
     let at = x
@@ -671,8 +705,20 @@ priv fn deco_line(mut p: Painter, v: View, d: DecoLine, x: f32, y: f32, w: f32, 
     }
 }
 
+/// What `cross_band` says of a glyph's outline, kept: links are underlined again in every picture.
+priv fn Glyphs.crossing(mut gs: Glyphs, mut db: fonts.FontDb, face: fonts.FaceId, glyph: u32, lo: f32, hi: f32) -> (f32, f32) {
+    let key = (face.ix, glyph, lo.to_bits(), hi.to_bits())
+    if gs.crossings.lookup(key) is .Some(had) { return had }
+    let l: f32 = FAR
+    let r: f32 = 0.0 - FAR
+    cross_band(db.outline(face, glyph), lo, hi, mut l, mut r)
+    if gs.crossings.len() >= 4096 { gs.crossings.clear() }
+    gs.crossings.insert(key, (l, r))
+    (l, r)
+}
+
 /// Where the glyphs cross the band `top..bottom`, widened by `pad`: an underline skips these.
-priv fn ink_gaps(mut db: fonts.FontDb, run: fonts.Run, x: f32, y: f32, top: f32, bottom: f32, pad: f32) -> Vec<(f32, f32)> {
+priv fn ink_gaps(mut gs: Glyphs, mut db: fonts.FontDb, run: fonts.Run, x: f32, y: f32, top: f32, bottom: f32, pad: f32) -> Vec<(f32, f32)> {
     let out: Vec<(f32, f32)> = []
     if run.size <= 0.0 { return out }
     // The band in em units above the baseline, for the untransformed outlines.
@@ -683,10 +729,7 @@ priv fn ink_gaps(mut db: fonts.FontDb, run: fonts.Run, x: f32, y: f32, top: f32,
         let g = run.glyphs[i]
         let gx = pen + g.dx
         pen += g.advance
-        let q = db.outline(run.face, g.id)
-        let l: f32 = FAR
-        let r: f32 = 0.0 - FAR
-        cross_band(q, lo - (0.0 - g.dy) / run.size, hi - (0.0 - g.dy) / run.size, mut l, mut r)
+        let (l, r) = gs.crossing(mut db, run.face, g.id, lo - (0.0 - g.dy) / run.size, hi - (0.0 - g.dy) / run.size)
         if l > r { continue }
         if run.synth_italic { l += lo * SLANT; r += hi * SLANT }
         let from = gx + l * run.size - pad
