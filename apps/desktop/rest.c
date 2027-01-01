@@ -31,13 +31,11 @@ int pagehost_unused(unsigned ms) {
     }
 }
 
-// A sleeping page is the first whose memory goes, and runs on the slow cores.
+// A sleeping page is the first whose memory goes. It keeps its place for the processor: it hardly runs, and on a busy
+// PC a process that gave it up takes seconds to notice that somebody came back.
 int pagehost_sleep(int on) {
     MEMORY_PRIORITY_INFORMATION memory = { on ? MEMORY_PRIORITY_VERY_LOW : MEMORY_PRIORITY_NORMAL };
-    PROCESS_POWER_THROTTLING_STATE power = { PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, on ? PROCESS_POWER_THROTTLING_EXECUTION_SPEED : 0 };
     HANDLE self = GetCurrentProcess();
     SetProcessInformation(self, ProcessMemoryPriority, &memory, sizeof memory);
-    SetProcessInformation(self, ProcessPowerThrottling, &power, sizeof power);
-    SetPriorityClass(self, on ? BELOW_NORMAL_PRIORITY_CLASS : ABOVE_NORMAL_PRIORITY_CLASS);
     return !on || K32EmptyWorkingSet(self) != 0;
 }

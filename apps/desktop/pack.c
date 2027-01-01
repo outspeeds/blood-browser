@@ -25,7 +25,6 @@ typedef LONG (NTAPI *WorkSize)(USHORT, PULONG, PULONG);
 typedef LONG (NTAPI *Pack)(USHORT, PUCHAR, ULONG, PUCHAR, ULONG, ULONG, PULONG, PVOID);
 typedef LONG (NTAPI *Unpack)(USHORT, PUCHAR, ULONG, PUCHAR, ULONG, PULONG, PVOID);
 
-typedef LONG (NTAPI *SetProcess)(HANDLE, int, PVOID, ULONG);
 
 typedef struct { LONG status; char *teb; HANDLE process, thread; ULONG_PTR affinity; LONG priority, base; } ThreadFacts;
 // `packed` is 0 for zeros, and `size` for a chunk kept as it was.
@@ -107,11 +106,10 @@ unsigned pagehost_pack(void) {
     WorkSize work_size = (WorkSize)(void *)GetProcAddress(nt, "RtlGetCompressionWorkSpaceSize");
     Pack pack = (Pack)(void *)GetProcAddress(nt, "RtlCompressBuffer");
     Unpack unpack = (Unpack)(void *)GetProcAddress(nt, "RtlDecompressBufferEx");
-    SetProcess set = (SetProcess)(void *)GetProcAddress(nt, "NtSetInformationProcess");
     HANDLE in = GetStdHandle(STD_INPUT_HANDLE), self = GetCurrentProcess();
     DWORD waiting = 0, got = 0;
     ULONG work[2] = { 0, 0 }, unused;
-    if (!next || !ask || !set || !work_size || !pack || !unpack || GetFileType(in) != FILE_TYPE_PIPE) return 0;
+    if (!next || !ask || !work_size || !pack || !unpack || GetFileType(in) != FILE_TYPE_PIPE) return 0;
     if (!PeekNamedPipe(in, NULL, 0, NULL, &waiting, NULL) || waiting > 0) return 0;
     if (work_size(FAST, &work[0], &unused) < 0 || work_size(SMALL, &work[1], &unused) < 0) return 0;
 
@@ -175,14 +173,6 @@ unsigned pagehost_pack(void) {
 
     // Reading nothing from a pipe returns once there is something to read, or nobody left to write it.
     ReadFile(in, &here, 0, &got, NULL);
-
-    // Somebody is waiting now, so leave the slow cores first: what `pagehost_sleep(0)` does, without the heap.
-    struct { UCHAR foreground, level; } usual = { 0, 6 }; // ABOVE_NORMAL_PRIORITY_CLASS, as the kernel counts
-    MEMORY_PRIORITY_INFORMATION memory = { MEMORY_PRIORITY_NORMAL };
-    PROCESS_POWER_THROTTLING_STATE power = { PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, 0 };
-    set(self, 18, &usual, sizeof usual); // ProcessPriorityClass
-    SetProcessInformation(self, ProcessMemoryPriority, &memory, sizeof memory);
-    SetProcessInformation(self, ProcessPowerThrottling, &power, sizeof power);
 
     size_t from = 0;
     for (size_t i = 0; i < n; i++) {
