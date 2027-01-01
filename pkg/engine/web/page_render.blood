@@ -715,7 +715,7 @@ pub fn Host.reset(mut h: Host) {
     h.leaving.clear()
     h.travels.clear()
     h.clusters = Map.new()
-    h.html_api = HtmlState {}
+    fresh_html(mut h)
     h.scheduler = Scheduler { epoch: now() }
     h.cssom = Cssom.new()
     h.bound.clear()
