@@ -586,3 +586,62 @@ test "a checkbox made indeterminate is styled as that and not as checked" {
     e.restyle(mut d,mut st)
     assert computed_text(st,next,.None,"width") == "2px"
 }
+
+test "a class that no question about the class attribute is about restyles its own element only" {
+    let d = dom.Document.new()
+    let x = d.create_element("main")
+    d.append(d.root,x)
+    let a = d.create_element("section")
+    d.set_attr(a,base.atom.CLASS,"zone")
+    d.append(x,a)
+    let b = d.create_element("aside")
+    d.append(x,b)
+    let first = d.create_element("p")
+    d.append(a,first)
+    for _i in 0..200 { let p = d.create_element("p"); d.append(a,p); let q = d.create_element("p"); d.append(b,q) }
+    let e = Engine.new(Media {})
+    e.explaining = true
+    e.set_sheets([parse_sheet("""
+    [class*="dark"] p { color:red }
+    [class^="wide"] + aside { width:70px }
+    main:has([class$="_open"]) p { height:9px }
+    [data-kind="big"] p { margin-left:4px }
+    [type="x"] p { padding-left:6px }
+    input:checked + p { top:1px }
+    ""","")])
+    let st = e.style_all(mut d)
+    d.log_mutations = true
+    let _ = e.explain(mut st)
+    let kind = d.atoms.intern("data-kind")
+    d.set_attr(a,base.atom.CLASS,"zone zone-1-observer")
+    d.set_attr(a,kind,"small")
+    e.restyle(mut d,mut st)
+    let (_,tally) = e.explain(mut st)
+    let sum:u64 = 0
+    for n in tally { sum += n }
+    assert sum < 4
+    d.changes.clear()
+    d.set_attr(a,base.atom.CLASS,"zone is-dark")
+    e.restyle(mut d,mut st)
+    assert computed_text(st,first,.None,"color") == "rgb(255, 0, 0)"
+    d.changes.clear()
+    d.set_attr(a,base.atom.CLASS,"wide")
+    e.restyle(mut d,mut st)
+    assert computed_text(st,first,.None,"color") == "rgb(0, 0, 0)"
+    assert computed_text(st,b,.None,"width") == "70px"
+    d.changes.clear()
+    d.set_attr(a,base.atom.CLASS,"menu_open")
+    e.restyle(mut d,mut st)
+    assert computed_text(st,b,.None,"width") == "auto"
+    assert computed_text(st,first,.None,"height") == "9px"
+    d.changes.clear()
+    d.set_attr(a,kind,"big")
+    d.set_attr(a,base.atom.TYPE,"x")
+    e.restyle(mut d,mut st)
+    assert computed_text(st,first,.None,"margin-left") == "4px"
+    assert computed_text(st,first,.None,"padding-left") == "6px"
+    d.changes.clear()
+    d.set_attr(a,kind,"small")
+    e.restyle(mut d,mut st)
+    assert computed_text(st,first,.None,"margin-left") == "0px"
+}

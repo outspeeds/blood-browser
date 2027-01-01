@@ -242,13 +242,59 @@ priv fn read_more(mut reads:Map<u32,Subjects>, name:u32, subjects:[u32], place:u
     add_subjects(mut slots[i],subjects,place)
 }
 
+/// The questions that selectors ask about the value of one attribute.
+@derive(Default)
+priv struct Asked {
+    tests:Vec<Attribute> = []
+    /// A pseudo-class reads it in its own way, or there are too many to ask one by one.
+    any:bool = false
+}
+priv const MAX_ASKED:u64 = 64
+priv fn note_asked(mut to:Map<u32,Asked>, s:Selector) {
+    for c in s.parts {
+        for a in c.attrs {
+            let i = to.ensure_default(hash_lower(a.name))
+            let slots = to.values_view_mut()
+            if slots[i].any { continue }
+            if a.any_ns || a.written != "" || slots[i].tests.len() >= MAX_ASKED { slots[i].any = true; continue }
+            let known = false
+            for b in slots[i].tests { if a.op == b.op && a.fold == b.fold && a.explicit == b.explicit && a.val == b.val { known = true; break } }
+            if !known { slots[i].tests.push(Attribute { name:a.name.clone(), op:a.op, val:a.val.clone(), fold:a.fold, explicit:a.explicit }) }
+        }
+        for t in c.tests {
+            let read:Vec<str> = []
+            collect_reads(mut read,t.k)
+            if t.k == kw.TARGET { read.push("id") }
+            for name in read {
+                let i = to.ensure_default(hash_lower(name))
+                let slots = to.values_view_mut()
+                slots[i].any = true
+            }
+            for sub in t.sub.items { note_asked(mut to,sub) }
+        }
+    }
+}
+/// Whether some selector gets another answer about this attribute than before it changed. `[class*=dark]` is nothing
+/// to an element that got the class `open`.
+priv fn answers_differ(e:Engine, d:dom.Document, n:base.NodeId, name:base.Atom, old:Option<str>) -> bool {
+    let .Some(asked) = e.asked.get_view(hash_lower(d.atoms.text(name))) else { return false }
+    if asked.any { return true }
+    let html = d.at(n).ns is .Html
+    for a in asked.tests {
+        let was = if old is .Some(v) { attr_value_ok(a,v,html) } else { false }
+        let now = if d.attr(n,name) is .Some(v) { attr_value_ok(a,v,html) } else { false }
+        if was != now { return true }
+    }
+    false
+}
+
 /// The names that a changed attribute stands for, or false when HTML itself gives it a meaning for
 /// elements below.
-priv fn attr_names(d:dom.Document, n:base.NodeId, name:base.Atom, old:Option<str>, mut names:Set<u32>) -> bool {
+priv fn attr_names(e:Engine, d:dom.Document, n:base.NodeId, name:base.Atom, old:Option<str>, mut names:Set<u32>) -> bool {
     if d.is_element(n,base.atom.DETAILS) { return false }
     let text = d.atoms.text(name)
     if name == base.atom.CLASS || name == base.atom.ID {
-        names.insert(hash_lower(text))
+        if answers_differ(e,d,n,name,old) { names.insert(hash_lower(text)) }
         let was:Set<u32> = Set.new()
         let now:Set<u32> = Set.new()
         if old is .Some(v) { word_names(v,mut was) }
@@ -260,14 +306,14 @@ priv fn attr_names(d:dom.Document, n:base.NodeId, name:base.Atom, old:Option<str
     if name == base.atom.DIR || name == base.atom.LANG || name == base.atom.CELLPADDING || name == base.atom.SLOT || text == "exportparts" ||
         name == base.atom.NAME && d.is_element(n,base.atom.SLOT) ||
         text == "disabled" && (d.atoms.text(d.at(n).name) is "fieldset" | "optgroup") { return false }
-    names.insert(hash_lower(text))
+    if answers_differ(e,d,n,name,old) { names.insert(hash_lower(text)) }
     true
 }
 
 // Bounded exact token comparison avoids widening invalidation just
 // because an unrelated, unchanged token is used in a sibling selector.
 priv fn class_escapes(m:Escapes, a:str, b:str) -> bool {
-    if m.all_classes || a.len() > 1024 || b.len() > 1024 { return true }
+    if a.len() > 1024 || b.len() > 1024 { return true }
     let i:u64 = 0
     while i < a.len() {
         let start = i
@@ -278,7 +324,8 @@ priv fn class_escapes(m:Escapes, a:str, b:str) -> bool {
     false
 }
 
-priv fn stays_inside(m:Escapes, d:dom.Document, n:base.NodeId, name:base.Atom, old:Option<str>) -> bool {
+priv fn stays_inside(e:Engine, d:dom.Document, n:base.NodeId, name:base.Atom, old:Option<str>) -> bool {
+    let m = e.escapes
     if name == base.atom.STYLE { return !m.style }
     if name == base.atom.ID {
         if m.all_ids { return false }
@@ -287,11 +334,12 @@ priv fn stays_inside(m:Escapes, d:dom.Document, n:base.NodeId, name:base.Atom, o
         return true
     }
     if name == base.atom.CLASS {
+        if m.all_classes && answers_differ(e,d,n,name,old) { return false }
         let a:view str = if old is .Some(s) { s } else { "" }
         let b:view str = if d.attr(n,name) is .Some(s) { s } else { "" }
         return !class_escapes(m,a,b) && !class_escapes(m,b,a)
     }
-    !may_escape(m,d.atoms.text(name))
+    !may_escape(m,d.atoms.text(name)) || !answers_differ(e,d,n,name,old)
 }
 
 /// A valid journal can contain writes made entirely in a detached tree.
@@ -455,8 +503,8 @@ priv fn concerned(e:Engine, d:dom.Document, changes:[dom.Change]) -> Concerned {
     let left:u32 = 20000
     for change in changes {
         match change {
-            .Attr { target,name,old,.. } => {
-                names.insert(hash_lower(d.atoms.text(name)))
+            .Attr { target,name,ns,old } => {
+                if !(ns is .None) || answers_differ(e,d,target,name,old) { names.insert(hash_lower(d.atoms.text(name))) }
                 if name == base.atom.CLASS || name == base.atom.ID {
                     if old is .Some(v) { word_names(v,mut names) }
                     if d.attr(target,name) is .Some(v) { word_names(v,mut names) }
@@ -611,7 +659,7 @@ priv fn change_root(e:Engine, d:dom.Document, c:dom.Change, w:Concerned, mut tur
         .Attr { target,name,ns,old } => {
             n = target
             let up = d.at(target).parent
-            family = !(ns is .None) || !stays_inside(e.escapes,d,target,name,old)
+            family = !(ns is .None) || !stays_inside(e,d,target,name,old)
             turns = name == base.atom.DIR || name == base.atom.VALUE || name == base.atom.TYPE
             if up.is_some() && d.at(up).kind is .Element {
                 if d.is_element(target,base.atom.SOURCE) && d.is_element(up,base.atom.PICTURE) &&
@@ -776,7 +824,7 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
             .Attr { target,name,ns,old } => {
                 plan.forced.insert(target.ix)
                 here = target
-                if !(ns is .None) || !attr_names(d,target,name,old,mut names) { deep = true; plan.why |= W_MEANING }
+                if !(ns is .None) || !attr_names(e,d,target,name,old,mut names) { deep = true; plan.why |= W_MEANING }
                 if name == base.atom.SRCSET && d.is_element(target,base.atom.SOURCE) { deep = true }
             }
             .State { target,.. } => {
