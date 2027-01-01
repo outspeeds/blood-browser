@@ -108,6 +108,8 @@ jobs:
             if ($said -notmatch "can't open pages on your own computer" -or $took.TotalSeconds -gt 3) { throw "no clear error for $url" }
           }
           Remove-Item out/none.png -ErrorAction Ignore
+          # The probe rightly failed each time. That must not fail this step.
+          exit 0
       - name: Block a listed host from inside the lock
         shell: pwsh
         run: |
