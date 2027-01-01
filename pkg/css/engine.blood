@@ -42,6 +42,9 @@ pub struct Engine {
     priv cyclic: Map<str,Vec<str>> = Map.new()
     priv script_regs: Vec<Registration> = []
     priv index: Index
+    /// The same for the rules of each shadow tree, by its root: a page of components has hundreds of them, and an
+    /// element has to ask only a few.
+    priv trees: Map<u32,Index> = Map.new()
     /// Disable when the loader already owns inline styles (including disabled sheets).
     pub discover_shadow_styles: bool = true
     priv synthetic: u64 = 0
@@ -111,11 +114,14 @@ pub struct Engine {
 }
 priv const NAMED:u64 = 1 << 40
 priv const NAMELESS:u64 = 1 << 41
+@derive(Default)
 priv struct Index {
-    ids: Map<str, Vec<Ref>>
-    classes: Map<str, Vec<Ref>>
-    tags: Map<str, Vec<Ref>>
+    ids: Map<str, Vec<Ref>> = Map.new()
+    classes: Map<str, Vec<Ref>> = Map.new()
+    tags: Map<str, Vec<Ref>> = Map.new()
     other: Vec<Ref> = []
+    /// Of a shadow tree: `::slotted` and `::part`, for elements of other trees.
+    across: Vec<Ref> = []
 }
 // Keep filters out of the hit list: it is sorted and copied for sharing.
 @derive(Copy, Eq)
@@ -243,6 +249,7 @@ pub fn Engine.release(mut e: Engine) {
     e.registrations.clear()
     e.script_regs.clear()
     e.index = empty_index()
+    e.trees.clear()
     e.host_stamp = 0
 }
 
@@ -489,14 +496,53 @@ priv fn index_rule(mut e: Engine, rule: Rule, origin: u8, sheet_idx: u32, rule_i
         if crosses(c, kw.SLOTTED) || crosses(c, kw.PART) {
             r.projected = true
             r.bloom = Needs {}; r.subject = 0
-            e.index.other.push(r)
-        } else if c.id != "" { index_named(mut e.index.ids, if e.quirks { to_lower(c.id) } else { c.id.clone() }, r) }
-        else if !c.classes.is_empty() { index_named(mut e.index.classes, if e.quirks { to_lower(c.classes[0]) } else { c.classes[0].clone() }, r) }
-        else if c.tag != "" {
-            e.index.tags.push_entry(c.tag.clone(), r)
-            if c.foreign_tag != "" { e.index.tags.push_entry(c.foreign_tag.clone(), r) }
         }
-        else { e.index.other.push(r) }
+        let quirks = e.quirks
+        let tree = e.sheets[sheet_idx].tree
+        if tree.is_none() { file_ref(mut e.index, c, r, quirks) }
+        else {
+            let at = e.trees.ensure_default(tree.ix)
+            let slots = e.trees.values_view_mut()
+            file_ref(mut slots[at], c, r, quirks)
+        }
+    }
+}
+priv fn file_ref(mut to: Index, c: Compound, r: Ref, quirks: bool) {
+    let apart = r.hit.r.origin != 0 && r.projected
+    if apart { to.across.push(r) }
+    else if r.projected { to.other.push(r) }
+    else if c.id != "" { index_named(mut to.ids, if quirks { to_lower(c.id) } else { c.id.clone() }, r) }
+    else if !c.classes.is_empty() { index_named(mut to.classes, if quirks { to_lower(c.classes[0]) } else { c.classes[0].clone() }, r) }
+    else if c.tag != "" {
+        to.tags.push_entry(c.tag.clone(), r)
+        if c.foreign_tag != "" { to.tags.push_entry(c.foreign_tag.clone(), r) }
+    }
+    else { to.other.push(r) }
+}
+
+/// What the rules of shadow trees say about `n`: those of its own tree, of the one that it is the host of, and the
+/// `::slotted` and `::part` rules that reach it. Those of the document that reach across are asked here, too.
+priv fn collect_trees(e: Engine, d: dom.Document, n: base.NodeId, tree: base.NodeId, bloom: PathFilter, subject: u64, ordinal: u32, st: Styles, mut hits: Vec<Hit>, mut left: u64, mut budget: Work) {
+    if !e.trees.is_empty() {
+        let el = d.at(n)
+        for root in [tree, el.shadow] {
+            if root.is_none() || root == d.root { continue }
+            let .Some(ix) = e.trees.get_view(root.ix) else { continue }
+            collect(e, d, n, ix.other.view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut budget)
+            if ix.tags.get_view(d.atoms.text(el.name)) is .Some(rs) { collect(e, d, n, rs.view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut budget) }
+            if el.id != base.NO_ATOM && selector_bucket(ix.ids, d.atoms.text(el.id), e.quirks) is .Some(rs) { collect(e, d, n, rs.view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut budget) }
+            for cl in el.classes {
+                if selector_bucket(ix.classes, d.atoms.text(cl), e.quirks) is .Some(rs) { collect(e, d, n, rs.view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut budget) }
+            }
+        }
+    }
+    if e.index.across.is_empty() && e.trees.is_empty() { return }
+    let asked: Vec<base.NodeId> = []
+    for root in reaching(d, n, tree) {
+        if root.is_none() || asked.contains(root) { continue }
+        asked.push(root)
+        if root == d.root { collect(e, d, n, e.index.across.view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut budget) }
+        else if e.trees.get_view(root.ix) is .Some(ix) { collect(e, d, n, ix.across.view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut budget) }
     }
 }
 
@@ -505,6 +551,7 @@ priv fn reindex(mut e: Engine) {
     let features:Map<str,bool> = Map.new()
     e.prepare_ua()
     e.index = empty_index()
+    e.trees.clear()
     e.host_stamp = 0
     e.watches.clear()
     e.reads.clear()
@@ -599,8 +646,6 @@ priv fn collect(e: Engine, d: dom.Document, n: base.NodeId, refs: [Ref], tree: b
     let root = d.at(n).parent == d.root
     let host = d.at(n).shadow.is_some()
     let flags = d.at(n).flags
-    let reach: Vec<base.NodeId> = []
-    let reached = false
     for i in 0..refs.len() {
         // Direct and projected entries have neither requirement. Reject
         // misses before copying the hit and checking element state.
@@ -617,12 +662,6 @@ priv fn collect(e: Engine, d: dom.Document, n: base.NodeId, refs: [Ref], tree: b
         if !candidate.projected && ((candidate.root_only && !root) || (candidate.host && !host) || candidate.state & flags != candidate.state) { continue }
         if ix != 0 && missing_tail(bloom, candidate.bloom) { continue }
         let r = candidate.hit.r
-        // A page of components has thousands of these, and each element is in reach of a few trees.
-        if candidate.projected {
-            if !reached { reached = true; reach = reaching(d, n, tree) }
-            let from = e.sheets[r.sheet].tree
-            if !reach.contains(if from.is_some() { from } else { d.root }) { continue }
-        }
         let rule = rule_at(e,r)
         let sel = rule.selectors.items[r.sel]
         let given = share(left)

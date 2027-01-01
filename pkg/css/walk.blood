@@ -560,6 +560,7 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
             for cl in el.classes {
                 if selector_bucket(e.index.classes, doc.atoms.text(cl), e.quirks) is .Some(rs) { collect(e, doc, n, rs.view_of(), tree, masks[level], subject, ordinal, st, mut hits, mut left, mut work) }
             }
+            collect_trees(e, doc, n, tree, masks[level], subject, ordinal, st, mut hits, mut left, mut work)
             }
             // Equal img attributes can have different source hints.
             let share = !(el.name == base.atom.IMG && doc.is_element(el.parent,base.atom.PICTURE))
