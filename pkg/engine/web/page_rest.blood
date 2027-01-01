@@ -6,7 +6,7 @@ namespace web
 pub fn Page.at_rest(p: Page) -> bool { !(p.host.view.phase is .Requested | .Loading | .Interactive) }
 
 /// Drop glyphs, decoded pictures and the last scene. What is selected stays.
-priv fn Host.forget_drawn(mut h: Host) {
+pub fn Host.forget_drawn(mut h: Host) {
     let selection = std.mem.take(mut h.paint_cache.selection)
     h.paint_cache = paint.Cache.new()
     h.paint_cache.selection = move selection
