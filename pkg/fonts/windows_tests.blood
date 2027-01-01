@@ -1,0 +1,88 @@
+namespace fonts
+
+/// An index as on Windows: families with their weight and the range of characters they have.
+priv fn win_db(list: Vec<(str, f32, u32, u32)>) -> FontDb {
+    let db = FontDb.new()
+    db.by_path.insert(base.own(AS_WINDOWS),0)
+    db.files.push(FontFile { path:"test" })
+    for f in list { db_add_entry(mut db,FaceInfo { families:[f.0.clone()],weight_min:f.1,weight_max:f.1,coverage:[f.2,f.3] },0,0) }
+    move db
+}
+
+priv fn usual() -> Vec<(str, f32, u32, u32)> {
+    [("Times New Roman",400.0,32,0x4FF),("Arial",400.0,32,0x4FF),("Arial",700.0,32,0x4FF),("Arial Black",900.0,32,0x4FF),("Consolas",400.0,32,0x4FF),("Courier New",400.0,32,0x4FF)
+        ("Segoe UI",300.0,32,0x4FF),("Segoe UI",350.0,32,0x4FF),("Segoe UI",400.0,32,0x4FF),("Segoe UI",600.0,32,0x4FF),("Segoe UI",700.0,32,0x4FF),("Segoe UI",900.0,32,0x4FF)
+        ("Yu Gothic",400.0,32,0x9FFF),("MS Gothic",400.0,32,0x9FFF),("SimSun",400.0,32,0x9FFF),("NSimSun",400.0,32,0x9FFF),("Microsoft YaHei",400.0,32,0x9FFF)
+        ("Microsoft JhengHei",400.0,32,0x9FFF),("Malgun Gothic",400.0,32,0xD7FF),("Nirmala UI",400.0,32,0xDFF),("Cambria Math",400.0,0x2200,0x25FF),("Segoe UI Symbol",400.0,0x2000,0x2BFF)]
+}
+
+priv fn chosen(mut db: FontDb, families: Vec<str>, lang: str, ch: u32) -> str {
+    let id = db.select_language(Query { families:families.clone() },ch,lang)
+    db.info(id).families[0].clone()
+}
+
+test "generic families on Windows are Chrome's there" {
+    let db = win_db(usual())
+    for (family, want) in [("serif","Times New Roman"),("sans-serif","Arial"),("monospace","Consolas"),("system-ui","Segoe UI"),("Helvetica","Arial"),("Courier","Courier New")
+        ("-apple-system","Times New Roman"),("BlinkMacSystemFont","Times New Roman"),("ui-sans-serif","Times New Roman"),("Liberation Sans","Times New Roman")] {
+        assert chosen(mut db,[base.own(family)],"en",'a') == want
+    }
+    assert chosen(mut db,["-apple-system","BlinkMacSystemFont","Segoe UI","sans-serif"],"en",'a') == "Segoe UI"
+}
+
+test "languages have generic families of their own on Windows" {
+    let db = win_db(usual())
+    for (lang, family, want) in [("ja","sans-serif","Yu Gothic"),("ja-JP","serif","Yu Gothic"),("ja","monospace","MS Gothic"),("ja","system-ui","Segoe UI"),("ja","Arial","Arial"),("ja","-webkit-standard","Yu Gothic")
+        ("zh-CN","serif","SimSun"),("zh","sans-serif","Microsoft YaHei"),("zh-SG","monospace","NSimSun"),("zh-TW","serif","Microsoft JhengHei"),("zh-HK","sans-serif","Microsoft JhengHei"),("yue","monospace","Microsoft JhengHei")
+        ("ko-KR","monospace","Malgun Gothic"),("ko","Nope","Malgun Gothic"),("hi","sans-serif","Nirmala UI"),("hi-Latn","sans-serif","Arial"),("hi","monospace","Consolas")
+        ("ar","sans-serif","Segoe UI"),("ar","serif","Times New Roman"),("ru","monospace","Courier New"),("el","monospace","Courier New"),("de","monospace","Consolas")] {
+        assert chosen(mut db,[base.own(family)],lang,'a') == want
+    }
+}
+
+test "a character the page's fonts lack comes from the font Windows has for it" {
+    let db = win_db(usual())
+    for (lang, ch, want) in [("en",0x65E5u32,"Microsoft YaHei"),("ja",0x65E5,"Yu Gothic"),("zh-TW",0x65E5,"Microsoft JhengHei"),("en",0x30AB,"Yu Gothic"),("en",0xD55C,"Malgun Gothic"),("en",0x905,"Nirmala UI")
+        ("en",0x2605,"Segoe UI Symbol"),("en",0x25B8,"Cambria Math"),("en",0x25B6,"Segoe UI Symbol"),("en",0x2713,"Segoe UI Symbol")] {
+        assert chosen(mut db,["Arial"],lang,ch) == want
+    }
+}
+
+test "optional fonts that are missing leave their place to the next, and choosing asks for no file" {
+    let db = win_db([("Times New Roman",400.0,32,0x4FF),("Arial",400.0,32,0x4FF),("Courier New",400.0,32,0x4FF),("Meiryo",400.0,32,0x9FFF),("Microsoft YaHei",400.0,32,0x9FFF)])
+    assert chosen(mut db,["sans-serif"],"ja",'a') == "Meiryo" && chosen(mut db,["Arial"],"en",0x30AB) == "Meiryo"
+    assert chosen(mut db,["serif"],"zh-CN",0x65E5) == "Microsoft YaHei" && chosen(mut db,["monospace"],"en",'a') == "Courier New"
+    // No Korean font at all.
+    assert chosen(mut db,["sans-serif"],"ko",'a') == "Arial"
+    assert !db.has_pending_fonts()
+}
+
+test "installed weights on Windows are the nearest, and the bolder of two as near" {
+    let db = win_db(usual())
+    for (want, got) in [(200u16,300.0f32),(350,350.0),(400,400.0),(450,400.0),(500,600.0),(600,600.0),(650,700.0),(800,900.0)] {
+        assert db.info(db.select(Query { families:["Segoe UI"],weight:want },'a')).weight_min == got
+    }
+    for (want, got) in [(500u16,400.0f32),(550,700.0),(700,700.0),(800,900.0)] {
+        assert db.info(db.select(Query { families:["Arial"],weight:want },'a')).weight_min == got
+    }
+    assert win_weight_rank(350.0,300.0,300.0) < win_weight_rank(350.0,400.0,400.0)
+}
+
+test "a keycap leaves the page's font for the colour one, a digit stays" {
+    let db = fix_db(FIX_SIMPLE)
+    assert db.add_web(WebFace { family:"Page" },fix(FIX_CFF))
+    let page = db.select(Query { families:["Page"] },'A')
+    db.files.push(FontFile { path:"emoji" })
+    db_add_entry(mut db,FaceInfo { families:["Segoe UI Emoji"],coverage:[32,0x1FAFF],color:true },db.files.len().to_u32() - 1,0)
+    assert db.info(db.emoji_in(page,'2',["Page"],true,.Normal)).color
+    assert db.emoji_in(page,0x2764,["Page"],true,.Normal) == page
+}
+
+test "heights on Windows are OS/2's, and hhea's surplus is the gap" {
+    let m = UnitMetrics { ascent:966,descent:-313 }
+    win_heights(mut m,966,220)
+    assert m.ascent == 966 && m.descent == -220 && m.line_gap == 93
+    let tall = UnitMetrics { ascent:1900,descent:-500 }
+    win_heights(mut tall,1946,512)
+    assert tall.ascent == 1946 && tall.descent == -512 && tall.line_gap == 0
+}

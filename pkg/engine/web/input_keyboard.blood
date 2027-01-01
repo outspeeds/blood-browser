@@ -416,6 +416,10 @@ priv fn edit_key(mut rt: js.Runtime, n: base.NodeId, k: KeyStroke) {
     let anchor = if back { end } else { start }
     let focus = caret_index(rt.host.doc, c, Bound { node: n, at: if back { start } else { end } })
     let word = k.ctrl || k.alt
+    if tag == "textarea" && !word && k.key is "ArrowUp" | "ArrowDown" && row_step(mut rt.host, n, k.key == "ArrowDown") is .Some(next) {
+        edit_set(mut rt.host, n, if k.shift { anchor } else { next }, next)
+        return
+    }
     if caret_move(mut rt.host, c, focus, k.key, word) is .Some(to) {
         let next = caret_place(c, to).at
         if !k.shift && !word && start != end && k.key is "ArrowLeft" | "ArrowRight" { next = if k.key == "ArrowRight" { end } else { start } }

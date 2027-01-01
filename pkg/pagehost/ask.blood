@@ -21,24 +21,31 @@ pub linear struct Line {
     handed: std.sync.Channel<Request>
     /// Requests that are answered but not done yet.
     later: std.sync.Channel<Request>
+    /// Something is in it while the window waits for no answer.
+    idle: std.sync.Channel<u32>
 }
 
 fn Line.open() -> Line {
-    Line { asks: std.sync.Channel.unbounded(), still: std.sync.Channel.unbounded(), handed: std.sync.Channel.unbounded(), later: std.sync.Channel.unbounded() }
+    Line { asks: std.sync.Channel.unbounded(), still: std.sync.Channel.unbounded(), handed: std.sync.Channel.unbounded(), later: std.sync.Channel.unbounded(), idle: std.sync.Channel.unbounded() }
 }
 
 fn Line.close(move l: Line) {
-    let Line { asks, still, handed, later } = move l
+    let Line { asks, still, handed, later, idle } = move l
     asks.release()
     still.release()
     handed.release()
     later.release()
+    idle.release()
 }
+
+/// Everything is answered. A page that goes on by itself can still ask something.
+fn Line.rest(l: Line) { if l.handed.len() == 0 && l.idle.len() == 0 { let _ = l.idle.send(1) } }
 
 /// The next request for the page's own thread.
 fn Line.next(l: Line) -> Option<Request> needs { std.sys.Stdio } fails { std.sys.IoError } {
-    if move l.handed.try_recv() is .Ok(r) { return .Some(move r) }
-    next_request()?
+    let r: Option<Request> = if move l.handed.try_recv() is .Ok(x) { .Some(move x) } else { next_request()? }
+    let _ = l.idle.try_recv()
+    move r
 }
 
 /// Another request waits to be done, so nobody waits for the answer to this one.
@@ -71,30 +78,45 @@ priv fn reply(back: std.sync.Sink<net.Event>, yes: bool, text: str) {
 }
 
 /// The second thread, until `asks` is closed.
-priv fn attend(asks: std.sync.Channel<Vec<u8>>, still: std.sync.Channel<Vec<u8>>, handed: std.sync.Channel<Request>, later: std.sync.Channel<Request>, back: std.sync.Sink<net.Event>) needs { std.sys.Stdio } {
+priv fn attend(asks: std.sync.Channel<Vec<u8>>, still: std.sync.Channel<Vec<u8>>, handed: std.sync.Channel<Request>, later: std.sync.Channel<Request>, idle: std.sync.Channel<u32>, back: std.sync.Sink<net.Event>) needs { std.sys.Stdio } {
     let none = web.Parts {}
     let last = words_of(Scene {}, Flags {}, none, [], 1.0, "", "", "").view_of().to_vec()
     let id: u32 = 1
     let gone = false
     while move (try asks.recv()) is .Ok(question) {
+        // Between two requests the page's thread gets the one that ended the question, to answer it.
+        let between = idle.len() > 0
+        // Whether the window waits for an answer now.
+        let owed = !between
+        if move handed.try_recv() is .Ok(r) {
+            // The answer to the last question wants an answer itself, and this question is one.
+            if r.op == ANSWER { owed = true } else { let _ = handed.send(move r); reply(back, false, ""); continue }
+        }
         // Whoever goes elsewhere isn't asked again on the way.
-        if gone || handed.len() > 0 { reply(back, false, ""); continue }
+        if gone { reply(back, false, ""); continue }
         if move still.try_recv() is .Ok(b) { last = move b }
         let rest = std.text.from_utf8_lossy(question)
         let note = note_of("ask", "{\"id\":$id,${rest[1..]}")
-        let told = try std.sys.Stdio.write_out(with_note(last, note).view_of())
-        gone = told is .Err(_)
+        let unsaid = !owed
+        if owed { gone = (try std.sys.Stdio.write_out(with_note(last, note).view_of())) is .Err(_) }
         while !gone {
             let got = try next_request()
             let .Ok(.Some(r)) = move got else { gone = true; break }
             if r.op == ANSWER {
-                if (try std.json.decode<Answered>(r.text)) is .Ok(a) && a.id == id { reply(back, a.yes, a.text); break }
+                if (try std.json.decode<Answered>(r.text)) is .Ok(a) && a.id == id {
+                    let yes = a.yes
+                    let text = a.text.clone()
+                    if between { let _ = handed.send(move r) }
+                    reply(back, yes, text)
+                    break
+                }
             } else if r.op is OPEN | RELOAD | BACK | FORWARD || r.op == STOP {
                 let _ = handed.send(move r)
                 reply(back, false, "")
                 break
             } else if r.op is KEEP | FETCH | FILE { let _ = later.send(move r) }
-            if (try std.sys.Stdio.write_out(last)) is .Err(_) { gone = true }
+            let sent = if unsaid { unsaid = false; try std.sys.Stdio.write_out(with_note(last, note).view_of()) } else { try std.sys.Stdio.write_out(last) }
+            if sent is .Err(_) { gone = true }
         }
         if gone { reply(back, false, "") }
         id += 2
@@ -102,15 +124,16 @@ priv fn attend(asks: std.sync.Channel<Vec<u8>>, still: std.sync.Channel<Vec<u8>>
 }
 
 /// Run a tab with its second thread.
-priv fn attended(move io: net.Handle) -> u8 needs { std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+priv fn attended(move io: net.Handle) -> u8 needs { std.sys.Stdio, std.tasks.Tasks, Pipe } fails { std.sys.IoError } {
     let line = Line.open()
     let back = io.rx.sink()
     let asks: view std.sync.Channel<Vec<u8>> = line.asks
     let still: view std.sync.Channel<Vec<u8>> = line.still
     let handed: view std.sync.Channel<Request> = line.handed
     let later: view std.sync.Channel<Request> = line.later
+    let idle: view std.sync.Channel<u32> = line.idle
     let r = scope {
-        let t = fork { attend(asks, still, handed, later, back) }
+        let t = fork { attend(asks, still, handed, later, idle, back) }
         let r = try { tab(move io, line)? }
         std.sync.Channel.close(line.asks)
         std.tasks.Task.join_ok(move t)

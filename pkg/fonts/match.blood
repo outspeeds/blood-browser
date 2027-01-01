@@ -1,6 +1,6 @@
 /// From CSS font families to faces, using platform defaults.
 ///
-/// Resolve names and substitute families like Chrome on Ubuntu. Within a family,
+/// Resolve names and substitute families like Chrome on Ubuntu, or on Windows (see windows.blood). Within a family,
 /// apply CSS Fonts 4 range preferences to installed faces and web rules alike.
 namespace fonts
 
@@ -225,6 +225,10 @@ priv fn in_ranges(r: Vec<u32>, c: u32) -> bool {
     false
 }
 
+/// Whether to choose installed fonts as on Windows. Tests ask for it elsewhere with this path: a field for it would
+/// take the page's state over what Blood can analyse.
+priv fn FontDb.as_windows(db: FontDb) -> bool { on_windows() || db.by_path.contains_str(AS_WINDOWS) }
+
 /// The entry of a system family nearest to the query.
 priv fn FontDb.nearest(db: FontDb, folded: str, weight: f32, slant: base.Slant, stretch: f32) -> Option<u32> {
     let .Some(list) = db.by_family.get_view_str(folded) else { return .None }
@@ -232,6 +236,7 @@ priv fn FontDb.nearest(db: FontDb, folded: str, weight: f32, slant: base.Slant, 
     let bs: f32 = 0.0
     let bw: f32 = 0.0
     let bx: f32 = 0.0
+    let windows = db.as_windows()
     for e in list.view_of() {
         let i = db.entries[e.to_u64()].info
         let s = css_slant_rank(slant, i.slant)
@@ -241,7 +246,7 @@ priv fn FontDb.nearest(db: FontDb, folded: str, weight: f32, slant: base.Slant, 
                 s = std.f32.min(s, css_slant_rank(slant, .Oblique))
             }
         }
-        let w = system_weight_rank(weight, i.weight_min, i.weight_max)
+        let w = if windows { win_weight_rank(weight, i.weight_min, i.weight_max) } else { system_weight_rank(weight, i.weight_min, i.weight_max) }
         let x = css_stretch_rank(stretch, i.stretch_min, i.stretch_max)
         if best.is_none() || x < bx || (x == bx && (s < bs || (s == bs && w < bw))) {
             best = .Some(e)
@@ -360,10 +365,12 @@ pub fn FontDb.set_fixed_family(mut db: FontDb, name: str) {
 
 /// The system face for a folded family name, following Chrome's replacements.
 priv fn FontDb.system_entry(db: FontDb, folded: str, weight: f32, slant: base.Slant, stretch: f32) -> Option<u32> {
+    // Arial's heaviest face is installed as a family of its own.
+    if db.as_windows() && folded == "arial" && weight >= 800.0 && slant == .Normal && db.nearest("arial black", weight, slant, stretch) is .Some(e) { return .Some(e) }
     if (db.nearest(folded, weight, slant, stretch)) is .Some(e) { return .Some(e) }
     if folded == "monospace" && !db.fixed_family.is_empty() &&
         db.nearest(db.fixed_family,weight,slant,stretch) is .Some(e) { return .Some(e) }
-    for g in generic_names(folded) {
+    for g in if db.as_windows() { win_generic(folded) } else { generic_names(folded) } {
         if (db.nearest(g, weight, slant, stretch)) is .Some(e) { return .Some(e) }
     }
     if (db.same_metrics(folded, weight, slant, stretch)) is .Some(e) { return .Some(e) }
@@ -377,6 +384,7 @@ priv fn FontDb.system_entry(db: FontDb, folded: str, weight: f32, slant: base.Sl
 }
 
 priv fn FontDb.same_metrics(db: FontDb, folded: str, weight: f32, slant: base.Slant, stretch: f32) -> Option<u32> {
+    if db.as_windows() { return .None }
     for row in SAME_METRICS {
         if row[0] == folded || row[1] == folded || row[2] == folded {
             for n in row {
@@ -468,6 +476,10 @@ pub fn FontDb.primary_face(mut db:FontDb,q:Query,lang:str) -> FaceId {
 }
 
 priv fn FontDb.choose_language(mut db:FontDb,q:Query,ch:u32,lang:str,primary:bool) -> FaceId {
+    if db.as_windows() {
+        if db.win_query(q,lang) is .Some(own) { return db.select_in(own,ch,lang,primary) }
+        return db.select_in(q,ch,lang,primary)
+    }
     // `monospace` alone has its own rule below.
     let mono = q.families.len() == 1 && q.families[0] == "monospace"
     if !mono && native_family(lang, false) is .Some(native) {
@@ -538,7 +550,7 @@ priv fn FontDb.select_in(mut db: FontDb, q: Query, ch: u32, lang: str, primary:b
     // The primary generic sets the strut and the ASCII glyphs too. In
     // Japanese, deferring the regional preference until a missing Han
     // character leaves Latin code spans too wide and pushes lines down.
-    if !(std.os.target() is .MacOs) && q.families.len() == 1 && q.families[0] == "monospace" && lang.len() >= 2 {
+    if !db.as_windows() && !(std.os.target() is .MacOs) && q.families.len() == 1 && q.families[0] == "monospace" && lang.len() >= 2 {
         let family = fixed_locale(lang)
         if family != "" && db.nearest(family,q.weight.to_f32(),q.slant,q.stretch) is .Some(e)
             && (ch == 32 || entry_covers(db, e.to_u64(), ch)) {
@@ -558,7 +570,13 @@ priv fn FontDb.select_in(mut db: FontDb, q: Query, ch: u32, lang: str, primary:b
         }
         if primary || (ch == 32 && p.web.is_none()) || db.has_glyph(p.face, ch) { return p.face }
     }
-    if east_asian(ch) && !(std.os.target() is .MacOs) {
+    if db.as_windows() {
+        for family in win_fallback(ch,lang) {
+            if db.nearest(family,q.weight.to_f32(),q.slant,q.stretch) is .Some(e) && entry_covers(db, e.to_u64(), ch) {
+                return db.styled(e,q.weight.to_f32(),q.slant,q.stretch)
+            }
+        }
+    } else if east_asian(ch) && !(std.os.target() is .MacOs) {
         let family = cjk_fallback(q,lang)
         if db.nearest(family,q.weight.to_f32(),q.slant,q.stretch) is .Some(e) && entry_covers(db, e.to_u64(), ch) {
             return db.styled(e,q.weight.to_f32(),q.slant,q.stretch)
@@ -678,6 +696,11 @@ priv fn ensure_order(mut db: FontDb, stack: u32, q: Query) {
             if db.nearest(family, q.weight.to_f32(), q.slant, q.stretch) is .Some(e) { order.push(e) }
         }
     }
+    if db.as_windows() {
+        for family in WIN_ORDER { if db.nearest(family, q.weight.to_f32(), q.slant, q.stretch) is .Some(e) { order.push(e) } }
+        db.stacks[stack].order = move order
+        return
+    }
     for family in ["noto sans", "noto sans arabic", "noto sans armenian", "noto sans bengali",
         "noto sans devanagari", "noto sans ethiopic", "noto sans georgian", "noto sans gujarati",
         "noto sans gurmukhi", "noto sans hebrew", "noto sans kannada", "noto sans khmer",
@@ -770,7 +793,9 @@ pub fn FontDb.emoji_face(mut db: FontDb, normal: FaceId, ch: u32) -> FaceId {
 /// VS16, keycaps and joined sequences can require another face even
 /// when that face contains their first character.
 pub fn FontDb.emoji_in(mut db: FontDb, normal: FaceId, ch: u32, families: Vec<str>, sequence: bool, slant: base.Slant) -> FaceId {
-    if normal.ix < db.faces.len() && (db.info(normal).color || db.faces[normal.ix].rule.is_some()) {
+    // A page's font with digits hasn't the keycaps made from them.
+    let keycap = sequence && ch < 0x80
+    if normal.ix < db.faces.len() && (db.info(normal).color || db.faces[normal.ix].rule.is_some() && !keycap) {
         return normal
     }
     if !sequence && normal.ix < db.faces.len() && db.has_glyph(normal,ch) {

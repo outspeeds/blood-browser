@@ -111,6 +111,7 @@ priv fn paint_riders(mut h: Host, near: base.Rect, asked: [paint.ApartBox]) -> V
     for _round in 0..3 {
         h.prepare_pictures(near)
         paint_selection(mut h)
+        mark_field(mut h)
         got = paint.render_apart(mut h.paint_cache, h.view.tree, h.doc, h.view.styles, mut h.db, h.pictures, h.o.scale, asked)
         if !h.repaint_for_fonts() { break }
     }
@@ -150,6 +151,19 @@ pub fn Page.take_apart(mut p: Page) -> Parts fails { LoadError } {
     }
     find_wheel_places(p, riders, near, mut out)
     out
+}
+
+/// The part that the element with the keyboard is in, or `NO_SLOT` when it moves with the page.
+pub fn Page.part_with_focus(p: Page, all: Parts) -> u32 {
+    if all.whole { return 0 }
+    let n = p.host.html_api.focused.lookup(p.top) ?? base.NO_NODE
+    if n.is_none() || n.ix >= p.host.view.tree.of_node.len() { return NO_SLOT }
+    let b = p.host.view.tree.of_node[n.ix]
+    while b != layout.NONE {
+        for i in 0..all.parts.len() { if all.parts[i].box == b { return i.to_u32() } }
+        b = p.host.view.tree.boxes[b].parent
+    }
+    NO_SLOT
 }
 
 priv fn find_wheel_places(p: Page, riders: Vec<Rider>, near: base.Rect, mut out: Parts) {

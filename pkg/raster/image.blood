@@ -27,33 +27,70 @@ fn halve(b: Bitmap) -> Bitmap {
     let h = if b.h > 1 { b.h / 2 } else { 1 }
     let out = Bitmap { w, h, px: Vec.filled(w.to_u64() * h.to_u64() * 4, 0) }
     // Up to three weights along each axis.
-    let wx: [u32; 3] = if b.w == 1 { [1, 0, 0] } else if b.w % 2 == 0 { [1, 1, 0] } else { [1, 2, 1] }
     let wy: [u32; 3] = if b.h == 1 { [1, 0, 0] } else if b.h % 2 == 0 { [1, 1, 0] } else { [1, 2, 1] }
     let nx: u64 = if b.w == 1 { 1 } else if b.w % 2 == 0 { 2 } else { 3 }
     let ny: u64 = if b.h == 1 { 1 } else if b.h % 2 == 0 { 2 } else { 3 }
-    let total = (wx[0] + wx[1] + wx[2]) * (wy[0] + wy[1] + wy[2])
-    let shift = total.trailing_zeros()
+    let shift = (nx + ny).to_u32() - 2
     let stride = b.w.to_u64() * 4
-    for y in 0..h {
-        for x in 0..w {
-            let rb: u64 = 0
-            let ga: u64 = 0
-            for j in 0..ny {
-                let row = (y.to_u64() * 2 + j) * stride + x.to_u64() * 8
-                for i in 0..nx {
-                    let p = std.bytes.load_u32_le(b.px, row + i * 4).to_u64()
-                    let k = (wx[i] * wy[j]).to_u64()
-                    rb += (p & 0x00FF_00FF) * k
-                    ga += ((p >> 8) & 0x00FF_00FF) * k
+    // Columns added up: red and blue, and green and alpha, in 16 bits each.
+    let rb: Vec<u8> = Vec.filled(stride + 32, 0)
+    let ga: Vec<u8> = Vec.filled(stride + 32, 0)
+    let m: u32 = 0x00FF_00FF
+    for y in 0..h.to_u64() {
+        for j in 0..ny {
+            let from = (y * 2 + j) * stride
+            add_row(mut rb, mut ga, b.px.view_of()[from..from + stride], wy[j], j == 0)
+        }
+        let to = y * w.to_u64() * 4
+        for x in 0..w.to_u64() {
+            let r: u32 = 0
+            let g: u32 = 0
+            if nx == 1 {
+                r = std.bytes.load_u32_le(rb, 0)
+                g = std.bytes.load_u32_le(ga, 0)
+            } else {
+                let r2 = std.bytes.load_u64_le(rb, x * 8)
+                let g2 = std.bytes.load_u64_le(ga, x * 8)
+                r = (r2 + (r2 >> 32)).to_u32()
+                g = (g2 + (g2 >> 32)).to_u32()
+                if nx == 3 {
+                    r += (r2 >> 32).to_u32() + std.bytes.load_u32_le(rb, x * 8 + 8)
+                    g += (g2 >> 32).to_u32() + std.bytes.load_u32_le(ga, x * 8 + 8)
                 }
             }
-            let o = (y.to_u64() * w.to_u64() + x.to_u64()) * 4
-            let r = (rb >> shift) & 0x00FF_00FF
-            let g = (ga >> shift) & 0x00FF_00FF
-            std.bytes.store_u32_le_slice(mut out.px, o, (r | (g << 8)).to_u32())
+            std.bytes.store_u32_le_slice(mut out.px, to + x * 4, ((r >> shift) & m) | (((g >> shift) & m) << 8))
         }
     }
     out
+}
+
+/// Adds a row of pixels, `k` times, to the sums of their columns. `first` starts new sums.
+@overflow(wrap)
+priv fn add_row(mut rb: [u8], mut ga: [u8], src: [u8], k: u32, first: bool) {
+    let n = src.len()
+    let at: u64 = 0
+    let low = std.simd.u16x16.splat(0x00FF)
+    let times = std.simd.u16x16.splat(k.to_u16())
+    while at + 32 <= n {
+        let v = std.simd.u16x16.load(src, at)
+        let r = (v & low) * times
+        let g = (v >> 8) * times
+        if !first {
+            r = r + std.simd.u16x16.load(rb, at)
+            g = g + std.simd.u16x16.load(ga, at)
+        }
+        std.simd.u16x16.store(r, mut rb, at)
+        std.simd.u16x16.store(g, mut ga, at)
+        at += 32
+    }
+    while at < n {
+        let p = std.bytes.load_u32_le(src, at)
+        let r = (p & 0x00FF_00FF) * k
+        let g = ((p >> 8) & 0x00FF_00FF) * k
+        std.bytes.store_u32_le_slice(mut rb, at, if first { r } else { r + std.bytes.load_u32_le(rb, at) })
+        std.bytes.store_u32_le_slice(mut ga, at, if first { g } else { g + std.bytes.load_u32_le(ga, at) })
+        at += 4
+    }
 }
 
 /// The Chrome software canvas's medium-quality transition between
@@ -247,17 +284,195 @@ priv fn bilinear_row(s: Shader, t: Texture, b: Bitmap, u0: f32, v0: f32, n: u64,
     true
 }
 
+/// Ready for the rows of an upright picture: which two pixels each column lies between, and how far along, and the
+/// last two rows of the picture drawn out to those columns. Neighbouring rows mostly need the same ones.
+struct Across {
+    left: Vec<u32> = []
+    right: Vec<u32> = []
+    /// 0 to 256 in both halves, the share of the right one.
+    part: Vec<u32> = []
+    /// Some columns are off the picture, where it's clear.
+    clear: bool = false
+    above: Vec<u8> = []
+    below: Vec<u8> = []
+    /// The rows they come from.
+    y0: u32 = UNSET
+    y1: u32 = UNSET
+}
+
+/// What the rows of one shape share. Not kept in `Canvas`: pages hold canvases, and their type is as large as Blood can
+/// check.
+struct Taps { x: i32 = 0, n: u64 = 0, fine: Across = Across {}, coarse: Across = Across {}, near: Vec<u8> = [], far: Vec<u8> = [] }
+
+/// A row or column with nothing in it.
+priv const OFF: u32 = 0xFFFF_FFFF
+priv const UNSET: u32 = 0xFFFF_FFFE
+
+/// The column (or row) a sample at `x` reads, as in `fetch`.
+@inline
+priv fn reads(x: i32, lo: i32, hi: i32, step: f32, clamp: bool) -> u32 {
+    if x >= lo && x < hi { return x.to_u32() }
+    if step > 0.0 {
+        if step > (hi - lo).to_f32() { return OFF }
+        return (if x < lo { hi - 1 } else { lo }).to_u32()
+    }
+    if !clamp { return OFF }
+    (if x < lo { lo } else { hi - 1 }).to_u32()
+}
+
+fn Across.forget(mut c: Across) {
+    c.left.clear()
+    c.right.clear()
+    c.part.clear()
+    c.clear = false
+    c.y0 = UNSET
+    c.y1 = UNSET
+}
+
+/// Adds the next column, which takes its samples at `u`.
+@inline
+fn Across.column(mut c: Across, t: Texture, u: f32) {
+    let low = u.floor()
+    let x = to_px(low)
+    let a = reads(x, t.x0, t.x1, t.step_x, t.clamp)
+    let b = reads(x + 1, t.x0, t.x1, t.step_x, t.clamp)
+    c.left.push(a)
+    c.right.push(b)
+    let k = ((u - low) * 256.0 + 0.5).to_u32()
+    c.part.push(k | (k << 16))
+    if a == OFF || b == OFF { c.clear = true }
+}
+
+/// Mixes the rows of `b` around `v` into `out`.
+fn Across.row(mut c: Across, b: Bitmap, t: Texture, v: f32, mut out: [u8]) {
+    let low = v.floor()
+    let y = to_px(low)
+    let r0 = reads(y, t.y0, t.y1, t.step_y, t.clamp)
+    let r1 = reads(y + 1, t.y0, t.y1, t.step_y, t.clamp)
+    if c.y1 == r0 && c.y0 != r0 {
+        std.mem.swap(mut c.above, mut c.below)
+        std.mem.swap(mut c.y0, mut c.y1)
+    }
+    if c.y0 != r0 {
+        draw_out(b, r0, c.left, c.right, c.part, c.clear, mut c.above)
+        c.y0 = r0
+    }
+    if c.y1 != r1 {
+        draw_out(b, r1, c.left, c.right, c.part, c.clear, mut c.below)
+        c.y1 = r1
+    }
+    mix_rows(mut out, c.above, c.below, ((v - low) * 256.0 + 0.5).to_u32())
+}
+
+/// Row `y` of a bitmap at each column, mixed from the two pixels next to it.
+@overflow(wrap)
+priv fn draw_out(b: Bitmap, y: u32, left: [u32], right: [u32], part: [u32], clear: bool, mut out: Vec<u8>) {
+    let n = left.len()
+    if out.len() != n * 4 { out = Vec.filled(n * 4, 0) }
+    if y == OFF { fill_span(mut out, 0); return }
+    let stride = b.w.to_u64() * 4
+    let row: [u8] = b.px.view_of()[y.to_u64() * stride..(y.to_u64() + 1) * stride]
+    let i: u64 = 0
+    if !clear {
+        let low = std.simd.u16x16.splat(0x00FF)
+        let half = std.simd.u16x16.splat(128)
+        let whole = std.simd.u16x16.splat(256)
+        while i + 8 <= n {
+            let pa: [u32; 8] = [0; 8]
+            let pb: [u32; 8] = [0; 8]
+            for j in 0u64..8 {
+                pa[j] = std.bytes.load_u32_le(row, left[i + j].to_u64() * 4)
+                pb[j] = std.bytes.load_u32_le(row, right[i + j].to_u64() * 4)
+            }
+            let a = u32_u16(std.simd.u32x8.from_array(pa))
+            let z = u32_u16(std.simd.u32x8.from_array(pb))
+            let t = u32_u16(std.simd.u32x8.load_slice(part, i))
+            let s = whole - t
+            let rb = ((a & low) * s + (z & low) * t + half) >> 8
+            let ga = ((a >> 8) * s + (z >> 8) * t + half) & std.simd.u16x16.splat(0xFF00)
+            std.simd.u16x16.store(rb | ga, mut out, i * 4)
+            i += 8
+        }
+    }
+    while i < n {
+        let a = if left[i] == OFF { 0 } else { std.bytes.load_u32_le(row, left[i].to_u64() * 4) }
+        let z = if right[i] == OFF { 0 } else { std.bytes.load_u32_le(row, right[i].to_u64() * 4) }
+        std.bytes.store_u32_le_slice(mut out, i * 4, mix_px(a, z, part[i] & 0xFFFF))
+        i += 1
+    }
+}
+
+/// `mix_px` along two rows, `t` in 256 parts of `b`. Stops with `out`.
+@overflow(wrap)
+priv fn mix_rows(mut out: [u8], a: [u8], b: [u8], t: u32) {
+    let n = out.len()
+    let low = std.simd.u16x16.splat(0x00FF)
+    let half = std.simd.u16x16.splat(128)
+    let tt = std.simd.u16x16.splat(t.to_u16())
+    let ss = std.simd.u16x16.splat((256 - t).to_u16())
+    let at: u64 = 0
+    while at + 32 <= n {
+        let p = std.simd.u16x16.load(a, at)
+        let q = std.simd.u16x16.load(b, at)
+        let rb = ((p & low) * ss + (q & low) * tt + half) >> 8
+        let ga = ((p >> 8) * ss + (q >> 8) * tt + half) & std.simd.u16x16.splat(0xFF00)
+        std.simd.u16x16.store(rb | ga, mut out, at)
+        at += 32
+    }
+    while at + 4 <= n {
+        std.bytes.store_u32_le_slice(mut out, at, mix_px(std.bytes.load_u32_le(a, at), std.bytes.load_u32_le(b, at), t))
+        at += 4
+    }
+}
+
+/// A row of an upright picture with smooth sampling: the samples of `bilinear`, and of the next smaller copy when
+/// it lies between two sizes, byte for byte.
+priv fn smooth_row(s: Shader, t: Texture, mt: Texture, b: Bitmap, mip: Bitmap, fraction: u32, sx: f32, sy: f32, x: i32, u0: f32, v0: f32, n: u64, mut taps: Taps, mut out: [u8]) -> bool {
+    if s.inv.b != 0.0 || s.inv.c != 0.0 || !(t.q is .Smooth) || !u0.is_finite() || !v0.is_finite() { return false }
+    if taps.x != x || taps.n < n {
+        taps.x = x
+        taps.n = n
+        taps.fine.forget()
+        taps.coarse.forget()
+        for i in 0..n {
+            let u = wrap_into(u0 + i.to_f32() * s.inv.a, t.x0, t.step_x) - 0.5
+            taps.fine.column(t, u)
+            if fraction != 0 { taps.coarse.column(mt, (u + 0.5) * sx - 0.5) }
+        }
+    }
+    let v = wrap_into(v0, t.y0, t.step_y) - 0.5
+    if fraction == 0 {
+        taps.fine.row(b, t, v, mut out[0..n * 4])
+        return true
+    }
+    if taps.near.len() < n * 4 {
+        taps.near = Vec.filled(n * 4, 0)
+        taps.far = Vec.filled(n * 4, 0)
+    }
+    taps.fine.row(b, t, v, mut taps.near[0..n * 4])
+    taps.coarse.row(mip, mt, (v + 0.5) * sy - 0.5, mut taps.far[0..n * 4])
+    mix_rows(mut out[0..n * 4], taps.near, taps.far, fraction)
+    true
+}
+
+/// One row on its own. Rows of the same shape are quicker through `picture_row`, which shares `Taps`.
 fn image_row(s: Shader, t: Texture, b: Bitmap, mip: Bitmap, fraction: u32, x: i32, y: i32, n: u64, mut out: [u8]) {
+    let taps = Taps {}
+    picture_row(s, t, b, mip, fraction, x, y, n, mut taps, mut out)
+}
+
+fn picture_row(s: Shader, t: Texture, b: Bitmap, mip: Bitmap, fraction: u32, x: i32, y: i32, n: u64, mut taps: Taps, mut out: [u8]) {
     let px = x.to_f32() + 0.5
     let py = y.to_f32() + 0.5
     let u0 = s.inv.a * px + s.inv.c * py + s.inv.e
     let v0 = s.inv.b * px + s.inv.d * py + s.inv.f
     if fraction == 0 && same_row(s, t, b, u0, v0, n, mut out) { return }
-    if fraction == 0 && bilinear_row(s, t, b, u0, v0, n, mut out) { return }
+    if fraction == 0 && t.q is .Linear && bilinear_row(s, t, b, u0, v0, n, mut out) { return }
     let half = if t.q is .Nearest { 0.0 } else { 0.5 }
     let sx = mip.w.to_f32() / b.w.to_f32()
     let sy = mip.h.to_f32() / b.h.to_f32()
     let mt = Texture { x1: mip.w.to_i32(), y1: mip.h.to_i32(), step_x: t.step_x * sx, step_y: t.step_y * sy, clamp: t.clamp, q: .Smooth }
+    if smooth_row(s, t, mt, b, mip, fraction, sx, sy, x, u0, v0, n, mut taps, mut out) { return }
     for i in 0..n {
         let k = i.to_f32()
         let u = wrap_into(u0 + k * s.inv.a, t.x0, t.step_x) - half
