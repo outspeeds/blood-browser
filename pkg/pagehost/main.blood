@@ -213,13 +213,13 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio, Pipe, Memory } fai
         let raw = receive(n)?
         if raw.len() != n { return 2 }
         let text = std.bytes.Bytes.into_str(move raw) ?? return 2
+        p.host.deadline = web.deadline_in(30_000)
         rest.wake(mut p, op)
         if op == OP_SHIELDS { shield.take(mut p, text); reply(p, shield, nothing(), d.last, "", 0)?; continue }
         let scale = dpi.to_f32() / 96.0
         let x = std.bytes.load_u32_le(b.view_of(), 16).to_i32().to_f32() / scale
         let y = std.bytes.load_u32_le(b.view_of(), 20).to_i32().to_f32() / scale
         let delta = std.bytes.load_u32_le(b.view_of(), 24).to_i32().to_f32()
-        p.host.deadline = web.deadline_in(30_000)
         if op == SLEEP {
             reply(p, shield, nothing(), nothing(), "", hand.cursor << 8)?
             if rest.after(mut p, op, std.perf.now_ns()) {

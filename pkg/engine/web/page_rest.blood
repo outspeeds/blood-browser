@@ -5,6 +5,13 @@ namespace web
 /// that come meanwhile wait until the page goes on.
 pub fn Page.at_rest(p: Page) -> bool { !(p.host.view.phase is .Requested | .Loading | .Interactive) }
 
+/// Drop glyphs, decoded pictures and the last scene. What is selected stays.
+priv fn Host.forget_drawn(mut h: Host) {
+    let selection = std.mem.take(mut h.paint_cache.selection)
+    h.paint_cache = paint.Cache.new()
+    h.paint_cache.selection = move selection
+}
+
 /// Collect garbage in every document. `free` gets memory that holds nothing now. To `sleep` the page also drops
 /// decoded pictures, glyphs, font files, parsed scripts and the HTTP cache: call `wake` before using it again.
 pub fn Page.rest(mut p: Page, sleep: bool, free: (mut [u64]) -> ()) {
@@ -24,9 +31,7 @@ pub fn Page.rest(mut p: Page, sleep: bool, free: (mut [u64]) -> ()) {
     }
     // A font on its way would otherwise count as dropped and as wanted.
     if p.host.font.reading > 0 { wait_fonts(mut p.host, false) }
-    let selection = std.mem.take(mut p.host.paint_cache.selection)
-    p.host.paint_cache = paint.Cache.new()
-    p.host.paint_cache.selection = move selection
+    p.host.forget_drawn()
     let known: Set<str> = Set.new()
     for f in p.host.font.files { let _ = known.insert(f.path.clone()) }
     p.host.db.rest(known)
@@ -36,6 +41,8 @@ pub fn Page.rest(mut p: Page, sleep: bool, free: (mut [u64]) -> ()) {
 pub fn Page.wake(mut p: Page) {
     let away = p.host.db.away()
     if away.is_empty() { return }
+    // The last request's has long passed, and then nobody would wait for the fonts.
+    p.host.deadline = deadline_in(30_000)
     for i in 0..p.host.font.files.len() {
         if away.contains(p.host.font.files[i].path) { read_font_file(mut p.host, i.to_u32()) }
     }
