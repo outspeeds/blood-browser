@@ -26,7 +26,7 @@ def rows(results):
         if what == 'start': return [('start', 'Ready', 'ms')]
         if what == 'start small': return [('start', 'Start to first picture of a small page', 'ms')]
         if kind == 'load': return [('load', '%s, %s' % (NAMES[rest], k), 'ms') for k in ('first picture', 'finished')]
-        if kind == 'scroll': return [('draw', 'Scroll step, %s' % NAMES[rest], 'ms'), ('draw', 'Processor time of that step', 'ms')]
+        if kind == 'scroll': return [('draw', '%s, %s' % (k, NAMES[rest]), 'ms') for k in ('Scroll step', 'Slow scroll step, 1 in 20', 'Processor time of a step')]
         if what == 'click': return [('draw', 'Click that redraws 1000 boxes', 'ms'), ('draw', 'Processor time of that click', 'ms')]
         if kind == 'tabs': return [('memory', '%s tab%s, %s, %s' % (rest, '' if rest == '1' else 's', state, label), 'MB') for state in ('awake', 'background') for _, label in SIZES]
         return []
@@ -37,7 +37,6 @@ def rows(results):
         if what == 'speedometer': wanted = [('js', 'Speedometer 3.1 score, higher is better', 'score')]
         elif what == 'js': wanted = [('js', j, 'ms') for j in jobs or ['all']]
         else: wanted = names(what)
-        if what.startswith('scroll'): wanted[1] = ('draw', 'Processor time of that step, %s' % NAMES[what[7:]], 'ms')
         lists = [row(g, n, u, side) for g, n, u in wanted]
         if 'error' in r:
             for g, n, _ in wanted: out[g, n]['failed'].setdefault(side, []).append(r['error'])
@@ -45,7 +44,7 @@ def rows(results):
         if what == 'start': got = [r['ready'] * 1000]
         elif what == 'start small': got = [r['small'] * 1000]
         elif what.startswith('load'): got = [r['picture'] * 1000, r['finished'] * 1000]
-        elif what.startswith('scroll'): got = [statistics.median(r['step']) * 1000, r['work'] * 1000]
+        elif what.startswith('scroll'): got = [statistics.median(r['step']) * 1000, sorted(r['step'])[len(r['step']) * 95 // 100] * 1000, r['work'] * 1000]
         elif what == 'click': got = [statistics.median(r['click']) * 1000, r['work'] * 1000]
         elif what == 'js': got = [statistics.median(r['times'][j]) for j in jobs]
         elif what == 'speedometer': got = [r['score']]

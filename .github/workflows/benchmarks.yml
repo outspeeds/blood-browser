@@ -44,7 +44,8 @@ jobs:
       - name: Fetch both engines
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN: ${{ inputs.run }}
+          # A push here measures 0d57d1b of work/scroll. Engines locked into a Windows container can't open pages on their own machine.
+          RUN: ${{ inputs.run || (github.workflow == 'Benchmarks' && github.event_name == 'push' && '53142500644') || '' }}
         run: python pick.py "$env:RUNNER_TEMP/engines" "$env:RUN"
       - name: Measure
         run: |

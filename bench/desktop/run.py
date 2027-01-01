@@ -52,7 +52,10 @@ def main():
         # A first round of everything short, not counted, so files and code are in memory for all.
         for name in everyone:
             try: sides[name].start_small(site)
-            except Exception as e: print(name, 'warming up:', e)
+            except Exception as e:
+                # Every other measurement would fail the same way, after an hour.
+                if name == 'ours': sys.exit('This engine cannot open a page on this machine: %s' % e)
+                print(name, 'warming up:', e)
         for run in range(a.runs):
             if 'start' in only:
                 turn(run, 'start', everyone, lambda s: s.start(site))
