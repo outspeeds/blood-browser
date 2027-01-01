@@ -25,11 +25,14 @@ priv fn sample_pictures(doc: dom.Document, mut images: paint.Images) -> Map<u32,
         if !doc.is_element(n, base.atom.IMG) { continue }
         let src = base.own(doc.attr(n, base.atom.SRC) ?? "")
         if !src.starts_with("sample:") { continue }
-        let part = src[7..].split("x")
-        if part.len() < 2 { continue }
-        let w = (std.num.parse_f64(part[0]) ?? 1.0).to_u32()
-        let h = (std.num.parse_f64(part[1]) ?? 1.0).to_u32()
-        let pic = paint.Picture.Pixels(sample_picture(w, h, part.len() > 2))
+        // Width and height are the two numbers in the name.
+        let size: [u32; 2] = [0; 2]
+        let k: u64 = 0
+        let text: [u8] = src
+        for c in text {
+            if c >= 48 && c <= 57 { size[k] = size[k] * 10 + c.to_u32() - 48 } else if c == 120 && k == 0 { k = 1 }
+        }
+        let pic = paint.Picture.Pixels(sample_picture(size[0], size[1], src.ends_with("clear")))
         sizes.insert(n.ix, pic.natural())
         let _ = images.add_node(n, move pic)
     }
