@@ -258,10 +258,9 @@ priv fn named_span(names:Vec<Vec<base.Atom>>,at:u32,name:base.Atom,nth:u32,backw
 priv fn placement(c:Ctx,id:u32,pair:(css.GridLine,css.GridLine),n:u32,col:bool,names:Vec<Vec<base.Atom>>) -> (u32,u32) {
     let a = line_number(c,id,names,pair.0,n,col,false)
     let z = line_number(c,id,names,pair.1,n,col,true)
-    if !names.is_empty() {
-        if a == NONE && pair.0 is .Named { .. } { a = sub_line(names,pair.0,n) }
-        if z == NONE && pair.1 is .Named { .. } { z = sub_line(names,pair.1,n) }
-    }
+    // A name that no line has is the name of every line outside the explicit grid, also in a grid without any names.
+    if a == NONE && pair.0 is .Named { .. } { a = sub_line(names,pair.0,n) }
+    if z == NONE && pair.1 is .Named { .. } { z = sub_line(names,pair.1,n) }
     if a != NONE && a > 2 * TRACK_LIMIT && z == NONE { return (a,1) }
     if a != NONE && a > 2 * TRACK_LIMIT { a = 0 }
     if z != NONE && z > 2 * TRACK_LIMIT { z = 0 }

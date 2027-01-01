@@ -169,6 +169,18 @@ priv fn element_display(d: dom.Document, n: base.NodeId, k: u16) -> Option<u16> 
     .Some(if k is kw.TABLE | kw.LIST_ITEM { kw.BLOCK } else { kw.INLINE_BLOCK })
 }
 
+/// The children of a `<details>` are in slots of its own. What `inherit` asks for and isn't inherited anyway comes from
+/// there and not from the `<details>`: after `* { box-sizing:inherit }` a `<summary>` has a content box.
+priv fn slot_values(mut f: Fields, st: Styles, slot: u32) {
+    let from = if slot < st.resolved.len() { slot } else { NO_STYLE }
+    for p in ordered_keys(f) {
+        if PROP_FLAGS[p] & 1 != 0 { continue }
+        if read_field(f, p) is .Some(Val.Global(k)) && k == kw.INHERIT {
+            write_field(mut f, p, inherited(st, from, p) ?? starting_value(p))
+        }
+    }
+}
+
 priv fn cascade(mut cache: VarCache, e: Engine, d: dom.Document, n: base.NodeId, mut hits: Vec<Hit>, pseudo: Pseudo, st: Styles, parent: u32, mut saw_attr: bool) -> Resolved {
     let document_base:view str = if d.base_url != "" { d.base_url } else { d.url }
     let inline = Block {}
@@ -337,6 +349,9 @@ priv fn cascade(mut cache: VarCache, e: Engine, d: dom.Document, n: base.NodeId,
     }
     if pseudo is .None && read_field(w.props, prop.DISPLAY) is .Some(v) {
         if element_display(d, n, key(v)) is .Some(k) { write_field(mut w.props, prop.DISPLAY, .Kw(k)) }
+    }
+    if pseudo is .None && d.at(n).parent.is_some() && d.is_element(d.at(n).parent,base.atom.DETAILS) {
+        slot_values(mut w.props,st,if d.is_element(n,base.atom.SUMMARY) { NO_STYLE } else { style_id(st,d.at(n).parent,.DetailsContent) })
     }
     if w.saw_attr { saw_attr = true }
     // Chrome discards the UA end margin of paragraphs and preformatted

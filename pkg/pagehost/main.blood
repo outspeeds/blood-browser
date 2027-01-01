@@ -10,7 +10,7 @@ pub shareable extern service Windows {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, Windows, Lock } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Windows, Lock, Pipe } {
         let args = std.os.args()
         if lock(mut args) is .Some(code) { return code }
         let config = net.Config { allow_file: false, windows_roots: std.os.target() is .Windows }
@@ -32,7 +32,12 @@ pub fn main() -> u8 {
             let out = args[2].clone()
             return with_io(config, { move io => probe(move io, url, out) })
         }
-        std.sys.Stdio.eprintln("usage: pagehost serve [--block FILE] | pagehost probe URL OUT.png | pagehost probe-sandbox")
+        if args.len() == 2 && args[0] == "trace" {
+            let url = args[1].clone()
+            config.trace_transport = true
+            return with_io(config, { move io => load_report(move io, url) })
+        }
+        std.sys.Stdio.eprintln("usage: pagehost serve [--block FILE] | pagehost probe URL OUT.png | pagehost trace URL | pagehost probe-sandbox")
         2
     }
 }
@@ -133,13 +138,16 @@ priv fn obey(mut p: web.Page, r: Request) fails { web.LoadError } {
 }
 
 /// One page, from its first request until the window is gone.
-priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio, Pipe } fails { std.sys.IoError } {
     let p = web.Page.open(move io, web.PageOptions { scripts: true, visuals: true, observe_wait: true, live: true })
     defer p.close()
+    prepare(mut p)
     let easel = Easel {}
     let hand = Hand {}
     let shield = Shielding {}
-    while next_request()? is .Some(r) {
+    loop {
+        let busy = meanwhile(mut p)
+        let r = next_request()? ?? return 0
         if r.op == OP_SHIELDS {
             shield.take(mut p, r.text)
             let none = web.Parts {}
@@ -155,7 +163,7 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.I
         }
         // The user's own doings are answered before the page's work goes on.
         let end = web.deadline_in(if r.op == IDLE && !easel.hurries { 12 } else { 3 })
-        let ran = r.op == IDLE && hand.rest(mut p)
+        let ran = r.op == IDLE && hand.rest(mut p) || busy
         while std.perf.now_ns() < end && p.pump_ready(end) == 0 { ran = true }
         if shield.look(mut p) { ran = true }
         if p.host.view.error is .Some(e) { why = e.message.clone() }
@@ -185,7 +193,6 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.I
         let shots = std.mem.take(mut scene.shots)
         for shot in move shots { p.host.paint_cache.reuse(move shot) }
     }
-    0
 }
 
 test "a block list is names or a hosts file" {

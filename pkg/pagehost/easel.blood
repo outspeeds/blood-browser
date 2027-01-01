@@ -43,11 +43,14 @@ const MS: u64 = 1_000_000
 const SHORTEST_GAP: u64 = 6 * MS
 const LONGEST_GAP: u64 = 250 * MS
 /// Laying out half a page is work that has to be done again, so a page that arrives quickly is drawn once.
-const EARLY: u64 = 250 * MS
+const EARLY: u64 = 80 * MS
 
 /// Whether to wait with the first picture of a page whose document is still arriving. One that waits for its
 /// server has nothing better to do.
 pub fn too_early(now: u64, opened: u64, worked: u64) -> bool { now < opened + EARLY && now < worked + 6 * MS }
+
+/// When to look again at a page that had nothing to show yet: soon, so its first words don't wait their turn.
+pub fn look_again(began: u64, done: u64) -> u64 { done + std.num.max(8 * MS, done - began) }
 
 /// The gap after a picture that took `cost` and did or didn't differ from the one before it.
 pub fn next_gap(gap: u64, cost: u64, changed: bool, loading: bool) -> u64 {
@@ -149,10 +152,10 @@ fn Easel.update(mut v: Easel, mut p: web.Page, mut hand: Hand, r: Request, ran: 
         v.board.place(std.num.max(y, 0).to_u32(), r.h, v.tall)
         v.paint_near(mut p, mut hand, r, due, now, loading, mut s)?
         // The window goes on showing what it had, until there's something to see or nothing more to come.
-        if first && loading && v.parts.parts.is_empty() && s.strips.all({ f => is_plain(strip_pixels(s, f)) }) {
+        if first && loading && v.parts.parts.is_empty() && !s.strips.any({ f => tells(strip_pixels(s, f)) }) {
             v.ready = false
             v.dirty = true
-            v.blank_ns = std.perf.now_ns() + 30 * MS
+            v.blank_ns = look_again(now, std.perf.now_ns())
             v.board.forget()
             return Scene {}
         }
@@ -172,16 +175,6 @@ fn Easel.update(mut v: Easel, mut p: web.Page, mut hand: Hand, r: Request, ran: 
 priv fn strip_pixels(s: Scene, f: Fresh) -> [u8] from { s } {
     let px: [u8] = s.shots[f.shot].px
     px[f.from..f.to]
-}
-
-/// Whether every pixel is the same, as on a page that has nothing to show yet.
-pub fn is_plain(px: [u8]) -> bool {
-    let i: u64 = 4
-    while i + 4 <= px.len() {
-        if std.bytes.load_u32_le(px, i) != std.bytes.load_u32_le(px, 0) { return false }
-        i += 4
-    }
-    true
 }
 
 /// Finds out which parts look different from what the window has.
@@ -255,11 +248,5 @@ test "drawing rests while the picture stays the same, and comes back at once" {
 test "a page that arrives quickly is drawn once, and one that waits for its server at once" {
     assert too_early(20 * MS, 0, 18 * MS) && !too_early(20 * MS, 0, 10 * MS) && !too_early(EARLY, 0, EARLY)
     assert next_gap(SHORTEST_GAP, 60 * MS, true, true) == 240 * MS
-}
-
-test "a picture of one colour is plain" {
-    let px = Vec.filled<u8>(64, 255)
-    assert is_plain(px) && is_plain([])
-    px[61] = 0
-    assert !is_plain(px)
+    assert look_again(0, 2 * MS) == 10 * MS && look_again(0, 20 * MS) == 40 * MS
 }
