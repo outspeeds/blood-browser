@@ -12,7 +12,7 @@ concurrency:
 jobs:
   measure:
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@v7
         with:
@@ -29,27 +29,33 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - name: Small program
         run: |
-          export BLOOD_CC=$PWD/apps/desktop/cc-windows.sh CC_LOG=$RUNNER_TEMP/small.log
-          cd "$RUNNER_TEMP" && blood new hello && cd hello && find . -type f | head
-          blood --self-profile build --target x86_64-pc-windows-msvc -o hello.exe 2>&1 | tail -n 40 || true
-          ls -l; cat "$CC_LOG" | cut -c1-1600 | head -60
+          mkdir -p "$RUNNER_TEMP/logs"
+          export BLOOD_CC=$PWD/apps/desktop/cc-windows.sh CC_LOG=$RUNNER_TEMP/logs/small-cc.log
+          cd "$RUNNER_TEMP" && blood new hello && cd hello
+          timeout 5m blood --self-profile build --target x86_64-pc-windows-msvc -o hello.exe > "$RUNNER_TEMP/logs/small.log" 2>&1 || true
+          ls -l >> "$RUNNER_TEMP/logs/small.log"
+      - uses: actions/upload-artifact@v7
+        with: { name: small-log, path: '${{ runner.temp }}/logs', retention-days: 3 }
       - name: Engine
         run: |
-          export BLOOD_CC=$PWD/apps/desktop/cc-windows.sh CC_LOG=$RUNNER_TEMP/engine.log
+          cat > "$RUNNER_TEMP/exe.sh" <<'X'
+          # NAME: build the engine as a program, and note what it took
+          l=$RUNNER_TEMP/logs/$1
+          export BLOOD_CC=$PWD/apps/desktop/cc-windows.sh CC_LOG=$l-cc.log
+          /usr/bin/time -f "### %e s, %U user, %S sys, %P, %M KB, %F major faults, exit %x" \
+            apps/desktop/leave-room.sh timeout 35m blood --self-profile build pagehost.main --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/$1.exe" > "$l.log" 2>&1
+          { ls -l "$RUNNER_TEMP/$1.exe"; du -sh .blood ~/.cache; du -h -d 3 .blood | sort -h | tail -5; df -h /; } >> "$l.log" 2>&1
+          tail -n 60 "$l.log"
+          X
           blood pkg fetch
-          t=$RUNNER_TEMP
-          run() {
-            echo "### $1"; shift; : >"$CC_LOG"
-            /usr/bin/time -f "### %e s, %U user, %S sys, %P, %M KB, %F major faults, exit %x" "$@" 2>&1 | tail -n 50 || true
-            echo "compiled $(grep -c ' -c ' "$CC_LOG")"; grep -v ' -c ' "$CC_LOG" | cut -c1-1500 | head -8
-          }
-          size() { du -sh .blood "$HOME/.cache" 2>/dev/null; du -h -d 3 .blood | sort -h | tail -6; }
-          exe() { run "$1" apps/desktop/leave-room.sh blood --self-profile build pagehost.main --target x86_64-pc-windows-msvc -o "$t/$1.exe"; ls -l "$t/$1.exe"; }
-          exe full; size
-          exe again
-          sed -i 's/t == "number" || t == "range" }/t == "number" || t == "range" || t == "measure" }/' pkg/engine/web/html_temporal.blood
-          exe small; size
-          tar -cf - .blood | zstd -T0 -3 | wc -c
+          bash "$RUNNER_TEMP/exe.sh" full
       - uses: actions/upload-artifact@v7
-        if: always()
+        with: { name: full-log, path: '${{ runner.temp }}/logs', retention-days: 3 }
+      - name: The engine after a small change
+        run: |
+          sed -i 's/t == "number" || t == "range" }/t == "number" || t == "range" || t == "measure" }/' pkg/engine/web/html_temporal.blood
+          bash "$RUNNER_TEMP/exe.sh" small
+      - uses: actions/upload-artifact@v7
+        with: { name: changed-log, path: '${{ runner.temp }}/logs', retention-days: 3 }
+      - uses: actions/upload-artifact@v7
         with: { name: measured-engines, path: '${{ runner.temp }}/*.exe', retention-days: 1 }
