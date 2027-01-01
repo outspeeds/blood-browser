@@ -400,7 +400,7 @@ priv fn moved_on(mut p: Page, end: u64, limit: u64, sprint: bool) -> bool fails 
 }
 
 priv fn wait_for_data(mut p: Page, until: u64) fails { LoadError } {
-    if !p.host.o.scripts || p.host.unsettled { return }
+    if !p.host.o.scripts || p.host.unsettled || live(p.host) { return }
     let start = now()
     defer { settle_times(mut p.host, start) }
     // A client that is connected can act at any time, and lives in real time.

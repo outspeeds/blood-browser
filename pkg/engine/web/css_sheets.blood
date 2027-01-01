@@ -913,7 +913,34 @@ pub fn LinkStyle_sheet(mut rt: js.Runtime, this: base.NodeId) -> Handle {
             return sheet_handle(mut rt, id)
         }
     }
-    NO_HANDLE
+    windowless_sheet(mut rt, this)
+}
+
+/// The sheet of a `<style>` in a document without a window, as from `createHTMLDocument`. Scripts parse and build
+/// rules in those; it styles nothing. `Cssom.by_slot` keeps it under the element's number, and a mark of its text beside it.
+priv fn windowless_sheet(mut rt: js.Runtime, n: base.NodeId) -> Handle {
+    if html_tag(rt.host.doc, n) != "style" { return NO_HANDLE }
+    let top = tree_root(rt.host.doc, n)
+    if top == rt.host.doc.root || !(rt.host.doc.at(top).kind is .Document) { return NO_HANDLE }
+    let kind = base.own(attr_or_empty(rt.host.doc, n, base.atom.TYPE)).ascii_lower_str()
+    if kind != "" && kind != "text/css" { return NO_HANDLE }
+    let text = base.own(rt.host.doc.text_content(n))
+    let mark = std.bytes.load_u32_le(std.hash.blake3(text), 0)
+    let key = (rt.host.at.to_u64() << 32) | 0x8000_0000 | n.ix.to_u64()
+    let beside = key | 0x4000_0000
+    if rt.host.cssom.by_slot.lookup(key) is .Some(id) {
+        if (rt.host.cssom.by_slot.lookup(beside) ?? 0) == mark { return sheet_handle(mut rt, id) }
+    }
+    let id = rt.host.cssom.sheets.len().to_u32()
+    let doc = rt.host.at
+    let from = rt.host.doc.url.clone()
+    let empty = css.parse_sheet("", from)
+    let media = css.media_list(attr_or_empty(rt.host.doc, n, base.atom.MEDIA))
+    rt.host.cssom.sheets.push(SheetNode { doc, read: true, made: true, media: move media, base_url: move from, flat: .Some(move empty) })
+    replace_text(mut rt.host, id, text)
+    rt.host.cssom.by_slot.insert(key, id)
+    rt.host.cssom.by_slot.insert(beside, mark)
+    sheet_handle(mut rt, id)
 }
 
 /// `adoptedStyleSheets` is an array whose writes are checked and noticed: a proxy with two traps.

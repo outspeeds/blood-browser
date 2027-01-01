@@ -33,6 +33,15 @@ priv fn initialize_realm(mut rt: js.Runtime) {
 /// page doesn't notice when it is busy; here its work comes off the page's time.
 priv const GUEST_TASK_NS: u64 = 1_500_000_000
 
+/// The same for a frame in a page that a person uses, whose computer may be busy.
+priv const LIVE_GUEST_NS: u64 = 5_000_000_000
+
+/// What one task may take on a page that a person uses. It is over then, and the page goes on.
+pub const LIVE_TASK_MS: u64 = 20_000
+
+/// Whether a person uses this page, so that it has no end: nothing settles, and nobody waits for a result.
+pub fn live(h: Host) -> bool { h.o.settle_ms == 0 }
+
 /// Whether the current document is a frame of another origin than the page, one that a client isn't watching.
 priv fn guest(h: Host) -> bool {
     if h.view.parent == NO_SLOT || h.tools.on { return false }
@@ -110,9 +119,10 @@ priv fn execute_task(mut rt: js.Runtime, fresh: bool) -> bool {
     }
     // A blocking script can enqueue microtasks forever, before EOF or the
     // next network event can be processed. Limit this turn as well.
-    let cap = deadline_in(rt.host.o.settle_ms)
+    let living = live(rt.host)
+    let cap = deadline_in(if living { LIVE_TASK_MS } else { rt.host.o.settle_ms })
     let cutoff = if rt.host.unsettled || rt.host.settle_until == 0 { cap } else { std.num.min(cap, rt.host.settle_until) }
-    let budget = std.num.min(cutoff, rt.host.deadline)
+    let budget = if living { cap } else { std.num.min(cutoff, rt.host.deadline) }
     // A script that was stopped doesn't take the page's later ones with it. What the caller asks for gets time of its
     // own, or nothing could be read from a page that used up its time.
     let read = rt.host.task is .Evaluate(_) | .Awaited | .Predicate(_)
@@ -126,7 +136,7 @@ priv fn execute_task(mut rt: js.Runtime, fresh: bool) -> bool {
     }
     defer { if read { rt.end_read() } }
     // Each one that is stopped halves it for the next: runaway frames together take less than twice the first share.
-    let share = if !read && guest(rt.host) { deadline_in((GUEST_TASK_NS >> std.num.min(rt.host.work.frames_cut.to_u64(), 5)) / 1_000_000) } else { 0 }
+    let share = if !read && guest(rt.host) { deadline_in(if living { LIVE_GUEST_NS / 1_000_000 } else { (GUEST_TASK_NS >> std.num.min(rt.host.work.frames_cut.to_u64(), 5)) / 1_000_000 }) } else { 0 }
     let capped = share != 0 && (budget == 0 || share < budget)
     if capped { budget = share }
     rt.set_deadline(budget)
@@ -180,11 +190,11 @@ priv fn execute_task(mut rt: js.Runtime, fresh: bool) -> bool {
         return true
     }
     let over = rt.terminated && !rt.out_of_memory && budget != 0 && now() >= budget && (budget == cutoff || !evaluation)
-    if over && rt.host.tools.on && now() < rt.host.deadline {
-        // Nobody waits for this page to be finished: a client is connected and goes on using it. Only the work that took
+    if over && (living || rt.host.tools.on && now() < rt.host.deadline) {
+        // Nobody waits for this page to be finished: a client or a person goes on using it. Only the work that took
         // too long is over, like after any other error.
         if micro { rt.jobs.clear(); rt.next_job = 0 }
-        rt.set_deadline(std.num.min(rt.host.deadline, deadline_in(1000)))
+        rt.set_deadline(if living { deadline_in(1000) } else { std.num.min(rt.host.deadline, deadline_in(1000)) })
         if !evaluation && late is .Some(v) { report_script_error(mut rt, v, source_ix) }
         timed_jobs(mut rt) catch { js.Throw { v } => { if !rt.terminated { report_event_error(mut rt, v) } } }
         if rt.terminated { rt.jobs.clear(); rt.next_job = 0 }
