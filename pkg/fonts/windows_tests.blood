@@ -3,7 +3,7 @@ namespace fonts
 /// An index as on Windows: families with their weight and the range of characters they have.
 priv fn win_db(list: Vec<(str, f32, u32, u32)>) -> FontDb {
     let db = FontDb.new()
-    db.windows = true
+    db.by_path.insert(AS_WINDOWS,0)
     db.files.push(FontFile { path:"test" })
     for f in list { db_add_entry(mut db,FaceInfo { families:[f.0.clone()],weight_min:f.1,weight_max:f.1,coverage:[f.2,f.3] },0,0) }
     move db

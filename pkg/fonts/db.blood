@@ -59,8 +59,6 @@ pub struct FontDb {
     priv web: Vec<WebRule>
     priv scope: u32 = 0
     priv fixed_family: str = ""
-    /// Choose installed fonts as on Windows.
-    priv windows: bool = on_windows()
     priv stacks: Vec<Stack>
     priv last_stack: u32
     /// Synthesized on demand, never serialized.

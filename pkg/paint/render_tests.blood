@@ -302,7 +302,7 @@ test "an image that is still to come leaves its place empty, a failed one shows 
     let n = pg.t.boxes[b].node
     pg.d.set_attr(n,base.atom.SRC,"x")
     let failed = shot(mut pg)
-    let _ = pg.im.coming.insert(n.ix)
+    pg.im.by_node.insert(n.ix,COMING)
     let waiting = shot(mut pg)
     let marks: u64 = 0
     for y in 0u32..40 {

@@ -4,6 +4,8 @@
 /// with the next sensible ones. Choosing needs only the index: a file is read when text uses its face.
 namespace fonts
 
+priv const AS_WINDOWS: str = "choose as on Windows"
+
 priv fn on_windows() -> bool { std.os.target() is .Windows }
 
 /// Languages whose generic families aren't the usual ones.

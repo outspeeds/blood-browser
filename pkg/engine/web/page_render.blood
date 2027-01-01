@@ -654,13 +654,13 @@ pub fn Host.prepare_pictures(mut h: Host, clip: base.Rect) {
         }
     }
     h.pictures.density = move density
-    h.pictures.coming = coming_images(h)
     h.view.sprites.for_each { node,ix =>
         if ix < h.images.len() && h.images[ix].sprite_ok && h.images[ix].svg && h.pictures.find(h.images[ix].name()) is .Some(at) {
             shown.push((node,at))
         }
     }
     h.view.frame_pictures.for_each { node, at => shown.push((node, at)) }
+    for n in coming_images(h) { h.pictures.by_node.insert(n, paint.COMING) }
     for i in 0..shown.len() { h.pictures.by_node.insert(shown[i].0, shown[i].1) }
     cv_pictures(mut h)
     h.clock.mark("image map")
