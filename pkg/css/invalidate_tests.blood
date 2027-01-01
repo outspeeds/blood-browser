@@ -525,6 +525,36 @@ test "a hovered element concerns those inside of it by the name that the rule gi
     assert computed_text(st,cell,.None,"height") == "auto"
 }
 
+test "a link that asks for its next sibling concerns only the lists around a change" {
+    let d = dom.Document.new()
+    let skip = d.create_element("a")
+    let far = d.create_element("p")
+    let list = d.create_element("div")
+    d.append(d.root,d.create_element("main"))
+    let top = d.at(d.root).first
+    for n in [skip,far,list] { d.append(top,n) }
+    for _i in 0..20 { d.append(far,d.create_element("a")) }
+    let one = d.create_element("a")
+    d.append(list,one)
+    let e = Engine.new(Media {})
+    e.set_sheets([parse_sheet("a:has(+ b:last-of-type) { width:5px } a:has(~ div b) { height:6px }","")])
+    let st = e.style_all(mut d)
+    d.log_mutations = true
+    e.explaining = true
+    let _ = e.explain(mut st)
+    d.append(list,d.create_element("b"))
+    e.restyle(mut d,mut st)
+    assert computed_text(st,one,.None,"width") == "5px" && computed_text(st,skip,.None,"height") == "6px"
+    // None of the twenty links elsewhere.
+    let (_,tally) = e.explain(mut st)
+    let sum:u64 = 0
+    for n in tally { sum += n }
+    assert sum < 10
+    d.append(list,d.create_element("b"))
+    e.restyle(mut d,mut st)
+    assert computed_text(st,one,.None,"width") != "5px"
+}
+
 test "hovering and typing leave alone what only the focus changes" {
     let d = dom.Document.new()
     let x = d.create_element("main")

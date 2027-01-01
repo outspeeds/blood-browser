@@ -506,6 +506,12 @@ priv fn concerned(e:Engine, d:dom.Document, changes:[dom.Change]) -> Concerned {
             out.down.insert(w.subject)
             continue
         }
+        if w.itself {
+            // `a:has(+ b)`: of all links only those beside the change, or beside what it is in.
+            out.beside = true
+            out.side.insert(w.subject)
+            continue
+        }
         if w.subjects.is_empty() {
             if w.subject == 0 { out.blunt = true }
             else { let _ = if w.side { out.vague_side.insert(w.subject) } else { out.vague_down.insert(w.subject) } }
