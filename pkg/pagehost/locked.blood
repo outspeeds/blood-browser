@@ -34,8 +34,8 @@ pub fn lock(mut args: Vec<str>) -> Option<u8> needs { Lock } {
             if Lock.inside() != 1 { return .Some(3) }
             let _ = try args.remove(0)
             if args.len() == 4 && args[0] == "probe-sandbox" {
-                let pid = std.num.parse<u32>(args[1]) ?? return .Some(2)
-                let port = std.num.parse<u32>(args[2]) ?? return .Some(2)
+                let pid = (std.num.parse_u64(args[1]) ?? return .Some(2)).to_u32()
+                let port = (std.num.parse_u64(args[2]) ?? return .Some(2)).to_u32()
                 return .Some(Lock.probe_inside(pid, port, std.bytes.of_str(args[3])).to_u8())
             }
             return .None
