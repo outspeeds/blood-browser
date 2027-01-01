@@ -21,7 +21,7 @@ Every page runs in a process that can't read or write the user's files, start pr
   It can hold personal settings, so this is the most important thing left to close.
 - **2 GB of memory**, and its pipes to the window.
 
-Certificates that Windows hasn't downloaded yet are asked for on a thread of the same process (`pkg/winroots`).
+Certificates that Windows hasn't downloaded yet are asked for on a thread of the same process.
 
 ## Next: the network in a process of its own
 

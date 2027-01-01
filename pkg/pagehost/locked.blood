@@ -4,6 +4,8 @@ namespace pagehost
 
 pub shareable extern service Lock {
     @target(os: "windows")
+    fn resolve_root(chain: [u8]) -> i32 = "blood_windows_chain";
+    @target(os: "windows")
     fn run(out: [u8], list: [u8]) -> i32 = "pagehost_run_locked";
     @target(os: "windows")
     fn inside() -> i32 = "pagehost_is_locked";
@@ -50,6 +52,33 @@ pub fn lock(mut args: Vec<str>) -> Option<u8> needs { Lock } {
     .None
 }
 
+/// Runs a page's I/O, with a thread that asks Windows for missing root certificates: a locked process can't
+/// start a helper for it.
+pub fn with_io<R>(config: net.Config, body: (move net.Handle) -> R) -> R needs { std.sys.Host, std.tasks.Tasks, Lock } {
+    let c = config.clone()
+    c.root_line = true
+    let asks: std.sync.Channel<net.RootAsk> = std.sync.Channel.unbounded()
+    let said: std.sync.Channel<net.RootSaid> = std.sync.Channel.unbounded()
+    let ask = asks.sink()
+    let say = said.sink()
+    let r = scope {
+        let t = fork { net.answer_roots(asks, say, { chain => trusts(chain) }) }
+        let r = net.with_io_asking(c, ask, said, { => () }, { move io, move none => body(move io) })
+        std.sync.Channel.close(asks)
+        std.tasks.Task.join_ok(move t)
+        r
+    }
+    ask.release()
+    say.release()
+    asks.release()
+    said.release()
+    r
+}
+
+priv fn trusts(chain: [u8]) -> bool needs { Lock } {
+    if std.os.target() is .Windows { Lock.resolve_root(chain) == 1 } else { false }
+}
+
 /// The block list, from the starter on Windows.
 pub fn block_list(path: str) -> Option<str> needs { Lock, std.sys.Fs } {
     if std.os.target() is .Windows {
@@ -59,7 +88,7 @@ pub fn block_list(path: str) -> Option<str> needs { Lock, std.sys.Fs } {
             let n = Lock.list(mut part)
             if n < 0 { return .None }
             if n == 0 { break }
-            for i in 0..n.to_u64() { all.push(part[i]) }
+            all.push_bytes(part[0..n.to_u64()])
         }
         return .Some(std.text.from_utf8_lossy(all.view_of()))
     }

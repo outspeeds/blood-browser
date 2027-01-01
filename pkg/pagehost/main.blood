@@ -22,12 +22,12 @@ pub fn main() -> u8 {
         }
         if args.len() > 0 && args[0] == "serve" {
             if std.os.target() is .Windows { let _ = Windows.go_first() }
-            return net.with_io(config, { move io => tab(move io) ?? 1 })
+            return with_io(config, { move io => tab(move io) ?? 1 })
         }
         if args.len() == 3 && args[0] == "probe" {
             let url = args[1].clone()
             let out = args[2].clone()
-            return net.with_io(config, { move io => probe(move io, url, out) })
+            return with_io(config, { move io => probe(move io, url, out) })
         }
         std.sys.Stdio.eprintln("usage: pagehost serve [--block FILE] | pagehost probe URL OUT.png | pagehost probe-sandbox")
         2

@@ -1,9 +1,0 @@
-/// Asks Windows for a missing root certificate, on a thread of this process. Only `netio` uses it.
-Package {
-    name: "winroots"
-    caps: []
-    ffi: Ffi {
-        symbols: ["blood_root_start", "blood_root_poll", "blood_root_drop"]
-        windows: Link { c_sources: ["thread.c"] }
-    }
-}

@@ -372,6 +372,8 @@ pub struct Config {
     pub ca_files: Vec<str> = []
     /// The Windows CLI implements the bounded system root lookup helper.
     pub windows_roots: bool = false
+    /// Ask for them through `with_io_asking`, in a process that may not start the helper.
+    pub root_line: bool = false
     /// Allow loopback, private, link-local and other non-public addresses.
     pub allow_private: bool = true
     pub allow_file: bool = true
