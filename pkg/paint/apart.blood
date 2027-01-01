@@ -1,7 +1,7 @@
 /// Pictures of single stacking contexts, for a window that moves them over the page by itself.
 namespace paint
 
-/// The box to paint, how far its top edge can go up and down the page, and the part of the page to keep to.
+/// The box to paint, how far its top edge can go up and down the page for now, and the part of the page to keep to.
 @derive(Copy)
 pub struct ApartBox { pub box: u32, pub low: f32, pub high: f32, pub limit: base.Rect }
 
@@ -37,7 +37,7 @@ pub fn render_apart(mut cache: Cache, tree: layout.Tree, doc: dom.Document, styl
         let h = std.f32.ceil(r.bottom() * scale) - y
         let at = base.Rect { x: x / scale, y: y / scale, w: w / scale, h: h / scale }
         if !(w >= 1.0 && h >= 1.0 && w * h < 67_108_864.0) { continue }
-        if stop.tied || sees_behind(scene, tree, styles, stop.item, 0) || covered(scene, tree, styles, stops, k, at, ask) {
+        if stop.tied || sees_behind(scene, tree, styles, stop.item, 0) {
             out.push(Apart { which: stop.which, at, map: raster.Bitmap { w: 0, h: 0, px: [] }, alone: false })
             continue
         }
@@ -52,7 +52,16 @@ pub fn render_apart(mut cache: Cache, tree: layout.Tree, doc: dom.Document, styl
         paint_item(mut p, mut db, v, stop.item, 0)
         cache = move p.cache
         let map = p.c.canvas.finish()
-        if straighten(mut map) { out.push(Apart { which: stop.which, at, map: move map, alone: true }) }
+        // Boxes are often much larger than what they show.
+        let .Some(ink) = shown(map) else { continue }
+        at = base.Rect { x: (x + ink.0.to_f32()) / scale, y: (y + ink.1.to_f32()) / scale, w: ink.2.to_f32() / scale, h: ink.3.to_f32() / scale }
+        if covered(scene, tree, styles, stops, k, at, ask) {
+            out.push(Apart { which: stop.which, at, map: raster.Bitmap { w: 0, h: 0, px: [] }, alone: false })
+            continue
+        }
+        if ink.2 != map.w || ink.3 != map.h { map = cut(map, ink) }
+        straighten(mut map)
+        out.push(Apart { which: stop.which, at, map: move map, alone: true })
     }
     out
 }
@@ -95,17 +104,43 @@ priv fn covered(sc: Scene, tree: layout.Tree, st: css.Styles, stops: [Stop], k: 
     false
 }
 
-/// From premultiplied to straight alpha. False when there's nothing to see.
-priv fn straighten(mut m: raster.Bitmap) -> bool {
-    let any = false
+/// The smallest part of a picture that holds all there is to see: left, top, width and height.
+fn shown(m: raster.Bitmap) -> Option<(u32, u32, u32, u32)> {
+    let (left, top, right, bottom) = (m.w, m.h, 0u32, 0u32)
+    for y in 0..m.h {
+        let row = y.to_u64() * m.w.to_u64() * 4
+        let from: u32 = 0
+        while from < m.w && m.px[row + from.to_u64() * 4 + 3] == 0 { from += 1 }
+        if from == m.w { continue }
+        let to = m.w
+        while m.px[row + to.to_u64() * 4 - 1] == 0 { to -= 1 }
+        left = std.num.min(left, from)
+        right = std.num.max(right, to)
+        top = std.num.min(top, y)
+        bottom = y + 1
+    }
+    if bottom == 0 { return .None }
+    .Some((left, top, right - left, bottom - top))
+}
+
+fn cut(m: raster.Bitmap, to: (u32, u32, u32, u32)) -> raster.Bitmap {
+    let n = to.2.to_u64() * 4
+    let px = Vec.filled<u8>(n * to.3.to_u64(), 0)
+    for y in 0..to.3.to_u64() {
+        let from = ((to.1.to_u64() + y) * m.w.to_u64() + to.0.to_u64()) * 4
+        std.slice.copy_from(mut px[y * n..y * n + n], m.px[from..from + n])
+    }
+    raster.Bitmap { w: to.2, h: to.3, px: move px }
+}
+
+/// From premultiplied to straight alpha.
+priv fn straighten(mut m: raster.Bitmap) {
     let i: u64 = 0
     while i + 4 <= m.px.len() {
         let a = m.px[i + 3].to_u32()
-        if a != 0 { any = true }
         if a != 0 && a != 255 {
             for c in 0..3u64 { m.px[i + c] = std.num.min((m.px[i + c].to_u32() * 255 + a / 2) / a, 255).to_u8() }
         }
         i += 4
     }
-    any
 }

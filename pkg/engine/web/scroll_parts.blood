@@ -26,7 +26,7 @@ pub struct Parts {
     pub whole: bool = false
     /// A part shows what is behind it, so it changes when the page scrolls.
     pub live: bool = false
-    /// Some parts come and go with the scroll offset.
+    /// Some parts can come, go or get covered further up or down the page.
     pub sticks: bool = false
     /// The page itself listens for the wheel and may stop it.
     pub taken: bool = false
@@ -125,10 +125,14 @@ pub fn Page.take_apart(mut p: Page) -> Parts fails { LoadError } {
     // Pages that begin at their end scroll to negative offsets.
     if view.y < 0.0 { return paint_whole(mut p)? }
     let riders = riders_of(mut p.host)
-    let out = Parts { sticks: riders.any({ r => !r.fixed }) }
+    let out = Parts { sticks: !riders.is_empty() }
     let near = base.Rect { x: view.x, y: view.y - 2.0 * view.h, w: view.w, h: 5.0 * view.h }
     if !riders.is_empty() {
-        let asked: Vec<paint.ApartBox> = [paint.ApartBox { box: r.box, low: r.low, high: r.high, limit: if r.fixed { view } else { near } } for r in riders]
+        let asked: Vec<paint.ApartBox> = [paint.ApartBox {
+            // New parts are made before the view is further away than this.
+            box: r.box, low: std.num.clamp(view.y - 1.5 * view.h + r.top, r.low, r.high), high: std.num.clamp(view.y + 1.5 * view.h + r.top, r.low, r.high)
+            limit: if r.fixed { view } else { near }
+        } for r in riders]
         let got = paint_riders(mut p.host, near, asked)
         let room = 3.0 * view.w * view.h
         for a in got { room -= a.at.w * a.at.h }
