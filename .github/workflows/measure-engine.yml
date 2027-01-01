@@ -11,21 +11,12 @@ concurrency:
   cancel-in-progress: true
 jobs:
   measure:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: load, kind: commits, base: 9529168, commits: ddd8998 177fbaa 4f14499 7b8ffe2 62739fc 9323577 9a84c4c }
-          - { name: crash, kind: commits, base: 9529168, commits: 06e0c32 1633aa6 4a92c20 13e820e f02e92d a44dca3 }
-          - { name: tests, kind: tests }
-    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 170
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          fetch-depth: 0
       - name: Install
         run: |
           sudo apt-get update -qq
@@ -36,36 +27,22 @@ jobs:
           echo "56f2d69efbca86a911f67daf073b426152a68a7cae29757f5aa83f20b8008a10  $RUNNER_TEMP/blood-install.sh" | sha256sum -c -
           sh "$RUNNER_TEMP/blood-install.sh" --version "$version"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - name: Measure
-        env:
-          KIND: ${{ matrix.kind }}
-          BASE: ${{ matrix.base }}
-          COMMITS: ${{ matrix.commits }}
+      - name: The tests' tool
         run: |
-          t=$RUNNER_TEMP; cp apps/desktop/leave-room.sh "$t"; log=$t/log.txt
-          [ ! -f .desktop-tests ] || mapfile -t tests < <(tr -d '\r' < .desktop-tests | grep -v '^$')
-          run() { # label, minutes, command
-            echo "### $1" | tee -a "$log"; m=$2; shift 2
-            /usr/bin/time -f "### %e s, %U user, %M KB, %F major faults, exit %x" "$t/leave-room.sh" timeout "${m}m" "$@" > "$t/one" 2>&1
-            last=$?; tail -n 45 "$t/one" | cut -c1-400 | tee -a "$log"
-          }
-          check() { run "$1" "$2" blood --self-profile check pagehost.main --all-errors --format=compact; }
-          set +e
+          cat > "$RUNNER_TEMP/run.sh" <<'X'
+          # MINUTES COMMAND: run it in the engine's folder and keep its last lines
+          m=$1; shift
+          /usr/bin/time -f "### %e s, %U user, %M KB, %F major faults, exit %x" apps/desktop/leave-room.sh timeout "${m}m" "$@" > "$RUNNER_TEMP/one" 2>&1
+          { echo "### $*"; tail -n 70 "$RUNNER_TEMP/one" | cut -c1-400; } | tee -a "$RUNNER_TEMP/log.txt"
+          X
           blood pkg fetch
-          if [ "$KIND" = tests ]; then
-            export BLOOD_QUERY_V2_COLD=1
-            run 'all tests at once, nothing kept' 40 blood --self-profile test pkg/pagehost "${tests[@]}"
-            unset BLOOD_QUERY_V2_COLD
-            check 'cold check' 30
-            run 'all tests at once, after a check' 40 blood --self-profile test pkg/pagehost "${tests[@]}"
-          else
-            git checkout -q "$BASE"; check "cold $BASE" 30
-            for c in $COMMITS; do
-              git checkout -q "$c"; check "$c $(git show --shortstat --format= "$c")" 5
-              if [ $last = 124 ]; then rm -rf .blood/store-main; check "cold $c" 30; fi
-            done
-          fi
-          exit 0
+      - name: All tests as one program, nothing kept
+        run: BLOOD_QUERY_V2_COLD=1 bash "$RUNNER_TEMP/run.sh" 40 blood --self-profile test pkg/pagehost $(tr -d '\r' < .desktop-tests)
       - uses: actions/upload-artifact@v7
-        if: always()
-        with: { name: 'log-${{ matrix.name }}', path: '${{ runner.temp }}/log.txt', retention-days: 3 }
+        with: { name: log-cold, path: '${{ runner.temp }}/log.txt', retention-days: 3 }
+      - name: The same after a check that kept its store
+        run: |
+          bash "$RUNNER_TEMP/run.sh" 30 blood --self-profile check pagehost.main --all-errors --format=compact
+          bash "$RUNNER_TEMP/run.sh" 40 blood --self-profile test pkg/pagehost $(tr -d '\r' < .desktop-tests)
+      - uses: actions/upload-artifact@v7
+        with: { name: log-kept, path: '${{ runner.temp }}/log.txt', retention-days: 3 }
