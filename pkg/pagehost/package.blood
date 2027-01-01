@@ -2,7 +2,7 @@
 Package {
     name: "pagehost"
     entry: "pagehost.main"
-    ffi: Ffi { symbols: ["blood_windows_chain"] }
+    ffi: Ffi { symbols: ["blood_windows_chain", "pagehost_go_first"] }
     deps: [
         Dep { name: "engine" }, Dep { name: "base" }, Dep { name: "net" }
         Dep { name: "raster" }, Dep { name: "dom" }, Dep { name: "css" }

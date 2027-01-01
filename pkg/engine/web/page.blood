@@ -588,6 +588,9 @@ pub fn Page.screenshot_clip(mut p:Page,o:ShotOptions) -> base.Rect fails { LoadE
     clip
 }
 
+/// Whether the page still waits for style sheets that Chrome would wait for before its first picture.
+pub fn awaits_styles(p: Page) -> bool { blocked(p.host) }
+
 /// Chrome's first paint is gated by matching stylesheets, not by the full
 /// load event. A deadline still leaves the partial document usable.
 pub fn Page.before_snapshot(mut p: Page, until: u64) {
