@@ -482,6 +482,28 @@ test "scene cache key invalidates on viewport, scroll, and awake changes, and st
     assert third.px != first.px && third.px == render(pg.t, pg.d, pg.s, mut pg.db, pg.im, o).px
 }
 
+test "a kept scene follows fixed boxes, and what is in them" {
+    let pg = page(80.0, 200.0)
+    pg.d.version = 1
+    let _ = add_box(mut pg, 1, "div", rect(0.0, 30.0, 80.0, 60.0), rgb(0, 200, 0))
+    let bar = add_box(mut pg, 1, "div", rect(10.0, 5.0, 40.0, 10.0), rgb(200, 30, 40))
+    pg.s.pool[bar].position = .Fixed
+    let inner = add_box(mut pg, bar, "div", rect(5.0, 5.0, 10.0, 15.0), rgb(0, 0, 255))
+    pg.t.pins.push(layout.Pin { box: bar, port: 0, x: 10.0, y: 5.0, inset: base.Edges { t: 0.0, r: 0.0, b: 0.0, l: 0.0 }, fixed: true })
+    let cache = Cache.new()
+    cache.scene_for(0, 1)
+    for y in [0.0f32, 25.0, 60.5, 0.0] {
+        pg.t.repin(base.Point { x: 0.0, y })
+        let o = Options { clip: rect(0.0, y, 80.0, 60.0), scale: 1.0, backdrop: base.WHITE }
+        let key = scene_cache_key(pg.t, pg.d, pg.s)
+        assert cache.cached_scene.is_none() || key == cache.scene_key
+        let b = render_with(mut cache, pg.t, pg.d, pg.s, mut pg.db, pg.im, o)
+        assert b.px == render(pg.t, pg.d, pg.s, mut pg.db, pg.im, o).px
+        assert pixel(b, 45, 9) == rgb(200, 30, 40) && pixel(b, 20, 20) == rgb(0, 0, 255)
+        assert cache.cached_scene is .Some(sc) && sc.at[inner].y == y + 10.0
+    }
+}
+
 test "render_with keeps same-page image relayout consistent with fresh paint" {
     let d = dom.Document.new()
     let root = d.create_element("html")

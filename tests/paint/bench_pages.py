@@ -71,8 +71,8 @@ def image_page(r):
 
 
 def hover_page(r):
-    """The article with a transition on its links, as most sites have: nothing moves until the pointer does."""
-    return text_page(r).replace('</style>', 'a{transition:color .1s}</style>', 1)
+    """The article with a transition on its links and a header that stays, as most sites have."""
+    return text_page(r).replace('</style>', 'a{transition:color .1s} header{position:sticky;top:0;background:#fff}</style>', 1)
 
 
 out = pathlib.Path(sys.argv[1])

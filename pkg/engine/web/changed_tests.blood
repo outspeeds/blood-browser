@@ -22,7 +22,8 @@ test "only the place of a moving dot changes, and nothing does on a scroll" {
         <!doctype html><style>body{margin:0;height:3000px}a{transition:color 1s}
         @keyframes k{from{transform:scale(.5)}to{transform:scale(1)}}
         #dot{position:absolute;left:100px;top:50px;width:20px;height:20px;background:blue;animation:k 1s linear infinite}</style>
-        <a href=x>link</a><div id=dot></div>""", "https://example.test/")
+        <a href=x>link</a><div id=dot></div>
+        """, "https://example.test/")
     later(mut p, 50)?
     later(mut p, 50)?
     let seen = Watched.new()
@@ -50,7 +51,8 @@ test "a width that moves changes boxes, so any place" {
     defer p.close()
     p.host.set_content("""
         <!doctype html><style>@keyframes k{from{width:10px}to{width:300px}}
-        #bar{height:20px;background:blue;animation:k 1s linear infinite}</style><div id=bar></div>""", "https://example.test/")
+        #bar{height:20px;background:blue;animation:k 1s linear infinite}</style><div id=bar></div>
+        """, "https://example.test/")
     later(mut p, 20)?
     let seen = Watched.new()
     let _ = p.changed(mut seen)

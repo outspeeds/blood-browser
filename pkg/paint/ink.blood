@@ -5,15 +5,10 @@ namespace paint
 /// reaches further, or whose place a surrounding transform or filter decides.
 pub fn ink_areas(mut cache: Cache, tree: layout.Tree, doc: dom.Document, styles: css.Styles, boxes: [u32]) -> Vec<Option<base.Rect>> {
     let out: Vec<Option<base.Rect>> = []
-    let key = if cache.scene_armed { scene_cache_key(tree, doc, styles) } else { 0 }
-    if key == 0 || key != cache.scene_key || cache.cached_scene.is_none() {
-        if !valid_links(tree, doc, styles) {
-            for _ in boxes { out.push(.None) }
-            return out
-        }
-        // The next picture takes this one over.
-        cache.cached_scene = .Some(build(tree, doc, styles))
-        cache.scene_key = key
+    // The next picture takes this scene over.
+    if !ready_scene(mut cache, tree, doc, styles) {
+        for _ in boxes { out.push(.None) }
+        return out
     }
     if cache.cached_scene is .Some(sc) {
         let mixes = sc.items.any({ k => k.box != 0 && sees_backdrop(used_style(sc, styles, tree.boxes[k.box].style)) })
@@ -37,7 +32,7 @@ priv fn area_of(sc: Scene, tree: layout.Tree, st: css.Styles, b: u32) -> Option<
     }
     if up != NONE && up != 0 { return .None }
     let area = EMPTY
-    let todo = [b]
+    let todo: Vec<u32> = [b]
     while (try todo.pop()).ok() is .Some(x) {
         let k = sc.layer[x]
         // Outside the tree: nothing of it shows.

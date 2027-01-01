@@ -121,12 +121,20 @@ priv fn scene_cache_key(tree: layout.Tree, doc: dom.Document, styles: css.Styles
     h = (h ^ tree.resumed_boxes.to_u64()).wrapping_mul(0xBF58_476D_1CE4_E5B9)
     h = (h ^ tree.pins.len()).wrapping_mul(0xBF58_476D_1CE4_E5B9)
     // A new intrinsic image size can move ordinary boxes without changing
-    // the document version, box count or page size. Include pinned boxes here too.
+    // the document version, box count or page size. Pinned boxes move with every scroll: `follow_pins` sees to those.
+    let pinned: Vec<u32> = []
+    for pin in tree.pins { pinned.push(pin.box) }
+    pinned.sort()
+    let next: u64 = 0
     for i in 0..tree.boxes.len() {
         let bx: view layout.LBox = tree.boxes[i]
         h = (h ^ bx.origin.to_u64()).wrapping_mul(0x94D0_49BB_1331_11EB)
-        h = (h ^ bx.x.to_bits().to_u64()).wrapping_mul(0x94D0_49BB_1331_11EB)
-        h = (h ^ bx.y.to_bits().to_u64()).wrapping_mul(0x94D0_49BB_1331_11EB)
+        let stays = next >= pinned.len() || pinned[next].to_u64() != i
+        while next < pinned.len() && pinned[next].to_u64() <= i { next += 1 }
+        if stays {
+            h = (h ^ bx.x.to_bits().to_u64()).wrapping_mul(0x94D0_49BB_1331_11EB)
+            h = (h ^ bx.y.to_bits().to_u64()).wrapping_mul(0x94D0_49BB_1331_11EB)
+        }
         h = (h ^ bx.w.to_bits().to_u64()).wrapping_mul(0x94D0_49BB_1331_11EB)
         h = (h ^ bx.h.to_bits().to_u64()).wrapping_mul(0x94D0_49BB_1331_11EB)
         if bx.scroll_x != 0.0 || bx.scroll_y != 0.0 {
@@ -138,6 +146,26 @@ priv fn scene_cache_key(tree: layout.Tree, doc: dom.Document, styles: css.Styles
     if h == 0 { 1 } else { h }
 }
 
+/// Puts the scene for these boxes in `cache.cached_scene`: the kept one when it still fits. False when the boxes' links
+/// are broken. They were good when a kept scene was built from them.
+priv fn ready_scene(mut cache: Cache, tree: layout.Tree, doc: dom.Document, styles: css.Styles) -> bool {
+    let key = if cache.scene_armed { scene_cache_key(tree, doc, styles) } else { 0 }
+    if key != 0 && key == cache.scene_key && cache.cached_scene.is_some() {
+        if tree.pins.is_empty() { return true }
+        let scene = match std.mem.replace(mut cache.cached_scene, .None) {
+            .Some(sc) => move sc
+            .None => build(tree, doc, styles)
+        }
+        if !follow_pins(tree, styles, mut scene) { scene = build(tree, doc, styles) }
+        cache.cached_scene = .Some(move scene)
+        return true
+    }
+    if !valid_links(tree, doc, styles) { return false }
+    cache.cached_scene = .Some(build(tree, doc, styles))
+    cache.scene_key = key
+    true
+}
+
 /// Give the caller a bounded visible decode batch. A scheduler may opt out
 /// of any job. Only exact-size requests can consume a result at draw time.
 pub fn render_jobs(mut cache:Cache,tree:layout.Tree,doc:dom.Document,styles:css.Styles,mut db:fonts.FontDb,images:Images,o:Options,
@@ -146,15 +174,12 @@ pub fn render_jobs(mut cache:Cache,tree:layout.Tree,doc:dom.Document,styles:css.
     let w = clamp3(std.f32.ceil(o.clip.w * scale - 0.01), 1.0, 65_535.0).to_u32()
     let h = clamp3(std.f32.ceil(o.clip.h * scale - 0.01), 1.0, 131_072.0).to_u32()
     if w.to_u64() * h.to_u64() > MAX_PIXELS { h = (MAX_PIXELS / w.to_u64()).to_u32() }
-    let key = if cache.scene_armed { scene_cache_key(tree, doc, styles) } else { 0 }
-    let kept = key != 0 && key == cache.scene_key && cache.cached_scene.is_some()
-    // The links were good when the kept scene was built from them.
-    if !kept && !valid_links(tree,doc,styles) {
+    if !ready_scene(mut cache, tree, doc, styles) {
         let c = raster.Canvas.new(w,h)
         c.fill_rect(rect(0.0,0.0,w.to_f32(),h.to_f32()),o.backdrop)
         return c.finish()
     }
-    if !kept { cache.cached_scene = .None }
+    let key = cache.scene_key
     let scene = match std.mem.replace(mut cache.cached_scene, .None) {
         .Some(sc) => move sc
         .None => build(tree, doc, styles)
