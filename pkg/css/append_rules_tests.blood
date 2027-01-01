@@ -153,6 +153,42 @@ test "append_rules: shadow tree sheet stays scoped and invalidates shadow host" 
     assert first_difference(d, st, e.style_all(mut d)) == ""
 }
 
+test "a sheet for a new shadow tree is indexed on its own, and the same one again shares its rules" {
+    let d = dom.Document.new()
+    let outer = d.create_element("p")
+    d.append(d.root, outer)
+    let e = Engine.new(Media { width: 800.0, height: 600.0 })
+    e.discover_shadow_styles = false
+    let first = parse_sheet("p { color: green }", "")
+    first.edition = 1
+    e.set_sheets([move first])
+    let st = e.style_all(mut d)
+    d.log_mutations = true
+    let gen0 = e.generation
+    let outer_style = st.of_node[outer.ix]
+    for k in 0u32..3 {
+        let host = d.create_element("div")
+        d.append(d.root, host)
+        let shadow = d.create_shadow(host, 0)
+        let inner = d.create_element("p")
+        d.append(shadow, inner)
+        let sh = if k == 1 { Sheet { base_url: "", source: "", edition: 2, same: e.holder_of(2) ?? 9 } }
+            else { parse_sheet("p { width: 4${k}px } :host { height: 19px } @media (max-width: 1px) { p { width: 1px } }", "") }
+        sh.edition = if k == 2 { 3 } else { 2 }
+        sh.in_tree(shadow)
+        assert sh.is_appendable() && e.can_append_rules(d.quirks)
+        assert e.append_sheet(move sh) == k + 1
+        e.restyle(mut d, mut st)
+        assert e.generation == gen0 && st.of_node[outer.ix] == outer_style
+        assert computed_text(st, inner, .None, "width") == (if k == 2 { "42px" } else { "40px" })
+        assert computed_text(st, inner, .None, "color") == "rgb(0, 0, 0)"
+        assert computed_text(st, host, .None, "height") == "19px"
+        assert first_difference(d, st, e.style_all(mut d)) == ""
+        d.changes.clear()
+    }
+    assert !parse_sheet("@layer a { p { color: red } }", "").is_appendable() && !parse_sheet("@property --a { syntax: '*'; inherits: false }", "").is_appendable()
+}
+
 test "rules added to a user sheet hide what they match and leave the rest alone" {
     let d = dom.Document.new()
     let html = d.create_element("html")

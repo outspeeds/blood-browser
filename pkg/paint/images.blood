@@ -22,6 +22,10 @@ pub struct Encoded {
     pub is_avif: bool = false
 }
 
+/// In `Images.by_node`, for an element that leaves its place empty, without icon and label, until its picture is here
+/// or has failed.
+pub const COMING: u32 = 0xFFFF_FFFF
+
 /// Pictures only get better: an item may go from `Broken` to something else, but what was painted
 /// once stays, because a render cache remembers decoded files and styled SVG by index.
 pub struct Images {
@@ -30,6 +34,7 @@ pub struct Images {
     /// What a replaced element shows, by `NodeId.ix`: an `<img>` after `srcset` and `<picture>`, an
     /// SVG `<image>`, an `<input type=image>`, a video's poster, a `<canvas>`, or an `<iframe>` painted
     /// at device scale to fill its content box. An element that isn't here has nothing to show.
+    /// One whose picture may still come has `COMING`.
     pub by_node: Map<u32, u32> = Map.new()
     /// Non-unit srcset densities, by NodeId.ix. Different elements can
     /// select the same URL with different intrinsic CSS sizes.

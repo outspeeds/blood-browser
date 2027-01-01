@@ -1,0 +1,177 @@
+/// Generic families and fallback fonts on Windows, as Chrome chooses them there.
+///
+/// The lists name the best font first. Several of these are optional parts of Windows, so each list goes on
+/// with the next sensible ones. Choosing needs only the index: a file is read when text uses its face.
+namespace fonts
+
+priv const AS_WINDOWS: str = "choose as on Windows"
+
+priv fn on_windows() -> bool { std.os.target() is .Windows }
+
+/// Languages whose generic families aren't the usual ones.
+@derive(Copy, Eq, Show)
+priv enum WinLang { Usual, Japanese, Simplified, Traditional, Korean, Devanagari, Arabic, Urdu, Cyrillic, Greek }
+
+priv fn win_lang(lang: str) -> WinLang {
+    let b: [u8] = lang
+    if b.len() < 2 || ((b[0] | 32) == 'e' && (b[1] | 32) == 'n') { return .Usual }
+    let tag = std.text.lower(lang[..lang.floor_char_boundary(std.num.min(32,lang.len()))])
+    let parts = tag.split("-")
+    let main = parts[0].clone()
+    if main == "ja" { return .Japanese }
+    if main == "ko" { return .Korean }
+    if main == "zh" || !sinitic(main).is_empty() { return if cjk_region(tag) == "sc" { .Simplified } else { .Traditional } }
+    for i in 1..parts.len() {
+        if parts[i].len() != 4 { continue }
+        return if parts[i] == "deva" { .Devanagari } else { .Usual }
+    }
+    match main {
+        "hi" | "mr" | "ne" | "sa" | "mai" | "kok" => .Devanagari
+        "ar" | "fa" | "ps" | "ug" | "ckb" | "sd" => .Arabic
+        "ur" => .Urdu
+        "ru" | "uk" | "be" | "bg" | "mk" | "sr" | "kk" | "ky" | "mn" | "tg" | "tt" => .Cyrillic
+        "el" => .Greek
+        _ => .Usual
+    }
+}
+
+/// Fonts for a generic family where the language has its own, else nothing. "" is text without any family.
+priv fn win_own(folded: str, l: WinLang) -> Vec<str> {
+    match l {
+        .Japanese => match folded {
+            "monospace" => ["ms gothic", "yu gothic", "meiryo"]
+            "" | "serif" | "sans-serif" => ["yu gothic", "meiryo", "yu gothic ui", "ms pgothic", "ms gothic"]
+            _ => []
+        }
+        .Simplified => match folded {
+            "serif" => ["simsun", "nsimsun", "microsoft yahei"]
+            "monospace" => ["nsimsun", "simsun", "microsoft yahei"]
+            "" | "sans-serif" | "cursive" => ["microsoft yahei", "simsun", "microsoft jhenghei"]
+            _ => []
+        }
+        .Traditional => match folded {
+            "" | "serif" | "sans-serif" | "monospace" | "cursive" => ["microsoft jhenghei", "pmingliu", "mingliu", "microsoft yahei"]
+            _ => []
+        }
+        .Korean => match folded {
+            "" | "serif" | "sans-serif" | "monospace" | "cursive" => ["malgun gothic", "gulim", "batang"]
+            _ => []
+        }
+        .Devanagari => match folded {
+            "" | "serif" | "sans-serif" => ["nirmala ui", "mangal"]
+            _ => []
+        }
+        .Arabic | .Urdu => match folded {
+            "sans-serif" => ["segoe ui", "tahoma"]
+            "serif" => if l == .Urdu { ["segoe ui", "tahoma"] } else { [] }
+            "monospace" => ["courier new"]
+            _ => []
+        }
+        .Cyrillic | .Greek => if folded == "monospace" { ["courier new"] } else { [] }
+        .Usual => []
+    }
+}
+
+/// Fonts for a generic family in any other language. Names like `-apple-system` or `ui-sans-serif` mean nothing here.
+priv fn win_generic(folded: str) -> Vec<str> {
+    match folded {
+        "serif" => ["times new roman", "georgia", "cambria"]
+        "sans-serif" => ["arial", "segoe ui", "tahoma"]
+        "monospace" => ["consolas", "courier new", "lucida console"]
+        "system-ui" => ["segoe ui", "tahoma", "arial"]
+        "cursive" => ["comic sans ms"]
+        "fantasy" => ["impact"]
+        "math" => ["cambria math"]
+        _ => []
+    }
+}
+
+/// The query with the language's installed fonts ahead of each generic family, and as the standard font at the end.
+/// `.None` when the language changes nothing.
+pub fn FontDb.win_query(db: FontDb, q: Query, lang: str) -> Option<Query> {
+    let l = win_lang(lang)
+    if l == .Usual { return .None }
+    let out = q.clone()
+    out.families.clear()
+    let changed = false
+    for f in q.families {
+        let name = if f == "-webkit-standard" { "" } else { f.clone() }
+        if db.first_installed(win_own(name, l)) is .Some(own) {
+            out.families.push(own.clone())
+            changed = true
+        }
+        out.families.push(f.clone())
+    }
+    if db.first_installed(win_own("", l)) is .Some(own) {
+        out.families.push(own.clone())
+        changed = true
+    }
+    if changed { .Some(move out) } else { .None }
+}
+
+priv fn FontDb.first_installed(db: FontDb, names: Vec<str>) -> Option<str> {
+    for n in names { if db.by_family.contains_str(n) { return .Some(n.clone()) } }
+    .None
+}
+
+/// DirectWrite takes the nearest weight. Of two as near, normal and bolder text gets the bolder one.
+priv fn win_weight_rank(want: f32, lo: f32, hi: f32) -> f32 {
+    if want >= lo && want <= hi { return 0.0 }
+    if lo > want { return lo - want + (if want < 400.0 { 0.01 } else { 0.0 }) }
+    want - hi + (if want >= 400.0 { 0.01 } else { 0.0 })
+}
+
+/// DirectWrite takes a font's heights from OS/2's Windows fields, unless the font asks for its typographic ones.
+/// What the lines of `hhea` are higher than that is the gap between lines.
+priv fn win_heights(mut m: UnitMetrics, above: i32, below: i32) {
+    if above == 0 && below == 0 { return }
+    let line = m.ascent - m.descent + m.line_gap
+    m.ascent = above
+    m.descent = 0 - below
+    m.line_gap = if line > above + below { line - above - below } else { 0 }
+}
+
+priv fn math_symbol(ch: u32) -> bool {
+    (ch >= 0x2190 && ch <= 0x23FF) || (ch >= 0x25A0 && ch <= 0x25FF) || (ch >= 0x27C0 && ch <= 0x27FF) ||
+    (ch >= 0x2900 && ch <= 0x2AFF) || (ch >= 0x1D400 && ch <= 0x1D7FF)
+}
+
+/// Fonts for a character that none of the page's families has.
+priv fn win_fallback(ch: u32, lang: str) -> Vec<str> {
+    if private_use(ch) { return [] }
+    if ch >= 0x20000 && ch <= 0x323AF { return ["simsun-extb", "mingliu-extb", "microsoft yahei", "microsoft jhenghei", "yu gothic"] }
+    if (ch >= 0x3040 && ch <= 0x30FF) || (ch >= 0x31F0 && ch <= 0x31FF) { return ["yu gothic", "meiryo", "ms gothic", "microsoft yahei"] }
+    if (ch >= 0x1100 && ch <= 0x11FF) || (ch >= 0x3130 && ch <= 0x318F) || (ch >= 0xAC00 && ch <= 0xD7FF) { return ["malgun gothic", "gulim", "batang"] }
+    if ch >= 0x2460 && ch <= 0x24FF { return ["ms pgothic", "yu gothic", "microsoft yahei", "segoe ui symbol"] }
+    if east_asian(ch) {
+        return match win_lang(lang) {
+            .Japanese => ["yu gothic", "meiryo", "ms gothic", "microsoft yahei", "microsoft jhenghei", "simsun"]
+            .Traditional => ["microsoft jhenghei", "pmingliu", "microsoft yahei", "simsun", "yu gothic"]
+            .Korean => ["malgun gothic", "microsoft yahei", "simsun", "yu gothic"]
+            _ => ["microsoft yahei", "simsun", "microsoft jhenghei", "yu gothic", "ms gothic", "malgun gothic"]
+        }
+    }
+    if math_symbol(ch) && emoji_of(ch) & 1 == 0 { return ["cambria math", "segoe ui symbol"] }
+    if (ch >= 0x2000 && ch <= 0x2BFF) || ch >= 0x1F000 { return ["segoe ui symbol", "cambria math", "segoe ui emoji"] }
+    if ch < 0x530 { return ["segoe ui", "tahoma"] }
+    if ch < 0x700 { return ["segoe ui", "arial", "tahoma"] }
+    if ch < 0x780 { return ["segoe ui historic", "estrangelo edessa"] }
+    if ch < 0x7C0 { return ["mv boli"] }
+    if ch >= 0x900 && ch <= 0xDFF { return ["nirmala ui", "mangal"] }
+    if ch >= 0xE00 && ch <= 0xE7F { return ["tahoma", "leelawadee ui"] }
+    if (ch >= 0xE80 && ch <= 0xEFF) || (ch >= 0x1780 && ch <= 0x17FF) { return ["leelawadee ui"] }
+    if ch >= 0xF00 && ch <= 0xFFF { return ["microsoft himalaya"] }
+    if ch >= 0x1000 && ch <= 0x109F { return ["myanmar text"] }
+    if ch >= 0x10A0 && ch <= 0x10FF { return ["sylfaen", "segoe ui"] }
+    if ch >= 0x1200 && ch <= 0x139F { return ["ebrima", "nyala"] }
+    if ch >= 0x13A0 && ch <= 0x167F { return ["gadugi"] }
+    if ch >= 0x1680 && ch <= 0x16FF { return ["segoe ui historic", "segoe ui symbol"] }
+    if ch >= 0x1800 && ch <= 0x18AF { return ["mongolian baiti"] }
+    if ch >= 0xA000 && ch <= 0xA4CF { return ["microsoft yi baiti"] }
+    ["segoe ui", "segoe ui symbol", "segoe ui historic"]
+}
+
+/// What else to try before every installed font in turn.
+priv const WIN_ORDER: [str; 9] = [
+    "segoe ui", "segoe ui symbol", "arial", "times new roman", "tahoma", "microsoft sans serif", "microsoft yahei", "segoe ui historic", "cambria math"
+]

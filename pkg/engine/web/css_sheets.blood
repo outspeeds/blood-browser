@@ -311,7 +311,7 @@ priv fn try_incremental_sheets(mut h: Host) -> bool {
 /// Bring flat sheets in step with changed trees and hand them all to the cascade.
 /// Returns `true` when the incremental append fast path handled the update.
 priv fn rebuild_sheets(mut h: Host) -> bool {
-    if try_incremental_sheets(mut h) { return true }
+    if try_incremental_sheets(mut h) || try_added_sheets(mut h) { return true }
     let doc = h.at
     for id in 0..h.cssom.sheets.len().to_u32() {
         if h.cssom.sheets[id].doc != doc { continue }

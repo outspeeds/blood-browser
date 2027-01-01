@@ -1,0 +1,122 @@
+# What a build gains that is optimized for what the engine does on our training pages (apps/desktop/profile.sh),
+# on top of link-time optimization.
+# Publishes nothing.
+name: Profile-guided build
+on:
+  workflow_dispatch:
+  push:
+    branches: [work/jit]
+    paths: ['.github/workflows/profile.yml', 'apps/desktop/profile.sh']
+permissions:
+  contents: read
+concurrency:
+  group: profile-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install the pinned Blood and a linker for Windows
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld llvm libclang-rt-18-dev
+          packaging/ci/provision-compiler-memory.sh
+          version=$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood)
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood-install.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
+          echo "56f2d69efbca86a911f67daf073b426152a68a7cae29757f5aa83f20b8008a10  $RUNNER_TEMP/blood-install.sh" | sha256sum -c -
+          sh "$RUNNER_TEMP/blood-install.sh" --version "$version"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.19.0
+      - name: Compile the engine for this Linux
+        run: |
+          blood pkg fetch
+          export BLOOD_QUERY_V2_COLD=1
+          time apps/desktop/leave-room.sh blood build pagehost.main --emit-ir -o "$RUNNER_TEMP/ir"
+      - name: Watch it on the training pages
+        run: |
+          python3 bench/js/run.py --fetch --no-build -n 1 > /dev/null 2>&1 || true # for the pinned scripts
+          ls bench/js/fixtures
+          time apps/desktop/profile.sh "$RUNNER_TEMP/ir" out/engine.profdata
+          llvm-profdata-18 show --topn=30 out/engine.profdata
+          llvm-profdata-18 show --all-functions out/engine.profdata | sed -n 's/^  \(blood.*\):$/\1/p' | sort > out/names.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: profile
+          path: out/
+          retention-days: 7
+  build:
+    needs: profile
+    strategy:
+      fail-fast: false
+      matrix:
+        program: [jsbench, pagehost]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: profile
+          path: profile
+      - name: Install the pinned Blood and a linker for Windows
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld gcc-mingw-w64-x86-64 time
+          packaging/ci/provision-compiler-memory.sh
+          version=$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood)
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood-install.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
+          echo "56f2d69efbca86a911f67daf073b426152a68a7cae29757f5aa83f20b8008a10  $RUNNER_TEMP/blood-install.sh" | sha256sum -c -
+          sh "$RUNNER_TEMP/blood-install.sh" --version "$version"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Compile and link with and without the profile
+        run: |
+          p=${{ matrix.program }}; ir=$RUNNER_TEMP/ir
+          blood pkg fetch
+          export BLOOD_QUERY_V2_COLD=1
+          time apps/desktop/leave-room.sh blood build $p.main --emit-ir --target x86_64-pc-windows-msvc -o "$ir"
+          # A profile only helps functions that have the same name on both systems.
+          cat "$ir"/*.ll | grep '^define' | grep -o 'blood\$[^"(]*' | sort -u > names.txt
+          echo "functions: $(wc -l < names.txt), with a profile: $(comm -12 names.txt profile/names.txt | wc -l)"
+          mkdir out
+          for with in "" profile/engine.profdata; do
+            LTO=thin PROFILE=$with JOBS=4 /usr/bin/time -v -o time.txt bash apps/desktop/build-x64.sh "$ir" out/$p${with:+-profile}.exe
+            echo "profile='$with'"; grep -E "Elapsed|Maximum resident" time.txt
+          done
+          ls -l out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.program }}-profile
+          path: out/
+          retention-days: 7
+  measure:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: jsbench-profile
+          path: out
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.19.0
+      - run: |
+          python bench/js/run.py --fetch --no-build -n 3 > cold-old.tsv || true
+          mv out/jsbench.exe out/lto.exe; cp out/jsbench-profile.exe out/jsbench.exe
+          python bench/js/run.py --no-build -n 3 > cold-new.tsv || true
+          cat cold-old.tsv cold-new.tsv
+          python bench/js/tiergap/solo.py --bench out/jsbench.exe --old out/lto.exe --out tiergap.json
