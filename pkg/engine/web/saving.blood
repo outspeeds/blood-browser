@@ -44,7 +44,7 @@ priv fn named_by(how: str) -> str {
                 let c = value.byte(i)
                 if skip { skip = false } else if c == '\\' { skip = true } else if c == '"' { end = i; break }
             }
-            text = value[1..end].replace("\\\"", "\"")
+            text = base.own(value[1..end].replace("\\\"", "\""))
             rest = base.own(value[std.num.min(end + 1, value.len())..])
         } else {
             let end = value.find(";") ?? value.len()
