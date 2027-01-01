@@ -31,9 +31,9 @@ priv const FOCUSES: str = ":focuses"
 priv const STATE: str = ":state"
 priv fn state_names(sees:u8) -> Vec<str> {
     let out:Vec<str> = []
-    if sees & dom.SEES_HOVER != 0 { out.push(HOVERS) }
-    if sees & dom.SEES_FOCUS != 0 { out.push(FOCUSES) }
-    if sees & dom.SEES_REST != 0 { out.push(STATE) }
+    if sees & dom.SEES_HOVER != 0 { add_all(mut out,[HOVERS]) }
+    if sees & dom.SEES_FOCUS != 0 { add_all(mut out,[FOCUSES]) }
+    if sees & dom.SEES_REST != 0 { add_all(mut out,[STATE]) }
     out
 }
 /// The name under which `reads` has who looks at the focus, hovering or pressing of elements with this one:
