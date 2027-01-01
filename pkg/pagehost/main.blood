@@ -51,7 +51,7 @@ pub fn hosts_in(list: str) -> Vec<str> {
     for line in list.split("\n") {
         let words = line.split("#")[0].trim().split(" ")
         let name = words[words.len() - 1].trim()
-        if name.contains(".") && name != "0.0.0.0" && name != "127.0.0.1" { out.push(name.to_lower()) }
+        if name.contains(".") && name != "0.0.0.0" && name != "127.0.0.1" { out.push(net.lower(name)) }
     }
     move out
 }
