@@ -302,7 +302,7 @@ test "a shadow tree's rules reach its own elements, its host and what it is give
     let e = Engine.new(Media {})
     e.set_sheets([move from_outer, move from_inner])
     let st = e.style_all(mut d)
-    assert e.trees.len() == 2
+    assert e.trees.len() == 4
     assert computed_text(st,light,.None,"padding") == "3px"
     assert computed_text(st,light,.None,"height") == "4px"
     assert computed_text(st,light,.None,"margin") == "0px"

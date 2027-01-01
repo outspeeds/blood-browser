@@ -216,18 +216,20 @@ priv fn placed(s:Selector, ends:bool, mut above:Vec<(u32,bool)>) -> u8 {
     }
     out
 }
-/// Whose match hangs on places: siblings, order, emptiness.
-priv struct Places {
-    /// Of elements that can't be named.
-    any:Subjects = Subjects {}
-    /// Some look at the places in their own list.
-    by_list:bool = false
-    /// By the name of an element whose place matters to others: which ones, inside of it. And by the name of
-    /// one around it, where it has none itself.
-    reads:Map<u32,Subjects> = Map.new()
-    under:Map<u32,Subjects> = Map.new()
+/// Whose match hangs on places: siblings, order, emptiness. That is in `reads` as well, under keys made of names:
+/// elements that can't be named,
+priv const PLACE_ANY:u32 = 1
+/// whether some look at the places in their own list,
+priv const PLACE_LIST:u32 = 2
+/// by the name of an element whose place matters to others which ones, inside of it,
+priv const PLACE_OF:u32 = 3
+/// and by the name of one around it, where it has none itself. For the last two, name 0 says that there are some.
+priv const PLACE_UNDER:u32 = 4
+priv fn place_key(what:u32, ends:bool, name:u32) -> u32 {
+    hash_lower(if ends { ":ends" } else { ":places" }) ^ name.wrapping_mul(31).wrapping_add(what.wrapping_mul(0x9e3779b9))
 }
-priv fn note_places(mut to:Places, s:Selector, scopes:Vec<Scope>, subjects:[u32], ends:bool) {
+priv fn mark_place(mut to:Map<u32,Subjects>, what:u32, ends:bool) { let _ = to.ensure_default(place_key(what,ends,0)) }
+priv fn note_places(mut to:Map<u32,Subjects>, s:Selector, scopes:Vec<Scope>, subjects:[u32], ends:bool) {
     let above:Vec<(u32,bool)> = []
     let place = placed(s,ends,mut above)
     for scope in scopes {
@@ -236,15 +238,16 @@ priv fn note_places(mut to:Places, s:Selector, scopes:Vec<Scope>, subjects:[u32]
     }
     if place == 0 { return }
     // With 2 the subject can have a place in its own list besides.
-    to.by_list = true
+    mark_place(mut to,PLACE_LIST,ends)
     if place == 1 { return }
     for x in above {
-        if x.0 == 0 { add_subjects(mut to.any,subjects,INSIDE) }
-        else if x.1 { read_more(mut to.under,x.0,subjects,INSIDE) }
-        else { read_more(mut to.reads,x.0,subjects,INSIDE) }
+        if x.0 == 0 { read_more(mut to,place_key(PLACE_ANY,ends,0),subjects,INSIDE); continue }
+        let what = if x.1 { PLACE_UNDER } else { PLACE_OF }
+        mark_place(mut to,what,ends)
+        read_more(mut to,place_key(what,ends,x.0),subjects,INSIDE)
     }
 }
-priv fn note_reads(mut reads:Map<u32,Subjects>, mut places:Places, mut ends:Places, s:Selector, scopes:Vec<Scope>) {
+priv fn note_reads(mut reads:Map<u32,Subjects>, s:Selector, scopes:Vec<Scope>) {
     if scopes.is_empty() && s.parts.len() == 1 && s.parts[0].tests.is_empty() { return }
     let subjects = subjects_of(s)
     let names:Vec<(u32,u8)> = []
@@ -253,8 +256,8 @@ priv fn note_reads(mut reads:Map<u32,Subjects>, mut places:Places, mut ends:Plac
         for sel in scope.start.items { other_names(mut names,sel,false,INSIDE) }
         for sel in scope.limit.items { other_names(mut names,sel,false,INSIDE) }
     }
-    note_places(mut places,s,scopes,subjects,false)
-    note_places(mut ends,s,scopes,subjects,true)
+    note_places(mut reads,s,scopes,subjects,false)
+    note_places(mut reads,s,scopes,subjects,true)
     for item in names { read_more(mut reads,item.0,subjects,item.1) }
 }
 priv fn read_more(mut reads:Map<u32,Subjects>, name:u32, subjects:[u32], place:u8) {
@@ -950,31 +953,34 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
         if structural {
             // Another list of children.
             plan.forced.insert(here.ix)
-            let by:view Places = if end { e.ends } else { e.places }
-            for name in by.any.names { plan.only.insert(name); wide = true }
+            let inside = false
+            if e.reads.get_view(place_key(PLACE_ANY,end,0)) is .Some(s) {
+                for name in s.names { plan.only.insert(name); wide = true }
+                inside = s.inside
+            }
             let up = if e.escapes.child_state && !steady { d.at(here).parent } else { here }
-            if by.by_list { plan.lists.insert(here.ix); plan.lists.insert(up.ix) }
-            if by.reads.len() != 0 {
+            if e.reads.contains(place_key(PLACE_LIST,end,0)) { plan.lists.insert(here.ix); plan.lists.insert(up.ix) }
+            if e.reads.contains(place_key(PLACE_OF,end,0)) {
                 // Elements that get or lose their place, and who looks at that from inside of them.
                 for list in [here,up] {
                     let at = if list.is_some() { d.at(list).first } else { list }
                     while at.is_some() {
-                        if d.at(at).kind is .Element && place_changed(by.reads,d,at,at,mut plan) { wide = true }
+                        if d.at(at).kind is .Element && place_changed(e.reads,PLACE_OF,end,d,at,at,mut plan) { wide = true }
                         at = d.at(at).next
                     }
                     if up == here { break }
                 }
-                if !steady && place_changed(by.reads,d,here,here,mut plan) { wide = true }
+                if !steady && place_changed(e.reads,PLACE_OF,end,d,here,here,mut plan) { wide = true }
             }
-            if by.under.len() != 0 {
+            if e.reads.contains(place_key(PLACE_UNDER,end,0)) {
                 // The same where only something around them has a name.
                 let a = here
                 while a.is_some() && a != d.root {
-                    if d.at(a).kind is .Element && place_changed(by.under,d,a,if up.is_some() && up != d.root { up } else { here },mut plan) { wide = true }
+                    if d.at(a).kind is .Element && place_changed(e.reads,PLACE_UNDER,end,d,a,if up.is_some() && up != d.root { up } else { here },mut plan) { wide = true }
                     a = if d.at(a).parent.is_some() { d.at(a).parent } else { d.at(a).host }
                 }
             }
-            if by.any.inside { wide = true; plan.why |= W_PLACES; if up.is_some() && up != d.root { plan.deep.insert(up.ix) } else { deep = true } }
+            if inside { wide = true; plan.why |= W_PLACES; if up.is_some() && up != d.root { plan.deep.insert(up.ix) } else { deep = true } }
         }
         if w.path || w.beside {
             if w.beside && structural { plan.lists.insert(here.ix) }
@@ -1008,11 +1014,12 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
             plan.everywhere = true
             continue
         }
+        let listed = e.reads.contains(place_key(PLACE_LIST,true,0))
         if end && steady && !deep && !wide && vague.is_none() && n == here && !w.path && !w.beside && changes[i] is .Children { .. } &&
-            (!e.ends.by_list || few_children(d,here)) {
+            (!listed || few_children(d,here)) {
             // Only the new ones, and those who were last.
             short.insert(here.ix)
-            if e.ends.by_list {
+            if listed {
                 let at = d.at(here).first
                 while at.is_some() {
                     if d.at(at).kind is .Element && !added.contains(at.ix) && !plan.alone.contains(at) { plan.alone.push(at) }
@@ -1075,7 +1082,7 @@ priv fn root_at(d:dom.Document, n:base.NodeId, mut seen:Set<u32>, mut plan:Plan)
     plan.roots.push(n)
 }
 /// Element `n` has a name that `reads` knows. Whom that concerns is inside of `inside`. Whether there is anybody.
-priv fn place_changed(reads:Map<u32,Subjects>, d:dom.Document, n:base.NodeId, inside:base.NodeId, mut plan:Plan) -> bool {
+priv fn place_changed(reads:Map<u32,Subjects>, what:u32, ends:bool, d:dom.Document, n:base.NodeId, inside:base.NodeId, mut plan:Plan) -> bool {
     let el = d.at(n)
     let hit = false
     let names:Vec<u32> = [hash_lower(d.atoms.text(el.name))]
@@ -1083,7 +1090,7 @@ priv fn place_changed(reads:Map<u32,Subjects>, d:dom.Document, n:base.NodeId, in
     for cl in el.classes { names.push(hash_lower(d.atoms.text(cl))) }
     for at in el.attrs { names.push(hash_lower(d.atoms.text(at.name))) }
     for name in names {
-        let .Some(s) = reads.get_view(name) else { continue }
+        let .Some(s) = reads.get_view(place_key(what,ends,name)) else { continue }
         hit = true
         for x in s.names { plan.only.insert(x) }
         if s.inside { plan.deep.insert(inside.ix); plan.why |= W_PLACE }
