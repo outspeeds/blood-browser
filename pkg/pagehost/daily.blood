@@ -405,7 +405,7 @@ test "find counts, steps and goes around" {
 }
 
 test "a mark shows behind the text" {
-    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { width: 200.0, height: 60.0, scripts: true, visuals: false })
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { width: 200.0, height: 60.0, scripts: true, visuals: true })
     defer p.close()
     let d = Daily {}
     let _ = p.set_content("<body style='margin:0'><p style='margin:0;font-size:30px'>mmmm", "https://a.test/")

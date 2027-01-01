@@ -278,7 +278,7 @@ priv fn keep(folder: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock
 priv fn crumb(name: str, domain: str, expires: Option<i64>) -> net.Cookie { net.Cookie { name: net.own(name), value: "1", domain: net.own(domain), expires } }
 
 test "a page gets the cookies of its site only, and not the old ones" {
-    let all = [crumb("a", "www.shop.co.uk", .Some(200)), crumb("b", "shop.co.uk", .None), crumb("c", "other.co.uk", .None), crumb("d", "shop.co.uk", .Some(50))]
+    let all: Vec<net.Cookie> = [crumb("a", "www.shop.co.uk", .Some(200)), crumb("b", "shop.co.uk", .None), crumb("c", "other.co.uk", .None), crumb("d", "shop.co.uk", .Some(50))]
     let got = kept_for("shop.co.uk", all, [], 100)
     assert got.cookies.len() == 2 && got.cookies[0].name == "a" && got.cookies[1].name == "b"
     let (stay, session) = sorted_out(all)
