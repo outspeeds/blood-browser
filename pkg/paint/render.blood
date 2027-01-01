@@ -59,6 +59,8 @@ priv struct Painter {
     foreign_budget: u64 = 524288
     c: Device
     cache: Cache
+    /// Decoded pictures this render used: decoded.blood.
+    drawn: Set<u32> = Set.new()
     /// User space to device pixels.
     m: base.Affine
     /// What can still show, in user space: anything outside is skipped.
@@ -190,6 +192,7 @@ pub fn render_jobs(mut cache:Cache,tree:layout.Tree,doc:dom.Document,styles:css.
         paint_item(mut p, mut db, v, 0, 0)
     }
     p.cache.pending.clear()
+    shed_decoded(mut p.cache.decoded, p.drawn, DECODED_KEPT)
     cache = move p.cache
     if key != 0 {
         cache.scene_key = key
