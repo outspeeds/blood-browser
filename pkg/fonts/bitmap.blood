@@ -13,10 +13,13 @@ pub struct GlyphBitmap {
 pub fn FontDb.bitmap(mut db: FontDb, id: FaceId, glyph: u32, size: f32) -> Option<GlyphBitmap> {
     if !db_ready(mut db, id) { return .None }
     let face = db.faces[id.ix]
-    let f = face.font
-    if glyph >= f.n_glyphs { return .None }
-    let d = db.files[face.file].data.view_of()
-    let want = size * face.size_adjust
+    if glyph >= face.font.n_glyphs { return .None }
+    let data: [u8] = db.files[face.file].data
+    let raw = base.map_of(data)
+    if raw != 0 { std.hot.with_box<std.ReadMap, Option<GlyphBitmap>>(raw, { m => bitmap_at(m.view_of(), face.font, glyph, size * face.size_adjust) }) } else { bitmap_at(data, face.font, glyph, size * face.size_adjust) }
+}
+
+priv fn bitmap_at(d: [u8], f: Font, glyph: u32, want: f32) -> Option<GlyphBitmap> {
     let best: u32 = 0
     let record: u64 = 0
     let t = f.tabs.cblc

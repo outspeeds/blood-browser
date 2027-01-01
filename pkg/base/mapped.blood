@@ -1,0 +1,20 @@
+/// Large font files aren't read but mapped, so all page processes share one copy of them in memory.
+/// Going through the map takes a fraction of a microsecond each time, too much only for small fonts.
+namespace base
+
+/// What stands for a file's bytes when they're mapped: the `std.hot` box with its `std.ReadMap`, and the
+/// file's size. No font is this short. The map stays for as long as the process does.
+pub fn mapped_bytes(at: u64, size: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u64_le(at)
+    b.push_u64_le(size)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// The box with the map, or 0 when `data` is the file itself.
+pub fn map_of(data: [u8]) -> u64 { if data.len() == 16 { std.bytes.load_u64_le(data, 0) } else { 0 } }
+
+test "only a mapped file has a map" {
+    assert map_of(mapped_bytes(7, 1_000_000)) == 7
+    assert map_of([1, 2, 3]) == 0 && map_of([]) == 0
+}

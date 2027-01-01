@@ -1,4 +1,5 @@
 pkg/app/page_rest_tests.blood
 pkg/fonts/rest_tests.blood
+pkg/base/mapped.blood
 pkg/paint/decoded.blood
 pkg/engine/js/perf_ic_gc_tests.blood

@@ -1,5 +1,7 @@
 namespace fonts
 
+priv fn widths_at(d: [u8], os2: u64, head: u64) -> (i32,i32) { (rdi16(d,os2+2),rdi16(d,head+40) - rdi16(d,head+36)) }
+
 /// OS/2 average character width and the face's ink span, in CSS px.
 /// Text fields reserve a wide final glyph; neither measure is the
 /// advance of '0'. Missing files and incomplete metrics use UA defaults.
@@ -10,9 +12,9 @@ pub fn FontDb.field_metrics(mut db: FontDb, id: FaceId, size: f32) -> Option<(f3
     if db.last_resort == .Some(face.entry) { return .None }
     let t = face.font.tabs
     if t.os2.len < 4 || t.head.len < 44 || face.font.upem == 0 { return .None }
-    let bytes = db.files[face.file].data.view_of()
-    let avg = rdi16(bytes,t.os2.at+2)
-    let span = rdi16(bytes,t.head.at+40) - rdi16(bytes,t.head.at+36)
+    let data: [u8] = db.files[face.file].data
+    let raw = base.map_of(data)
+    let (avg,span) = if raw != 0 { std.hot.with_box<std.ReadMap, (i32,i32)>(raw, { m => widths_at(m.view_of(),t.os2.at,t.head.at) }) } else { widths_at(data,t.os2.at,t.head.at) }
     if avg <= 0 || span <= 0 { return .None }
     let scale = size * face.size_adjust / face.font.upem.to_f32()
     .Some((avg.to_f32()*scale,span.to_f32()*scale))
