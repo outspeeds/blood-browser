@@ -29,16 +29,26 @@ pub struct Easel {
     /// A page that had nothing to show yet is looked at again then.
     blank_ns: u64 = 0
     far_ns: u64 = 0
+    /// When the page last did something, and from when on it has to share its time with what is out of sight.
+    worked_ns: u64 = 0
+    share_ns: u64 = 0
+    was_loading: bool = false
 }
 
 const MS: u64 = 1_000_000
 /// Short enough for a screen that shows 144 pictures a second.
 const SHORTEST_GAP: u64 = 6 * MS
 const LONGEST_GAP: u64 = 250 * MS
+/// Laying out half a page is work that has to be done again, so a page that arrives quickly is drawn once.
+const EARLY: u64 = 250 * MS
+
+/// Whether to wait with the first picture of a page whose document is still arriving. One that waits for its
+/// server has nothing better to do.
+pub fn too_early(now: u64, opened: u64, worked: u64) -> bool { now < opened + EARLY && now < worked + 6 * MS }
 
 /// The gap after a picture that took `cost` and did or didn't differ from the one before it.
 pub fn next_gap(gap: u64, cost: u64, changed: bool, loading: bool) -> u64 {
-    let least = std.num.max(if loading { 100 * MS } else { SHORTEST_GAP }, cost * 2)
+    let least = if loading { std.num.max(100 * MS, cost * 4) } else { std.num.max(SHORTEST_GAP, cost * 2) }
     let want = if changed { least } else { std.num.max(least, gap * 2) }
     std.num.min(want, std.num.max(LONGEST_GAP, cost * 2))
 }
@@ -72,11 +82,17 @@ fn Easel.update(mut v: Easel, mut p: web.Page, r: Request, ran: bool) -> Scene f
     v.hurries = false
     if p.host.view.phase is .Empty | .Requested | .Failed { return Scene {} }
     let loading = p.host.view.phase is .Loading | .Interactive
+    if ran { v.worked_ns = now }
+    if loading { v.share_ns = now + 300 * MS }
+    else if v.was_loading { v.next_ns = 0 }
+    if r.op is SCROLL_TO | WHEEL { v.share_ns = now }
+    v.was_loading = loading
     let url = p.host.doc.url.split("#")[0].clone()
     if url != v.url { v.url = move url; v.begin() }
     // Without its style sheets a page is a jumble, so wait a moment for them.
     if !v.ready && loading && web.awaits_styles(p) && now < v.opened_ns + 2000 * MS { return Scene {} }
     if !v.ready && loading && now < v.blank_ns { return Scene {} }
+    if !v.ready && p.host.view.phase is .Loading && too_early(now, v.opened_ns, v.worked_ns) { return Scene {} }
     if r.op == REDRAW { v.board.forget(); v.prints.clear() }
     if r.op == HOVER { v.next_ns = std.num.min(v.next_ns, now + 2 * SHORTEST_GAP) }
     if ran || r.op != IDLE { v.dirty = true }
@@ -122,8 +138,10 @@ fn Easel.update(mut v: Easel, mut p: web.Page, r: Request, ran: bool) -> Scene f
             v.board.forget()
             return Scene {}
         }
-        if r.op == IDLE && s.strips.is_empty() && !loading { v.paint_far(mut p, r, mut s)? }
-        v.hurries = !loading && v.board.far(false, 1).is_some()
+        // What is out of sight waits until the page has finished its own work.
+        let free = !loading && (!ran || now >= v.share_ns)
+        if r.op == IDLE && s.strips.is_empty() && free { v.paint_far(mut p, r, mut s)? }
+        v.hurries = free && v.board.far(false, 1).is_some()
         if v.board.near(true).is_some() { v.dirty = true }
     }
     s.rows = v.board.rows
@@ -213,6 +231,11 @@ test "drawing rests while the picture stays the same, and comes back at once" {
     assert next_gap(gap, 3 * MS, true, false) == SHORTEST_GAP
     assert next_gap(SHORTEST_GAP, 30 * MS, true, false) == 60 * MS
     assert next_gap(SHORTEST_GAP, 3 * MS, true, true) == 100 * MS
+}
+
+test "a page that arrives quickly is drawn once, and one that waits for its server at once" {
+    assert too_early(20 * MS, 0, 18 * MS) && !too_early(20 * MS, 0, 10 * MS) && !too_early(EARLY, 0, EARLY)
+    assert next_gap(SHORTEST_GAP, 60 * MS, true, true) == 240 * MS
 }
 
 test "a picture of one colour is plain" {
