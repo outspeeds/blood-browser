@@ -6,6 +6,7 @@ pub shareable extern service Memory {
     fn discard(mut free: [u64]) = "pagehost_discard";
     fn give_back() -> i32 = "pagehost_give_back";
     fn sleep(on: i32) -> i32 = "pagehost_sleep";
+    fn unused(ms: u32) -> i32 = "pagehost_unused";
 }
 
 pub const SLEEP: u32 = 11
@@ -13,6 +14,14 @@ priv const QUIET: u64 = 2_000_000_000
 
 /// `due` is when to tidy up, 0 when that's done.
 pub struct Rest { asleep: bool = false, due: u64 = 0 }
+
+/// An engine that waits for its first page sleeps too, once it's through with starting.
+pub fn Rest.at_start() -> Rest needs { Memory } {
+    if Memory.unused(300) == 0 { return Rest {} }
+    let _ = Memory.give_back()
+    let _ = Memory.sleep(1)
+    Rest { asleep: true }
+}
 
 /// Waking comes before anything else a request does. A page that is asleep stays so when it's only asked to sleep.
 pub fn Rest.wake(mut r: Rest, mut p: web.Page, op: u32) needs { Memory } {

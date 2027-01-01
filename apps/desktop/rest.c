@@ -18,6 +18,18 @@ int pagehost_give_back(void) {
     return ok;
 }
 
+// Whether no request comes in for `ms`, as with an engine that was started ahead of time.
+int pagehost_unused(unsigned ms) {
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    ULONGLONG until = GetTickCount64() + ms;
+    for (;;) {
+        DWORD waiting = 0;
+        if (!PeekNamedPipe(in, NULL, 0, NULL, &waiting, NULL) || waiting > 0) return 0;
+        if (GetTickCount64() >= until) return 1;
+        Sleep(5);
+    }
+}
+
 // A sleeping page is the first whose memory goes, and runs on the slow cores.
 int pagehost_sleep(int on) {
     MEMORY_PRIORITY_INFORMATION memory = { on ? MEMORY_PRIORITY_VERY_LOW : MEMORY_PRIORITY_NORMAL };

@@ -3,11 +3,11 @@ namespace fonts
 
 priv const AWAY: u64 = 0x8000_0000_0000_0000
 
-/// Drop the bytes of files for which `again` says that they can be read again. Everything measured and laid
+/// Drop the bytes of the files in `known`, which can be read again. Everything measured and laid
 /// out stays, but nothing may ask for a glyph until `add_file` has brought back every file in `away`.
-pub fn FontDb.rest(mut db: FontDb, again: (str) -> bool) {
+pub fn FontDb.rest(mut db: FontDb, known: Set<str>) {
     for i in 0..db.files.len() {
-        if db.files[i].web || db.files[i].data.is_empty() || !again(db.files[i].path) { continue }
+        if db.files[i].web || db.files[i].data.is_empty() || !known.contains_str(db.files[i].path) { continue }
         db.files[i].size = db.files[i].data.len()
         db.files[i].data = []
         db.files[i].stamp |= AWAY

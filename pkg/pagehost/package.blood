@@ -2,7 +2,7 @@
 Package {
     name: "pagehost"
     entry: "pagehost.main"
-    ffi: Ffi { symbols: ["blood_windows_chain", "pagehost_go_first", "pagehost_discard", "pagehost_give_back", "pagehost_sleep"] }
+    ffi: Ffi { symbols: ["blood_windows_chain", "pagehost_go_first", "pagehost_discard", "pagehost_give_back", "pagehost_sleep", "pagehost_unused"] }
     deps: [
         Dep { name: "engine" }, Dep { name: "base" }, Dep { name: "net" }
         Dep { name: "raster" }, Dep { name: "dom" }, Dep { name: "css" }

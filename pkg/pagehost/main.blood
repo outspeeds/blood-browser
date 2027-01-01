@@ -194,7 +194,7 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio, Memory } fails { s
     let p = web.Page.open(move io, web.PageOptions { scripts: true, visuals: true, observe_wait: true })
     defer p.close()
     let d = Drawing { last: nothing(), stale: false, gap_ns: SHORTEST_GAP, next_ns: 0, opened_ns: 0 }
-    let rest = Rest {}
+    let rest = Rest.at_start()
     loop {
         let b = receive(32)?
         if b.len() != 32 { return 0 }
