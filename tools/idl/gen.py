@@ -53,7 +53,7 @@ class BadFn(Exception):
 class Gen:
     def __init__(self, root):
         self.root = root
-        self.web = os.path.join(root, 'pkg/engine/web')
+        self.web = os.path.join(root, 'pkg', 'engine', 'web')
         self.m = Model(os.path.join(root, 'tools/idl'))
         paths = sorted(os.path.join(self.web, f) for f in os.listdir(self.web) if f.endswith('.blood') and not f.startswith('gen_') and not f.endswith('_tests.blood'))
         fns, structs, self.words = scan_hand(paths)

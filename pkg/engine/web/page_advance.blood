@@ -100,7 +100,7 @@ priv fn answers_due(h: Host) -> bool {
 /// on the way has its time from there on: what counts is how long the document that is shown has been there.
 priv fn advance(mut p: Page, ms: u64, until: u64) fails { LoadError } {
     loaded_by(mut p, until)?
-    if !p.host.o.scripts || p.host.unsettled { return }
+    if !p.host.o.scripts || p.host.unsettled || live(p.host) { return }
     let limit = std.num.min(until, deadline_in(p.host.o.settle_ms))
     let whole = std.num.min(ms, 600_000) * 1_000_000
     let left = whole

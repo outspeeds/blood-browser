@@ -1,0 +1,74 @@
+namespace web
+
+test "a button's command reaches its target as a CommandEvent, for commands of the page's own too" {
+    let p = input_page("<button id=a commandfor=t command=--spin>a</button><button id=b commandfor=d command=show-modal>b</button><div id=t></div><dialog id=d></dialog>")?
+    defer p.close()
+    assert p.evaluate("var seen=[]; for (const e of [t,d]) e.addEventListener('command', e => seen.push(e instanceof CommandEvent, e.command, e.source.id, e.cancelable, e.bubbles)); a.click(); seen.join()")? == "\"true,--spin,a,true,false\""
+    assert p.evaluate("b.click(); d.open && seen[6]")? == "\"show-modal\""
+    assert p.evaluate("d.close(); d.addEventListener('command', e => e.preventDefault()); b.click(); d.open")? == "false"
+    assert p.evaluate("var e=new CommandEvent('x',{command:'c',source:a}); [e.command,e.source===a,new CommandEvent('y').source].join()")? == "\"c,true,\""
+}
+
+test "a policy against inline styles leaves styles written through the style object and copies alone" {
+    let p = input_page("")?
+    defer p.close()
+    let _ = p.set_content("<!doctype html><head><meta http-equiv=Content-Security-Policy content=\"style-src 'self'\"></head><body><p id=parsed style='display:none'>x</p><template id=t><p style='display:none'>x</p></template></body>", "https://events.test/")
+    let _ = try p.wait(.Load, 1000)
+    let _ = p.evaluate("""
+    var C=e=>getComputedStyle(e).display, put=e=>{ document.body.append(e); return C(e) }, made=()=>document.createElement('p');
+    1
+    """)?
+    assert p.evaluate("var a=made(); a.style.display='none'; var in1=put(a), in2=put(a.cloneNode(true)); a.remove(); [in1,in2,put(a)].join()")? == "\"none,none,none\""
+    assert p.evaluate("var w=document.createElement('div'), g=made(); g.style.cssText='display:none'; w.append(g); put(w); C(g)")? == "\"none\""
+    assert p.evaluate("[put(t.content.cloneNode(true).firstChild), put(document.importNode(t.content,true).firstChild)].join()")? == "\"none,none\""
+    // What a page's markup or an attribute says is still refused.
+    assert p.evaluate("var s=made(); s.setAttribute('style','display:none'); var h=document.createElement('div'); h.innerHTML='<p style=\"display:none\">x</p>'; [C(parsed),put(s),put(h.firstChild)].join()")? == "\"block,block,block\""
+    assert p.evaluate("a.setAttribute('style','display:none'); C(a)")? == "\"block\""
+}
+
+test "a style element in a document without a window has a sheet that parses rules" {
+    let p = input_page("<p id=p>x</p>")?
+    defer p.close()
+    assert p.evaluate("var d=document.implementation.createHTMLDocument(''), s=d.createElement('style'); d.head.append(s); var h=s.sheet; h.insertRule('p{display:none}',0); [h.cssRules.length, h.cssRules[0] instanceof CSSStyleRule, h.cssRules[0].cssText, s.sheet===h, getComputedStyle(p).display].join('|')")? == "\"1|true|p { display: none; }|true|block\""
+    assert p.evaluate("s.textContent='a{} b{}'; [s.sheet.cssRules.length, d.createElement('style').sheet].join('|')")? == "\"2|\""
+    assert p.evaluate("new DOMParser().parseFromString('<style>i{color:red}</style>','text/html').querySelector('style').sheet.cssRules[0].selectorText")? == "\"i\""
+}
+
+test "a blank frame needs no leave from a frame policy" {
+    let p = input_page("")?
+    defer p.close()
+    let _ = p.set_content("<!doctype html><head><meta http-equiv=Content-Security-Policy content=\"frame-src https://frames.test\"></head><body></body>", "https://events.test/")
+    let _ = try p.wait(.Load, 1000)
+    assert p.evaluate("var f=document.createElement('iframe'); f.src='about:blank'; document.body.append(f); f.contentDocument!==null && f.contentWindow.location.href")? == "\"about:blank\""
+}
+
+/// A script that never returns, and a timer after it. Whether the timer ran, and whether the page was stopped.
+priv fn after_endless(settle_ms: u64, limit_ms: u64) -> (str, bool) fails { LoadError, ScriptError, std.sys.IoError } {
+    let p = Page.open(net.Handle.offline()?, PageOptions { visuals: false, scripts: true, settle_ms })
+    defer p.close()
+    let _ = p.set_content("<!doctype html><script>var n=0; setInterval(()=>n++,10); setTimeout(()=>{ for(;;); },1)</script>", "https://events.test/")
+    let until = deadline_in(limit_ms)
+    while now() < until { let _ = p.pump(until) }
+    let out = (p.evaluate("n>0")?, p.host.unsettled)
+    move out
+}
+
+test "one endless task ends a page that somebody waits for, not one that a person uses" {
+    assert after_endless(300, 800)? == ("false", true)
+    assert after_endless(0, LIVE_TASK_MS + 2000)? == ("true", false)
+}
+
+test "the console names objects that aren't ordinary ones" {
+    let p = input_page("")?
+    defer p.close()
+    let _ = p.evaluate("console.log(Promise.resolve(1), new Map, document.body, [new Set])")?
+    assert p.host.platform.output[0].text == "Promise Map HTMLBodyElement [Set]"
+}
+
+test "a script for every document runs before the page's own" {
+    let p = input_page("")?
+    defer p.close()
+    p.host.run_first("var early = typeof late")
+    let _ = p.set_content("<script>var late = early</script>", "https://events.test/")
+    assert p.evaluate("late")? == "\"undefined\""
+}

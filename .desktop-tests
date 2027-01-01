@@ -1,9 +1,8 @@
-pkg/layout/precision_tests.blood
-pkg/layout/closing_mark_tests.blood
-pkg/fonts/field_metrics_tests.blood
-pkg/css/append_rules_tests.blood
 pkg/css/shadow_tests.blood
-pkg/css/sheet_tests.blood
 pkg/css/invalidate_tests.blood
+pkg/css/sharing_tests.blood
 pkg/engine/web/css_sheets_perf_tests.blood
 pkg/engine/web/sheet_sync_tests.blood
+pkg/engine/web/webapi_tests.blood
+pkg/engine/web/settle_tests.blood
+pkg/engine/web/csp_nonce_tests.blood
