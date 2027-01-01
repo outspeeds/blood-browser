@@ -166,3 +166,15 @@ test "a large heap grows by a quarter" {
     grow_words(mut rt, missing)
     assert rt.heap.cap() > before && rt.heap.cap() <= before * 3 / 2
 }
+
+test "a limit that is hit while a text is being written leaves an error that can be read" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let _ = rt.eval_script("globalThis.t='1a'.repeat(2e6);globalThis.rows=Array(1e6).fill({a:1,b:'x'});1", "make")?
+    for source in ["t.replace(/[0-9]+/g,'xy')", "t.replace(/([0-9])a/g,'x')", "JSON.stringify(rows)"] {
+        rt.set_deadline(std.perf.now_ns() + 3_000_000)
+        let got = try rt.eval_script(source, "write")
+        if got is .Err(e) { assert rt.format_uncaught(e.v).contains("timed out") }
+        rt.set_deadline(0)
+    }
+}
