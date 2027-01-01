@@ -1,0 +1,79 @@
+namespace net
+
+priv const SAMPLE: str = r#"[Adblock Plus 2.0]
+! a comment
+||ads.test^
+||third.test^$third-party
+||cdn.test/banner/*.js$script
+/track/pixel.$image,domain=news.test|~quiet.news.test
+@@||ads.test/allowed.js$script
+@@||calm.test^$generichide
+@@||trusted.test^$document
+|https://start.test/x|
+-popunder.
+||important.test^$important
+@@||important.test/ok^
+||gone.test^$popup
+||odd.test^$rewrite=abp-resource:blank-js
+/ad[0-9]+/$script
+||bad.test^
+||bad.test^$badfilter
+$third-party,script,domain=strict.test
+##.ad-box
+###top-ad
+##a[href^="https://ads.test"]
+##.maybe > .inner
+news.test##.own-ad
+~calm.test,other.test##.for-other
+news.test#@#.maybe > .inner
+google.*##.g-ad
+#@#.never
+##.never
+news.test#?#div:-abp-has(.x)
+"#
+
+priv fn said(f: [u8], url: str, top: str, kind: u32) -> Verdict { filter_verdict(f, filter_ask(std.url.parse(url) ?? return .Pass, top, kind)) }
+
+test "request rules: hosts, paths, types, sites and exceptions" {
+    let (bytes, count) = compile_filters([SAMPLE])
+    let f = bytes.view_of()
+    assert filter_ok(f) && !filter_ok(f[0..f.len() - 1]) && !filter_ok([])
+    assert count.hosts == 2
+    assert said(f, "https://ads.test/a.js", "news.test", T_SCRIPT) == .Block
+    assert said(f, "https://x.Ads.test/", "news.test", T_IMAGE) == .Block
+    assert said(f, "https://badads.test/", "news.test", T_IMAGE) == .Pass
+    assert said(f, "https://ads.test.evil/", "news.test", T_IMAGE) == .Pass
+    assert said(f, "https://ads.test/allowed.js?x=1", "news.test", T_SCRIPT) == .Allow
+    assert said(f, "https://ads.test/allowed.js", "news.test", T_IMAGE) == .Block
+    assert said(f, "https://third.test/", "news.test", T_IMAGE) == .Block
+    assert said(f, "https://a.third.test/", "third.test", T_IMAGE) == .Pass
+    assert said(f, "https://cdn.test/banner/a/b.js", "news.test", T_SCRIPT) == .Block
+    assert said(f, "https://cdn.test/banner/a/b.js", "news.test", T_STYLE) == .Pass
+    assert said(f, "https://cdn.test/other/b.js", "news.test", T_SCRIPT) == .Pass
+    assert said(f, "https://i.test/track/pixel.gif", "www.news.test", T_IMAGE) == .Block
+    assert said(f, "https://i.test/track/pixel.gif", "quiet.news.test", T_IMAGE) == .Pass
+    assert said(f, "https://i.test/track/pixel.gif", "else.test", T_IMAGE) == .Pass
+    assert said(f, "https://start.test/x", "news.test", T_XHR) == .Block
+    assert said(f, "https://start.test/xy", "news.test", T_XHR) == .Pass
+    assert said(f, "https://i.test/a-popunder.js", "news.test", T_SCRIPT) == .Block
+    assert said(f, "https://important.test/ok", "news.test", T_SCRIPT) == .Block
+    assert said(f, "https://gone.test/", "news.test", T_SCRIPT) == .Pass
+    assert said(f, "https://odd.test/", "news.test", T_SCRIPT) == .Pass
+    assert said(f, "https://i.test/ad12/", "news.test", T_SCRIPT) == .Pass
+    assert said(f, "https://bad.test/", "news.test", T_SCRIPT) == .Pass
+    assert said(f, "https://any.test/q", "strict.test", T_SCRIPT) == .Block
+}
+
+test "hiding rules by name, by site and with exceptions" {
+    let (bytes, _) = compile_filters([SAMPLE])
+    let f = bytes.view_of()
+    assert filter_hides(f, "www.news.test", true) == [".own-ad", r#"a[href^="https://ads.test"]"#]
+    assert filter_hides(f, "www.news.test", false) == [".own-ad"]
+    assert filter_hides(f, "other.test", false) == [".for-other"]
+    assert filter_hides(f, "www.google.co.uk", false) == [".g-ad"]
+    assert filter_named(f, "a.test", [".ad-box", "#top-ad", ".maybe", ".never", ".plain"]) == [".ad-box", "#top-ad", ".maybe > .inner"]
+    assert filter_named(f, "news.test", [".maybe"]).is_empty()
+    let calm = std.url.parse("https://calm.test/a") ?? return
+    let trusted = std.url.parse("https://trusted.test/") ?? return
+    assert filter_page(f, calm) == T_GENERIC_HIDE && filter_page(f, trusted) == T_PAGE
+}

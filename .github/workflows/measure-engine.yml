@@ -1,0 +1,55 @@
+# Temporary: can an engine build reuse the last one?
+name: Measure engine build
+on:
+  push:
+    branches: [work/build]
+    paths: ['.github/workflows/measure-engine.yml']
+permissions:
+  contents: read
+concurrency:
+  group: measure-engine-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld gcc-mingw-w64-x86-64 time zstd
+          packaging/ci/provision-compiler-memory.sh
+          version=$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood)
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood-install.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
+          echo "56f2d69efbca86a911f67daf073b426152a68a7cae29757f5aa83f20b8008a10  $RUNNER_TEMP/blood-install.sh" | sha256sum -c -
+          sh "$RUNNER_TEMP/blood-install.sh" --version "$version"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Small program
+        run: |
+          export BLOOD_CC=$PWD/apps/desktop/cc-windows.sh CC_LOG=$RUNNER_TEMP/small.log
+          cd "$RUNNER_TEMP" && blood new hello && cd hello && find . -type f | head
+          blood --self-profile build --target x86_64-pc-windows-msvc -o hello.exe 2>&1 | tail -n 40 || true
+          ls -l; cat "$CC_LOG" | cut -c1-1600 | head -60
+      - name: Engine
+        run: |
+          export BLOOD_CC=$PWD/apps/desktop/cc-windows.sh CC_LOG=$RUNNER_TEMP/engine.log
+          blood pkg fetch
+          t=$RUNNER_TEMP
+          run() {
+            echo "### $1"; shift; : >"$CC_LOG"
+            /usr/bin/time -f "### %e s, %U user, %S sys, %P, %M KB, %F major faults, exit %x" "$@" 2>&1 | tail -n 50 || true
+            echo "compiled $(grep -c ' -c ' "$CC_LOG")"; grep -v ' -c ' "$CC_LOG" | cut -c1-1500 | head -8
+          }
+          size() { du -sh .blood "$HOME/.cache" 2>/dev/null; du -h -d 3 .blood | sort -h | tail -6; }
+          exe() { run "$1" apps/desktop/leave-room.sh blood --self-profile build pagehost.main --target x86_64-pc-windows-msvc -o "$t/$1.exe"; ls -l "$t/$1.exe"; }
+          exe full; size
+          exe again
+          sed -i 's/t == "number" || t == "range" }/t == "number" || t == "range" || t == "measure" }/' pkg/engine/web/html_temporal.blood
+          exe small; size
+          tar -cf - .blood | zstd -T0 -3 | wc -c
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: measured-engines, path: '${{ runner.temp }}/*.exe', retention-days: 1 }

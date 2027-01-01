@@ -27,10 +27,12 @@ while IFS= read -r line; do
     'native-src: '*) src=${line#native-src: }; src=${src%% *}; "$CC" -c $flags -fms-omit-default-lib "$src" -o "$obj/native-${src##*/}.o";;
   esac
 done < MANIFEST.txt
+"$root/apps/desktop/compile-c.sh" "$obj"
 "$trip-gcc" -c "$root/packaging/windows/stack-probe.S" -o "$obj/stack-probe.o"
 "$trip-gcc" -O2 -c "$root/packaging/windows/roots.c" -o "$obj/roots.o"
 "$trip-gcc" -c "$root/packaging/windows/fltused.c" -o "$obj/fltused.o"
 "$trip-gcc" -O2 -c "$root/apps/desktop/priority.c" -o "$obj/priority.o"
+for c in sandbox sandbox_probe; do "$trip-gcc" -O2 -c "$root/apps/desktop/$c.c" -o "$obj/$c.o"; done
 "$CC" --target=x86_64-w64-windows-gnu -fuse-ld=lld -O3 -Wl,--stack,8388608 -Wl,-Xlink=-force:multipleres -static -o "$out" \
   "$obj"/*.o blood0.res -L"$gcc_dir" -L"$syslib" \
   -lmingw32 -lgcc -lmingwex -lsynchronization -lbcrypt -lws2_32 -lcrypt32 -ladvapi32 -lucrt -lmsvcrt -lkernel32
