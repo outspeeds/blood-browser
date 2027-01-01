@@ -33,6 +33,9 @@ pub struct Easel {
     worked_ns: u64 = 0
     share_ns: u64 = 0
     was_loading: bool = false
+    /// What only shows once the page is laid out was not looked for the last time, and when that may be.
+    behind: bool = false
+    look_ns: u64 = 0
     /// Where the caret is drawn on the page, if it is, and the part it's in or `web.NO_SLOT`.
     caret: Option<base.Rect> = .None
     caret_part: u32 = web.NO_SLOT
@@ -102,7 +105,7 @@ fn Easel.update(mut v: Easel, mut p: web.Page, mut hand: Hand, r: Request, ran: 
     if r.op == REDRAW { v.board.forget(); v.prints.clear() }
     if r.op == HOVER { v.next_ns = std.num.min(v.next_ns, now + 2 * SHORTEST_GAP) }
     let blinks = hand.blinks()
-    if ran || r.op != IDLE || blinks { v.dirty = true }
+    if ran || r.op != IDLE || blinks || v.behind && now >= v.look_ns { v.dirty = true }
     let asked = !v.ready || !(r.op is IDLE | HOVER | SCROLL_TO)
     let due = asked || blinks || now >= v.next_ns
     let moved = (p.host.view.scroll.y * r.scale).round().to_i32() != v.y
@@ -110,6 +113,13 @@ fn Easel.update(mut v: Easel, mut p: web.Page, mut hand: Hand, r: Request, ran: 
     let redo = false
     if v.dirty && (due || moved || r.op == SCROLL_TO) {
         v.dirty = !due
+        v.behind = now < v.look_ns
+        if !v.behind {
+            // Asks for the pictures and fonts that are near the view by now, and tells frames their size.
+            let _ = p.present()
+            let done = std.perf.now_ns()
+            v.look_ns = done + std.num.max(16 * MS, 3 * (done - now))
+        }
         let size = p.host.view.size
         let _ = p.screenshot_clip(web.ShotOptions { clip: .Some(base.Rect { x: p.host.view.scroll.x, y: p.host.view.scroll.y, w: size.w, h: size.h }) })?
         let looks = p.looks()
