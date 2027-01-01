@@ -119,6 +119,16 @@ priv fn win_weight_rank(want: f32, lo: f32, hi: f32) -> f32 {
     want - hi + (if want >= 400.0 { 0.01 } else { 0.0 })
 }
 
+/// DirectWrite takes a font's heights from OS/2's Windows fields, unless the font asks for its typographic ones.
+/// What the lines of `hhea` are higher than that is the gap between lines.
+priv fn win_heights(mut m: UnitMetrics, above: i32, below: i32) {
+    if above == 0 && below == 0 { return }
+    let line = m.ascent - m.descent + m.line_gap
+    m.ascent = above
+    m.descent = 0 - below
+    m.line_gap = if line > above + below { line - above - below } else { 0 }
+}
+
 priv fn math_symbol(ch: u32) -> bool {
     (ch >= 0x2190 && ch <= 0x23FF) || (ch >= 0x25A0 && ch <= 0x25FF) || (ch >= 0x27C0 && ch <= 0x27FF) ||
     (ch >= 0x2900 && ch <= 0x2AFF) || (ch >= 0x1D400 && ch <= 0x1D7FF)

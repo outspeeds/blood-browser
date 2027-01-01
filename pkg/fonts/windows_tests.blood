@@ -77,3 +77,12 @@ test "a keycap leaves the page's font for the colour one, a digit stays" {
     assert db.info(db.emoji_in(page,'2',["Page"],true,.Normal)).color
     assert db.emoji_in(page,0x2764,["Page"],true,.Normal) == page
 }
+
+test "heights on Windows are OS/2's, and hhea's surplus is the gap" {
+    let m = UnitMetrics { ascent:966,descent:-313 }
+    win_heights(mut m,966,220)
+    assert m.ascent == 966 && m.descent == -220 && m.line_gap == 93
+    let tall = UnitMetrics { ascent:1900,descent:-500 }
+    win_heights(mut tall,1946,512)
+    assert tall.ascent == 1946 && tall.descent == -512 && tall.line_gap == 0
+}
