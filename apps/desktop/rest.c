@@ -12,8 +12,9 @@ void pagehost_discard(unsigned long long *at, size_t n) {
 
 // Gives back what the allocator keeps for later.
 int pagehost_give_back(void) {
-    HEAP_OPTIMIZE_RESOURCES_INFORMATION all = { HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, 0 };
-    int ok = HeapSetInformation(NULL, HeapOptimizeResources, &all, sizeof all) != 0;
+    // HeapOptimizeResources, which the headers of the cross compiler don't know yet: a version and flags.
+    struct { DWORD version, flags; } all = { 1, 0 };
+    int ok = HeapSetInformation(NULL, (HEAP_INFORMATION_CLASS)3, &all, sizeof all) != 0;
     HeapCompact(GetProcessHeap(), 0);
     return ok;
 }
