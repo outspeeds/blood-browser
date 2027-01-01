@@ -295,6 +295,54 @@ pub fn Engine.append_rules(mut e: Engine, cascade_index: u32, move new_rules: Ve
     e.sheets_only = true
 }
 
+/// The author sheets that are indexed, in order: the edition of each and the tree it is for.
+pub fn Engine.installed(e: Engine) -> Vec<(u64, u32)> { [(o.edition, o.tree.ix) for o in e.outlines] }
+
+/// The place among the author sheets of the one that holds the rules of this edition.
+pub fn Engine.holder_of(e: Engine, edition: u64) -> Option<u32> {
+    for i in 0..e.outlines.len() {
+        if e.outlines[i].edition == edition && e.sheets[e.author_start.to_u64()+i].same == OWN_RULES { return .Some(i.to_u32()) }
+    }
+    .None
+}
+
+/// Whether `append_sheet` can take a sheet: it says nothing that holds beyond the elements it matches, but for animations.
+pub fn Sheet.is_appendable(sh: Sheet) -> bool {
+    if !sh.layers.is_empty() { return false }
+    for at in sh.at_rules { if !(at.name is "keyframes" | "-webkit-keyframes" | "media" | "supports" | "container") || at.layer_name != "" { return false } }
+    for rule in sh.rules { if rule.layer_name != "" { return false } }
+    true
+}
+
+/// Index one more author sheet, after all the others, without indexing those again: a component with a shadow tree
+/// of its own brings one each time. For a tree that has no later ones, when `can_append_rules` says so. Its place.
+pub fn Engine.append_sheet(mut e: Engine, move sh: Sheet) -> u32 {
+    let i = e.sheets.len().to_u32()
+    e.sheets.push(move sh)
+    let from = holder(e.sheets,i,e.author_start)
+    let o = outline(e.sheets[i],e.sheets[from])
+    note_outline(mut e,o)
+    if o.edition == 0 { e.nameless += 1 }
+    e.print_names.push(if o.edition == 0 { NAMELESS + e.nameless } else { NAMED + o.edition })
+    e.outlines.push(move o)
+    let queries: Map<str, bool> = Map.new()
+    let features: Map<str, bool> = Map.new()
+    let held = e.sheets[from]
+    for at in held.at_rules { if at.name is "keyframes" | "-webkit-keyframes" { e.has_keyframes = true; e.frames.clear() } }
+    for j in 0..held.rules.len() {
+        let rule = held.rules[j]
+        let active = true
+        for cond in rule.conditions {
+            if cond.0 == "media" && !query_active(mut queries, e.media, cond.1, false) { active = false; break }
+            if cond.0 == "supports" && !query_active(mut features, e.media, cond.1, true) { active = false; break }
+        }
+        if active { index_rule(mut e, rule, 2, i, j.to_u32(), j.to_u32(), std.u32.MAX) }
+    }
+    e.dirty = true
+    e.sheets_only = true
+    i - e.author_start
+}
+
 /// User preference sheets sit between UA and author for normal declarations.
 /// Importance reverses those origins. Replacing one group preserves the others.
 pub fn Engine.set_user_sheets(mut e: Engine, move sheets: Vec<Sheet>) {
