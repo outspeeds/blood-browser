@@ -13,12 +13,26 @@
 __declspec(dllimport) void *__stdcall VirtualAlloc(void *, size_t, unsigned long, unsigned long);
 __declspec(dllimport) int __stdcall VirtualProtect(void *, size_t, unsigned long, unsigned long *);
 __declspec(dllimport) int __stdcall VirtualFree(void *, size_t, unsigned long);
+__declspec(dllimport) void *__stdcall GetCurrentProcess(void);
+__declspec(dllimport) void *__stdcall GetCurrentThread(void);
+__declspec(dllimport) int __stdcall SetThreadInformation(void *, int, void *, unsigned long);
+__declspec(dllimport) int __stdcall FlushInstructionCache(void *, const void *, size_t);
+__declspec(dllimport) unsigned char __stdcall RtlAddFunctionTable(void *, unsigned long, uint64_t);
+__declspec(dllimport) unsigned char __stdcall RtlDeleteFunctionTable(void *);
 enum { PROT_READ = 1, PROT_WRITE = 2, PROT_EXEC = 4, MAP_PRIVATE = 0, MAP_ANONYMOUS = 0, _SC_PAGESIZE = 0 };
 #define MAP_FAILED NULL
 static long sysconf(int name) { (void)name; return 4096; } // x64 Windows always uses 4 KiB pages
 static void *mmap(void *at, size_t n, int prot, int flags, int fd, long off) { return VirtualAlloc(at, n, 0x3000, 0x04); }
-static int mprotect(void *p, size_t n, int prot) { unsigned long old; return VirtualProtect(p, n, 0x20, &old) ? 0 : -1; }
 static int munmap(void *p, size_t n) { return p && VirtualFree(p, 0, 0x8000) ? 0 : -1; }
+// A locked process forbids new executable memory. Where its policy lets threads opt out, this thread does, for
+// this one call. Without a policy, or with one that is final, the request changes nothing.
+static int mprotect(void *p, size_t n, int prot) {
+    unsigned long old, allow = 1, forbid = 0;
+    int out = SetThreadInformation(GetCurrentThread(), 2 /* ThreadDynamicCodePolicy */, &allow, sizeof allow);
+    int ok = VirtualProtect(p, n, 0x20, &old);
+    if (out) SetThreadInformation(GetCurrentThread(), 2, &forbid, sizeof forbid);
+    return ok ? 0 : -1;
+}
 #else
 #include <sys/mman.h>
 #include <unistd.h>
@@ -267,6 +281,49 @@ int32_t bb_kernel_permitted(void) {
     int ok = p && mprotect(p, PAGE, PROT_READ | PROT_EXEC) == 0;
     munmap(p, PAGE);
     return ok;
+}
+
+#ifdef _WIN64
+// How to unwind a nested kernel, at the end of its page: the function table's entry, then the prologue backwards.
+// The other kernels never move the stack pointer, and Windows unwinds those without a table.
+enum { UNWIND = PAGE - 32 };
+static void describe_frame(uint8_t *page, size_t len) {
+    static const uint8_t prologue[20] = {
+        1, 18, 7, 0,            // version, size, steps, no frame pointer
+        18, 2 | 12 << 4,        // sub rsp, 104
+        14, 15 << 4, 12, 14 << 4, 10, 13 << 4, 8, 12 << 4, 6, 5 << 4, 5, 3 << 4, 0, 0, // push r15 ... rbx
+    };
+    const uint32_t entry[3] = { 0, (uint32_t)len, UNWIND + 12 };
+    memcpy(page + UNWIND, entry, sizeof entry);
+    memcpy(page + UNWIND + 12, prologue, sizeof prologue);
+}
+#endif
+
+// Never request write and execute together. A published page is
+// immutable and has no writable alias. Policy failure is a normal miss.
+static void *publish(const Assembler *a, int framed) {
+#ifdef _WIN64
+    if (framed && a->len > UNWIND) return NULL;
+#endif
+    void *p = mmap(NULL, PAGE, PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return NULL;
+    if (!p) { munmap(p, PAGE); return NULL; }
+    memcpy(p, a->bytes, a->len);
+#ifdef _WIN64
+    if (framed) describe_frame(p, a->len);
+#endif
+    if (mprotect(p, PAGE, PROT_READ | PROT_EXEC)) {
+        munmap(p, PAGE);
+        return NULL;
+    }
+#ifdef _WIN64
+    FlushInstructionCache(GetCurrentProcess(), p, PAGE);
+    if (framed && !RtlAddFunctionTable((uint8_t *)p + UNWIND, 1, (uint64_t)p)) {
+        munmap(p, PAGE);
+        return NULL;
+    }
+#endif
+    return p;
 }
 
 // A flow is a longer SSA expression with one optional filter, never
@@ -1749,32 +1806,26 @@ static void *build_nested_impl(const uint32_t *ops, size_t count, int allow_avx2
     byte(&a, 0x44); byte(&a, 0x89); byte(&a, 0x6f); byte(&a, 8); // mov [rdi+8], r13d
     // Epilogue ok
     if (use_avx2) { byte(&a, 0xc5); byte(&a, 0xf8); byte(&a, 0x77); } // vzeroupper
+    byte(&a, 0xb8); word(&a, 1); // the result first: unwinders know add, pops and ret as an epilogue
     byte(&a, 0x48); byte(&a, 0x83); byte(&a, 0xc4); byte(&a, 104); // add rsp, 104
     byte(&a, 0x41); byte(&a, 0x5f); byte(&a, 0x41); byte(&a, 0x5e);
     byte(&a, 0x41); byte(&a, 0x5d); byte(&a, 0x41); byte(&a, 0x5c);
     byte(&a, 0x5d); byte(&a, 0x5b);
-    byte(&a, 0xb8); word(&a, 1); byte(&a, 0xc3);
+    byte(&a, 0xc3);
     if (a.overflow || a.len >= PAGE - 24) return NULL;
     for (size_t i = 0; i < a.count; ++i) {
         if (!patch_rel32(&a, a.exits[i], a.len)) return NULL;
     }
     // Epilogue exit
     if (use_avx2) { byte(&a, 0xc5); byte(&a, 0xf8); byte(&a, 0x77); } // vzeroupper
+    byte(&a, 0x31); byte(&a, 0xc0);
     byte(&a, 0x48); byte(&a, 0x83); byte(&a, 0xc4); byte(&a, 104); // add rsp, 104
     byte(&a, 0x41); byte(&a, 0x5f); byte(&a, 0x41); byte(&a, 0x5e);
     byte(&a, 0x41); byte(&a, 0x5d); byte(&a, 0x41); byte(&a, 0x5c);
     byte(&a, 0x5d); byte(&a, 0x5b);
-    byte(&a, 0x31); byte(&a, 0xc0); byte(&a, 0xc3);
+    byte(&a, 0xc3);
     if (a.overflow) return NULL;
-    void *p = mmap(NULL, PAGE, PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (p == MAP_FAILED) return NULL;
-    if (!p) { munmap(p, PAGE); return NULL; }
-    memcpy(p, a.bytes, a.len);
-    if (mprotect(p, PAGE, PROT_READ | PROT_EXEC)) {
-        munmap(p, PAGE);
-        return NULL;
-    }
-    return p;
+    return publish(&a, 1);
 }
 
 static void *build_nested(const uint32_t *ops, size_t count) {
@@ -1845,17 +1896,7 @@ void *bb_kernel_build(const uint32_t *ops, size_t count, uint32_t mode) {
     }
     byte(&a, 0x31); byte(&a, 0xc0); byte(&a, 0xc3); // xor eax,eax; ret
     if (a.overflow) return NULL;
-    // Never request write and execute together. A published page is
-    // immutable and has no writable alias. Policy failure is a normal miss.
-    void *p = mmap(NULL, PAGE, PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (p == MAP_FAILED) return NULL;
-    if (!p) { munmap(p, PAGE); return NULL; }
-    memcpy(p, a.bytes, a.len);
-    if (mprotect(p, PAGE, PROT_READ | PROT_EXEC)) {
-        munmap(p, PAGE);
-        return NULL;
-    }
-    return p;
+    return publish(&a, 0);
 }
 
 int32_t bb_kernel_run(void *p, uint64_t *data, size_t size, uint32_t n, uint32_t offset) {
@@ -1863,7 +1904,13 @@ int32_t bb_kernel_run(void *p, uint64_t *data, size_t size, uint32_t n, uint32_t
     return ((int32_t (__attribute__((sysv_abi)) *)(uint64_t *, uint64_t *, uint32_t))p)(data, data + HEADER + offset, n);
 }
 
-void bb_kernel_free(void *p) { if (p) munmap(p, PAGE); }
+void bb_kernel_free(void *p) {
+    if (!p) return;
+#ifdef _WIN64
+    RtlDeleteFunctionTable((uint8_t *)p + UNWIND); // finds nothing for a kernel without a frame
+#endif
+    munmap(p, PAGE);
+}
 #else
 int32_t bb_kernel_supported(void) { return 0; }
 int32_t bb_kernel_permitted(void) { return 0; }

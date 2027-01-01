@@ -1,0 +1,48 @@
+/// Machine code for hot loops (`pkg/jsjit`). It is on unless the program gets `--no-kernels`, `BLOOD_JS_JIT=0` is
+/// set, or Windows refuses new executable memory. Then the interpreter does the same work.
+namespace pagehost
+
+pub const NO_KERNELS: str = "--no-kernels"
+
+/// Takes the switch out of the arguments, wherever it stands, and says whether kernels may run.
+pub fn kernels_wanted(mut args: Vec<str>) -> bool {
+    let wanted = true
+    let kept: Vec<str> = []
+    for a in args { if a == NO_KERNELS { wanted = false } else { kept.push(a.clone()) } }
+    args = move kept
+    wanted
+}
+
+/// Runs `body` with a mailbox to a thread of its own, the only one that holds native code. `body` takes the
+/// mailbox for its page. There is one such thread in a process, and it sleeps when no loop is hot.
+pub fn with_kernels<R>(wanted: bool, body: (mut Option<jsjit.Port>) -> R) -> R
+    needs { jsjit.Native, std.tasks.Tasks, std.sys.Env, std.sys.Stdio } {
+    let mode = if wanted { std.sys.Env.var("BLOOD_JS_JIT") ?? "" } else { "0" }
+    let port: Option<jsjit.Port> = .None
+    if !jsjit.enabled(mode, 3) {
+        let r = body(mut port)
+        if move port is .Some(p) { p.close() }
+        return r
+    }
+    let (jobs, back, mine) = jsjit.open()
+    defer jobs.release()
+    defer back.release()
+    port = .Some(move mine)
+    scope {
+        let task = fork { jsjit.serve(jobs, back) }
+        let r = body(mut port)
+        if move port is .Some(p) { p.close() }
+        jobs.close()
+        let stats = std.tasks.Task.join_ok(move task)
+        if mode == "trace" { std.sys.Stdio.eprintln(stats.text()) }
+        r
+    }
+}
+
+test "the switch can stand anywhere and leaves the other arguments alone" {
+    let args = ["serve", "--no-kernels", "--block", "ads.txt"]
+    assert !kernels_wanted(mut args)
+    assert args == ["serve", "--block", "ads.txt"]
+    assert kernels_wanted(mut args)
+    assert args.len() == 3
+}

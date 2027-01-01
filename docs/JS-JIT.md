@@ -15,7 +15,7 @@ distinguish pages, exits, refusals, local folds and fused predicates.
 `js compile batches` is the first round trip of each new kernel, summed
 in microseconds, not just compilation. No extra output on ordinary runs.
 
-* Supported: Linux x86-64, 4 KiB pages, executable publication allowed.
+* Supported: Linux and Windows x86-64, 4 KiB pages, executable publication allowed.
   Single and multi-URL CLI jobs and both HTTP service pools use one
   assignment per job. Playwright, CDP and WebDriver use page assignments.
   A warm service may retain a network task but **not** native code between
@@ -87,7 +87,7 @@ or general improvements to built-ins.
   capabilities. No native address enters JS state, no call into JS from
   generated code, no heap pointer or property cache in native code.
   Inputs, including captured values, are read again for every batch.
-* The Linux backend in `pkg/jsjit/kernel.c` validates the whole arithmetic
+* The backend in `pkg/jsjit/kernel.c` validates the whole arithmetic
   program (at most 20 operations, or 56 for integer flows), emits only fixed instruction forms and
   resolves bounded internal jumps. No JS bytes are executed. Code is written
   once into a private non-executable mapping and published read/execute only,
@@ -121,6 +121,31 @@ or general improvements to built-ins.
   between calls or across mutations. Workloads which store every return
   or run arbitrary callbacks do not benefit from this outer optimization.
   A batch cost divided by its count isn't the latency of an isolated call.
+
+## On Windows
+
+The desktop page host (`pkg/pagehost/kernels.blood`) has the tier on. `pagehost --no-kernels serve` or
+`BLOOD_JS_JIT=0` turns it off. The generated code is the same as on Linux:
+
+* It uses the System V calling convention. Only `bb_kernel_run` calls it, through a pointer of that type, so the
+  C compiler saves what Windows expects to survive (`rsi`, `rdi`, `xmm6` to `xmm15`).
+* A page is allocated read/write with `VirtualAlloc`, filled, then changed once to execute/read. It is never
+  writable and executable, and never writable again.
+* Kernels for nested loops move the stack pointer, so their page ends with unwind information, registered with
+  `RtlAddFunctionTable` and removed before the page is freed. The others are leaf functions, which Windows
+  unwinds without any.
+
+What a locked process must allow: one thread changing a private 4 KiB page from read/write to execute/read, at
+most 64 pages at a time. Under the dynamic code policy (ACG) that takes `ProhibitDynamicCode` **with**
+`AllowThreadOptOut`: in the creation flags,
+`PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON_ALLOW_OPT_OUT` (3 << 36, not 1 << 36). The
+thread that publishes a page opts out for that one call and back in after it. Nothing else is needed: no
+writable and executable memory, no other process, no handle, no file, no change to the control flow, signing or
+shadow stack policies. Under the strict policy `bb_kernel_permitted` says no before a worker starts, and
+everything is interpreted. `tests/jsjit/check.sh` tries all three cases.
+
+Opting out is a weaker lock: code that already controls a page process could opt out as well. Keeping the
+strict policy is a fair choice where that matters more than loop speed.
 
 ## Guarded integer flows and text
 
