@@ -424,7 +424,7 @@ priv fn svg_transform_box(g: Svg, n: base.NodeId, size: base.Size, shape: Option
 }
 
 /// Where an element's own coordinates lie in its parent's.
-priv fn svg_matrix(g: Svg, n: base.NodeId, size: base.Size, q: raster.Path) -> base.Affine {
+priv fn node_matrix(g: Svg, n: base.NodeId, size: base.Size, q: raster.Path) -> base.Affine {
     if node_style(g,n) is .Some(s) {
         if n == g.root && !g.external { return base.IDENTITY }
         if g.css is .Some(st) && s.transform.len() > 0 { return box_transform(st,s,svg_transform_box(g,n,size,.Some(q))) }
@@ -473,7 +473,7 @@ priv fn add_element(g: Svg, n: base.NodeId, size: base.Size, m: base.Affine, dep
     if node_style(g,n) is .Some(s) && s.display is .None { return true }
     if tag is "svg" | "text" | "image" | "foreignObject" { return false }
     let q = svg_shape(g,n,size)
-    let at = m.mul(svg_matrix(g,n,size,q))
+    let at = m.mul(node_matrix(g,n,size,q))
     if q.pts.is_empty() {
         if tag is "g" | "a" | "symbol" | "switch" | "use" { return add_bounds(g,n,size,at,depth,mut budget,mut box) }
         return true
@@ -495,7 +495,7 @@ priv fn svg_node(mut p: Painter, mut db: fonts.FontDb, g: Svg, n: base.NodeId, o
     if tag == "defs" || svg_property(g,n,css.prop.DISPLAY,"display") == "none" || !svg_allowed(d,n) { return }
     let a = inherit(g,n,old)
     let q = svg_shape(g,n,a.size)
-    let m = svg_matrix(g,n,a.size,q)
+    let m = node_matrix(g,n,a.size,q)
     let alpha = length(svg_property(g,n,css.prop.OPACITY,"opacity"),1.0,1.0)
     if node_style(g,n) is .Some(s) {
         if s.display is .None { return }
