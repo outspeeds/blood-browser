@@ -9,6 +9,9 @@
 The Desktop engine workflow builds it for Windows x64 on every push to the `desktop` branch.
 It has had no security audit, so only open pages you trust.
 
+`pagehost prepare` does once what the first page on a PC would otherwise wait for: it makes the font index, and
+Windows checks the new program meanwhile. Run it after installing.
+
 ## The lock
 
 Every page runs in a process that can't read or write the user's files, start programs, open other processes

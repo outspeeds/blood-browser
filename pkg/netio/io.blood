@@ -487,6 +487,11 @@ priv fn Io.try_font_lock(mut io: Io, id: ReqId) -> bool needs { std.sys.Fs } {
 /// and file requests free to complete. Directory validation still runs on hits.
 priv fn Io.request_fonts(mut io: Io, id: ReqId, until: u64) needs { std.sys.Fs } {
     let index = load_profile(io.config, FONT_CACHE)
+    if index.is_empty() && io.config.index_coming && io.now < until {
+        io.font_waiters.push((id, until))
+        io.soon(std.num.min(until, io.now + 10_000_000))
+        return
+    }
     if index.is_empty() && !io.config.profile_dir.is_empty() && io.now < until {
         if !io.try_font_lock(id) {
             io.font_waiters.push((id, until))
