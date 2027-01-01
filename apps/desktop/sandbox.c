@@ -288,6 +288,8 @@ int pagehost_run_locked(const unsigned char *out, size_t out_len, const unsigned
         return failed("the block list");
     HANDLE page = start_locked(arguments(), file, block, 0);
     if (file) CloseHandle(file);
+    // For a page with pipes, Windows' hidden console process would only take up memory.
+    if (page && !out_len) FreeConsole();
     if (page) keep_index();
     return finish(page);
 }
