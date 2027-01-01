@@ -4,7 +4,7 @@ test "a page that slept has the same state and looks the same" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let p = Page.open(net.Handle.offline()?, PageOptions { width: 160.0, height: 90.0, scripts: true, visuals: true })
         defer p.close()
-        let _ = p.set_content("<!doctype html><body style='height:900px'><input id=i value=old><canvas id=c width=20 height=20></canvas><p style='color:blue'>text</p><script>var kept = { list: [1, 2, 3], f() { return this.list.length } }; var junk = []; for (let i = 0; i < 20000; i++) junk.push({ i }); junk = null; var wide = '\u2603'.repeat(1000); c.getContext('2d').fillRect(0, 0, 10, 10); i.value = 'not sent yet'; scrollTo(0, 7)</script>", "about:blank")
+        let _ = p.set_content("<!doctype html><body style='height:900px'><input id=i value=old><canvas id=c width=20 height=20></canvas><p style='color:blue'>text</p><script>var kept = { list: [1, 2, 3], f() { return this.list.length } }; var junk = []; for (let i = 0; i < 20000; i++) junk.push({ i }); junk = null; var wide = String.fromCharCode(0x2603).repeat(1000); c.getContext('2d').fillRect(0, 0, 10, 10); i.value = 'not sent yet'; scrollTo(0, 7)</script>", "about:blank")
         let first = p.screenshot(ShotOptions {})?
         let freed: u64 = 0
         for sleep in [false, true] {
