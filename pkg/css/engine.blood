@@ -295,6 +295,27 @@ pub fn Engine.append_rules(mut e: Engine, cascade_index: u32, move new_rules: Ve
     e.sheets_only = true
 }
 
+/// Adds simple rules to the last user sheet. Only what they match is styled again. False if that can't be
+/// done now: then `set_user_sheets` has to install the whole sheet.
+pub fn Engine.append_user_rules(mut e: Engine, move rules: Vec<Rule>, mode: dom.Quirks) -> bool {
+    if e.author_start < 2 || !e.can_append_rules(mode) { return false }
+    let sheet = e.author_start - 1
+    if e.sheets[sheet].same != OWN_RULES { return false }
+    for rule in rules { if !rule.conditions.is_empty() || !rule.layer_name.is_empty() { return false } }
+    for rule in move rules {
+        let at = e.sheets[sheet].rules.len().to_u32()
+        index_rule(mut e, rule, 1, sheet, at, at, std.u32.MAX)
+        note_user_rule(mut e, rule)
+        e.sheets[sheet].rules.push(move rule)
+    }
+    e.dirty = true
+    e.sheets_only = true
+    true
+}
+
+/// Whether rules were added that no element has been styled with yet.
+pub fn Engine.rules_wait(e: Engine) -> bool { e.dirty && e.sheets_only && !e.sheets_new }
+
 /// User preference sheets sit between UA and author for normal declarations.
 /// Importance reverses those origins. Replacing one group preserves the others.
 pub fn Engine.set_user_sheets(mut e: Engine, move sheets: Vec<Sheet>) {

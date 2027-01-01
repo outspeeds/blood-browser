@@ -7,3 +7,4 @@ pkg/netio/headers_tests.blood
 pkg/engine/web/shield.blood
 pkg/raster
 pkg/paint
+pkg/css/append_rules_tests.blood
