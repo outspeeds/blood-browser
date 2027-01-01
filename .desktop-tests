@@ -1,3 +1,4 @@
+pkg/engine/web/input_cursor_tests.blood
 pkg/net
 pkg/netio/shield_tests.blood
 pkg/netio/policy_tests.blood
