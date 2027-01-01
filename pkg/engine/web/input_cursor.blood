@@ -22,7 +22,7 @@ pub fn cursor_at(mut h: Host, x: f32, y: f32) -> (base.NodeId, u32) {
         let asked = cursor_number(cursor_text(h, n))
         if asked != 0 { return (n, asked) }
         let text = h.view.tree.boxes[b].kind is .Text && text_node(h.doc, h.view.tree.boxes[b].node)
-        let typed = text_control(h.doc, n) || ElementContentEditable_is_content_editable(h.doc, n)
+        let typed = focus_text_control(h.doc, n) || ElementContentEditable_is_content_editable(h.doc, n)
         return (n, if typed || text && selectable(h, n) { 3 } else { 1 })
     }
     (root_element(h.doc), 1)
