@@ -10,10 +10,12 @@ pub shareable extern service Windows {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, Windows, Lock, Pipe, jsjit.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Windows, Lock, Pipe, Keeping, jsjit.Native } {
         let args = std.os.args()
         let kernels = kernel_mode(mut args)
         if lock(mut args) is .Some(code) { return code }
+        // It writes the user's files, so it isn't locked, and never opens a page.
+        if args.len() == 2 && args[0] == "keep" { return keep(args[1]) ?? 1 }
         let config = net.Config { allow_file: false, windows_roots: std.os.target() is .Windows }
         if args.len() == 3 && args[0] == "serve" && args[1] == "--block" {
             match block_list(args[2]) {
@@ -23,7 +25,7 @@ pub fn main() -> u8 {
         }
         if args.len() > 0 && args[0] == "serve" {
             if std.os.target() is .Windows { let _ = Windows.go_first() }
-            return with_io(config, { move io => with_kernels(kernels, move io, { move io, mut port => tab(move io, mut port) ?? 1 }) })
+            return with_io(config, { move io => with_kernels(kernels, move io, { move io, mut port => attended(move io, mut port) ?? 1 }) })
         }
         if args.len() == 1 && args[0] == "index-fonts" { return with_io(config, { move io => index_fonts(move io) }) }
         if args.len() > 2 && args[0] == "lists" { return compile_lists(args) }
@@ -49,7 +51,7 @@ pub fn main() -> u8 {
             }
             return with_io(config, { move io => survey(move io, url, script) })
         }
-        std.sys.Stdio.eprintln("usage: pagehost [--kernels] serve [--block FILE] | pagehost probe URL OUT.png | pagehost trace URL | pagehost survey URL [SCRIPT.js] | pagehost probe-sandbox")
+        std.sys.Stdio.eprintln("usage: pagehost [--kernels] serve [--block FILE] | pagehost probe URL OUT.png | pagehost trace URL | pagehost survey URL [SCRIPT.js] | pagehost keep FOLDER | pagehost probe-sandbox")
         2
     }
 }
@@ -143,8 +145,8 @@ priv fn probe(move io: net.Handle, mut port: Option<jsjit.Port>, url: str, out: 
 /// Does what the window asks for. Opening a page can fail with something to tell the user.
 priv fn obey(mut p: web.Page, r: Request) fails { web.LoadError } {
     match r.op {
-        OPEN => { let _ = p.goto(r.text)? }
-        RELOAD => { let _ = p.goto(p.loaded().url.clone())? }
+        OPEN => p.set_out(r.text, r.amount == 1)?
+        RELOAD => p.set_out(p.loaded().url.clone(), r.amount == 1)?
         BACK | FORWARD => {
             p.host.travel(p.host.window_of(p.top), if r.op == BACK { -1 } else { 1 })
             p.make_journeys()
@@ -163,7 +165,7 @@ priv fn obey(mut p: web.Page, r: Request) fails { web.LoadError } {
 }
 
 /// One page, from its first request until the window is gone.
-priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>) -> u8 needs { std.sys.Stdio, Pipe } fails { std.sys.IoError } {
+priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>, line: Line) -> u8 needs { std.sys.Stdio, Pipe } fails { std.sys.IoError } {
     let p = web.Page.open(move io, person())
     defer p.close()
     p.host.attach_jit(std.mem.replace(mut port, .None))
@@ -171,26 +173,36 @@ priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>) -> u8 needs { std
     let easel = Easel {}
     let hand = Hand {}
     let shield = Shielding {}
+    let daily = Daily.start(mut p)
+    p.host.tools.hear(line.asks.sink())
     loop {
+        line.rest()
         let busy = meanwhile(mut p)
-        let r = next_request()? ?? return 0
+        let r = line.next()? ?? return 0
         if r.op == OP_SHIELDS {
             shield.take(mut p, r.text)
             let none = web.Parts {}
-            send(words_of(Scene {}, Flags {}, none, [], r.scale, p.host.doc.url, p.title(), ""), Scene {}, none, [])?
+            send(words_of(Scene {}, Flags {}, none, [], r.scale, daily.address(p), p.title(), ""), Scene {}, none, [])?
             continue
         }
         p.host.deadline = web.deadline_in(30_000)
         easel.fit(mut p, r)
         let why = ""
+        if r.op is CLICK | PRESS { p.user_gesture() }
+        if r.op is OPEN | RELOAD { daily.opening = true }
+        let fine = true
         if !hand.act(mut p, r.op, r.x, r.y, r.amount, r.text) {
             let did = try { obey(mut p, r)? }
-            if did is .Err(e) { if r.op is OPEN | RELOAD { why = e.message.clone() } }
+            if did is .Err(e) { fine = false; if r.op is OPEN | RELOAD { why = e.message.clone() } }
         }
+        daily.obey(mut p, r, line)
         // The user's own doings are answered before the page's work goes on.
         let end = web.deadline_in(if r.op == IDLE && !easel.hurries { 12 } else { 3 })
         let ran = r.op == IDLE && hand.rest(mut p) || busy
         while std.perf.now_ns() < end && p.pump_ready(end) == 0 { ran = true }
+        // Nothing else to do until the answer comes.
+        while daily.waits(p) && p.pump(end) { ran = true }
+        if daily.arrived(p) { easel.begin(); easel.opened_ns = std.perf.now_ns() }
         if shield.look(mut p) { ran = true }
         if p.host.view.error is .Some(e) { why = e.message.clone() }
         let scene = Scene {}
@@ -201,20 +213,29 @@ priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>) -> u8 needs { std
                 .Err(e) => { why = e.message.clone(); easel.board.forget() }
             }
         }
+        daily.listen(mut p, ran)
+        // A question came and the person went elsewhere instead: that is answered, and not this.
+        if line.skips() { easel.board.forget(); easel.prints.clear(); continue }
         why = explain(why)
-        if why.is_empty() { why = hand.note() }
+        // One note at a time, in the place of an error. The page's own error comes again with the next answer.
+        if fine {
+            let note = daily.next() ?? hand.note()
+            if !note.is_empty() { why = note.clone() }
+        }
+        let address = daily.address(p)
         let (entries, at) = p.host.page_history(p.host.window_of(p.top))
         let flags = Flags {
-            back: at > 0, forward: at + 1 < entries.len(), loading: p.host.view.phase is .Requested | .Loading | .Interactive
-            more: easel.hurries, taken: easel.parts.taken || easel.parts.whole, fresh: scene.fresh
+            back: at > 0, forward: at + 1 < entries.len(), loading: p.host.view.phase is .Requested | .Loading | .Interactive || p.host.going().is_some()
+            more: easel.hurries || daily.hurries() || daily.waits(p), taken: easel.parts.taken || easel.parts.whole, fresh: scene.fresh
             cursor: hand.shape(mut p, r.op != IDLE || scene.w > 0) >> 8, stopped: shield.stopped
         }
+        line.keep(words_of(Scene { w: scene.w, h: scene.h, y: scene.y, room: scene.room, rows: scene.rows, kept: scene.kept }, Flags { more: false, fresh: false, ..flags }, easel.parts, Vec.filled<bool>(easel.parts.parts.len(), false), r.scale, address, p.title(), ""))
         if scene.w == 0 {
             let none = web.Parts {}
-            send(words_of(scene, flags, none, [], r.scale, p.host.doc.url, p.title(), why), scene, none, [])?
+            send(words_of(scene, flags, none, [], r.scale, address, p.title(), why), scene, none, [])?
             continue
         }
-        send(words_of(scene, flags, easel.parts, easel.news, r.scale, p.host.doc.url, p.title(), why), scene, easel.parts, easel.news)?
+        send(words_of(scene, flags, easel.parts, easel.news, r.scale, address, p.title(), why), scene, easel.parts, easel.news)?
         easel.sent()
         let shots = std.mem.take(mut scene.shots)
         for shot in move shots { p.host.paint_cache.reuse(move shot) }

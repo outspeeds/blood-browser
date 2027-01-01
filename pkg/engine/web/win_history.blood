@@ -140,6 +140,8 @@ priv fn navigate_location(mut rt: js.Runtime, s: str, replace: bool) fails { js.
 
 /// Commit cross-document navigations only through the page loader.
 priv fn leave_for(mut rt: js.Runtime, move url: str, how: Arrival, source: NavigationSource) {
+    let here = rt.host.at
+    if rt.host.tools.person() && rt.host.window_of(here) != 0 { stand_in_goes(mut rt.host, here, url, source.policy); return }
     // A real navigation takes the place of `javascript:` ones that haven't run.
     rt.host.view.script_urls.clear()
     rt.host.view.refresh = .Some((0.0, move url, source.clone()))

@@ -23,7 +23,7 @@ pub fn meanwhile(mut p: web.Page) -> bool needs { Pipe } {
 }
 
 priv fn unfinished(p: web.Page) -> bool {
-    p.host.view.phase is .Requested | .Loading | .Interactive || p.host.font.phase is .Listing | .Indexing
+    p.host.view.phase is .Requested | .Loading | .Interactive || p.host.font.phase is .Listing | .Indexing || p.host.going().is_some()
 }
 
 /// At least this many colours are a picture with something on it. Plain blocks have fewer, smoothed letters more.

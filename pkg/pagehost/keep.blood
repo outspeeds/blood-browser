@@ -1,0 +1,413 @@
+/// `pagehost keep FOLDER` keeps cookies and local storage between restarts. One runs per window. It never opens
+/// a page, so it may touch files, and a page's process never does. Private tabs have nothing to do with it.
+///
+/// The window asks with the same requests as a page and passes its answers on unread. `GATHER` and `NEED`
+/// {"url"} give `kept`, which a page takes with `KEEP`. `MERGE` takes a page's `keep` and gives `share` for
+/// the other pages. `FORGET` {"what"} names what to clear: cookies, storage.
+///
+/// This is the way to the user's files, and what a page sends isn't to be trusted. So only the window talks to it,
+/// through its own pipe, a file's folder comes from the user alone, and its name is cleaned here again.
+namespace pagehost
+
+pub const GATHER: u32 = 100
+pub const MERGE: u32 = 101
+pub const NEED: u32 = 102
+/// Begin a file: {"id","folder","name","url"}. Each of these three gives `saved` {"id","path","state"}, whose
+/// state is running, done or failed.
+pub const SAVE: u32 = 103
+/// A page's `piece`, to add to its file.
+pub const PIECE_OF: u32 = 104
+/// {"id","ok"}: the file is whole and gets its name, or it goes.
+pub const CLOSE: u32 = 105
+pub const FORGET: u32 = 106
+pub const KEEPER_OPS: str = "50 100 101 102 103 104 105 106"
+
+/// See `apps/desktop/keep.c`.
+pub shareable extern service Keeping {
+    @target(os: "windows")
+    fn seal(data: [u8], mut into: [u8]) -> i32 = "pagehost_seal";
+    @target(os: "windows")
+    fn unseal(data: [u8], mut into: [u8]) -> i32 = "pagehost_unseal";
+    @target(os: "windows")
+    fn enter() -> i32 = "pagehost_keep_enter";
+    @target(os: "windows")
+    fn leave() -> i32 = "pagehost_keep_leave";
+    /// Mark a file as one from the internet, and give it its name unless another has it.
+    @target(os: "windows")
+    fn finish(from: [u8], to: [u8]) -> i32 = "pagehost_finish_file";
+}
+
+pub struct Keeper {
+    folder: str
+    /// Cookies without a date end with the window, as in other browsers.
+    session: Vec<net.Cookie> = []
+    files: Vec<Incoming> = []
+}
+
+/// A file that isn't whole yet. Until then its name ends in `.part`, so nobody opens it by mistake.
+pub struct Incoming { id: str, folder: str, name: str, part: str }
+
+@derive(std.Json)
+priv struct Saving { id: str, folder: str, name: str, url: str }
+@derive(std.Json)
+priv struct PieceOf { id: str, data: str }
+@derive(std.Json)
+priv struct Closing { id: str, ok: bool }
+
+const MOST_NAMES: u32 = 1000
+const MOST_FILES: u64 = 32
+/// What one origin may keep, as in other browsers, with room for its keys.
+const MOST_KEPT: u64 = 12_000_000
+const MOST_ORIGINS: u64 = 200
+/// A page can't take in more than this. See `replace_image`.
+const MOST_DATA: u64 = 8_000_000
+
+/// A whole path without ways around it, as a folder dialog gives it.
+pub fn good_folder(path: str) -> bool {
+    let b: [u8] = path
+    if b.len() == 0 || b.len() > 4096 { return false }
+    for c in b { if c < 32 { return false } }
+    let same = net.own(path.replace("\\", "/"))
+    for part in same.split("/") { if part is "." | ".." { return false } }
+    if std.os.target() is .Windows {
+        let drive = b.len() >= 3 && b[1] == ':' && (b[2] == '\\' || b[2] == '/') && (b[0] >= 'A' && b[0] <= 'Z' || b[0] >= 'a' && b[0] <= 'z')
+        // A share is fine. Names of devices begin with \\. or \\?.
+        return drive && !path[2..].contains(":") || same.starts_with("//") && b.len() > 2 && b[2] != '?' && b[2] != '.' && !path.contains(":")
+    }
+    b[0] == '/'
+}
+
+/// Whether a change still has room among what its site keeps.
+pub fn has_room(shelves: Vec<web.Shelf>, c: web.ShelfChange) -> bool {
+    let .Some(value) = c.value else { return true }
+    let size = value.len()
+    if c.key is .Some(key) { size += key.len() }
+    let at = shelves.find_index({ s => s.origin == c.origin }) ?? return shelves.len() < MOST_ORIGINS && size <= MOST_KEPT
+    for x in shelves[at].items { size += x.len() }
+    size <= MOST_KEPT
+}
+
+@derive(std.Json)
+priv struct Place { url: str }
+@derive(std.Json)
+priv struct Forget { what: str }
+
+/// A file's content with what protects it: 1 for Windows' data protection, 0 for nothing, in tests elsewhere.
+priv fn write_kept(path: str, text: str) -> bool needs { std.sys.Fs, Keeping } {
+    let data: [u8] = text
+    if std.os.target() is .Windows {
+        let out: Vec<u8> = Vec.filled(data.len() + 4096, 0)
+        let n = Keeping.seal(data, mut out)
+        if n <= 0 { return false }
+        let file = std.bytes.Bytes.with_capacity(n.to_u64() + 1)
+        file.push_byte(1)
+        file.push_bytes(out.view_of()[0..n.to_u64()])
+        return (try std.sys.Fs.write_atomic(path, file.view_of())) is .Ok(_)
+    }
+    let file = std.bytes.Bytes.with_capacity(data.len() + 1)
+    file.push_byte(0)
+    file.push_bytes(data)
+    (try std.sys.Fs.write_atomic(path, file.view_of())) is .Ok(_)
+}
+
+priv fn read_kept(path: str) -> str needs { std.sys.Fs, Keeping } {
+    let read = try std.sys.Fs.read(path)
+    let .Ok(file) = move read else { return "" }
+    let all: [u8] = file
+    if all.len() < 2 { return "" }
+    if std.os.target() is .Windows {
+        if all[0] != 1 { return "" }
+        let out: Vec<u8> = Vec.filled(all.len(), 0)
+        let n = Keeping.unseal(all[1..], mut out)
+        if n <= 0 { return "" }
+        return std.text.from_utf8_lossy(out.view_of()[0..n.to_u64()])
+    }
+    std.text.from_utf8_lossy(all[1..])
+}
+
+priv fn cookie_file(k: Keeper) -> str { std.path.join(k.folder, "cookies") }
+priv fn shelf_file(k: Keeper, site: str) -> str {
+    let hash = std.crypto.sha256(site)
+    std.path.join(std.path.join(k.folder, "storage"), std.enc.hex_str(hash))
+}
+
+priv fn data_file(k: Keeper, site: str) -> str {
+    let hash = std.crypto.sha256(site)
+    std.path.join(std.path.join(k.folder, "data"), std.enc.hex_str(hash))
+}
+priv fn data_of(k: Keeper, site: str) -> Vec<web.KeptData> needs { std.sys.Fs, Keeping } {
+    std.json.decode<Vec<web.KeptData>>(read_kept(data_file(k, site))) ?? []
+}
+
+/// Put a database in the place of its older self. An empty one only goes.
+pub fn put_data(mut all: Vec<web.KeptData>, x: web.KeptData) {
+    all.retain { o => o.origin != x.origin || o.name != x.name }
+    let size = x.body.len()
+    for o in all { size += o.body.len() }
+    if !x.body.is_empty() && size <= MOST_DATA { all.push(web.KeptData { origin: x.origin.clone(), name: x.name.clone(), body: x.body.clone(), parent: "" }) }
+}
+
+/// Everything in the jar: what was saved, and what ends with the window.
+priv fn all_cookies(k: Keeper) -> Vec<net.Cookie> needs { std.sys.Fs, Keeping } {
+    let list = std.json.decode<Vec<net.Cookie>>(read_kept(cookie_file(k))) ?? []
+    for c in k.session { list.push(c.clone()) }
+    move list
+}
+
+priv fn shelves_of(k: Keeper, site: str) -> Vec<web.Shelf> needs { std.sys.Fs, Keeping } {
+    std.json.decode<Vec<web.Shelf>>(read_kept(shelf_file(k, site))) ?? []
+}
+
+/// Two windows can share a folder, so reading and writing go together.
+fn Keeper.merge(mut k: Keeper, news: web.Kept, now: i64) needs { std.sys.Fs, Keeping } {
+    if std.os.target() is .Windows { let _ = Keeping.enter() }
+    if !news.cookies.is_empty() {
+        let (stay, session) = sorted_out(net.merge_cookie_changes(all_cookies(k), news.cookies, now))
+        let _ = write_kept(cookie_file(k), std.json.encode(stay))
+        k.session = move session
+    }
+    let sites: Vec<str> = []
+    for c in news.changes {
+        let site = web.kept_site(c.origin)
+        if !site.is_empty() && !sites.contains(site) { sites.push(move site) }
+    }
+    for site in sites {
+        let shelves = shelves_of(k, site)
+        for c in news.changes { if web.kept_site(c.origin) == site && has_room(shelves, c) { put_away(mut shelves, c) } }
+        let _ = write_kept(shelf_file(k, site), std.json.encode(shelves))
+    }
+    let owners: Vec<str> = []
+    for x in news.databases {
+        let site = web.kept_site(x.origin)
+        if !site.is_empty() && !owners.contains(site) { owners.push(move site) }
+    }
+    for site in owners {
+        let all = data_of(k, site)
+        for x in news.databases { if web.kept_site(x.origin) == site { put_data(mut all, x) } }
+        let _ = write_kept(data_file(k, site), std.json.encode(all))
+    }
+    if std.os.target() is .Windows { let _ = Keeping.leave() }
+}
+
+/// Cookies to save, and those that end with the window.
+pub fn sorted_out(all: Vec<net.Cookie>) -> (Vec<net.Cookie>, Vec<net.Cookie>) {
+    let stay: Vec<net.Cookie> = []
+    let session: Vec<net.Cookie> = []
+    for c in all { if c.expires is .Some(_) { stay.push(c.clone()) } else { session.push(c.clone()) } }
+    (move stay, move session)
+}
+
+/// Make one change of local storage.
+pub fn put_away(mut shelves: Vec<web.Shelf>, c: web.ShelfChange) {
+    let at = shelves.find_index({ s => s.origin == c.origin }) ?? shelves.len()
+    if at == shelves.len() { shelves.push(web.Shelf { origin: c.origin.clone(), items: [] }) }
+    let .Some(key) = c.key else { shelves[at].items = []; return }
+    let items: Vec<str> = []
+    let placed = false
+    let old = std.mem.take(mut shelves[at].items)
+    for i in 0..old.len() / 2 {
+        if old[2 * i] != key { items.push(old[2 * i].clone()); items.push(old[2 * i + 1].clone()); continue }
+        if c.first || placed { continue }
+        if c.value is .Some(v) { items.push(key.clone()); items.push(v.clone()); placed = true }
+    }
+    if !placed && c.value is .Some(v) { items.push(key.clone()); items.push(v.clone()) }
+    shelves[at].items = move items
+}
+
+/// What a page that goes to `site` may have.
+pub fn kept_for(site: str, cookies: Vec<net.Cookie>, move shelves: Vec<web.Shelf>, now: i64) -> web.Kept {
+    let mine: Vec<net.Cookie> = []
+    for c in cookies {
+        if c.expires is .Some(at) && at <= now { continue }
+        if net.site_of(c.domain) == site || !c.partition.is_empty() && web.kept_site(c.partition) == site { mine.push(c.clone()) }
+    }
+    web.Kept { site: net.own(site), cookies: move mine, shelves: move shelves, changes: [] }
+}
+
+priv fn clear_folder(path: str) needs { std.sys.Fs } {
+    let list = try std.sys.Fs.list(path)
+    if list is .Ok(all) { for e in all { let _ = try std.sys.Fs.remove(std.path.join(path, e.name)) } }
+}
+
+/// `a.zip`, then `a (1).zip`.
+pub fn numbered(name: str, n: u32) -> str {
+    if n == 0 { return net.own(name) }
+    let dot = (try name.rfind(".")).ok() ?? name.len()
+    if dot == 0 { dot = name.len() }
+    "${name[..dot]} ($n)${name[dot..]}"
+}
+
+priv fn saved(id: str, place: str, state: str) -> str {
+    let path = net.own(place)
+    // The file manager only finds it with its own strokes.
+    if std.os.target() is .Windows { path = net.own(place.replace("/", "\\")) }
+    note_of("saved", "{\"id\":${std.json.encode<str>(id)},\"path\":${std.json.encode<str>(path)},\"state\":\"$state\"}")
+}
+
+priv fn add_to(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Append)?
+    let wrote = try std.sys.Fs.write_all(file, data)
+    std.sys.Fs.close(move file)?
+    if wrote is .Err(_) { fail std.sys.io(.Other { code: 5 }, path) }
+}
+
+priv fn named(from: str, to: str) -> bool needs { std.sys.Fs, Keeping } {
+    if std.os.target() is .Windows { return Keeping.finish(std.bytes.of_str(from), std.bytes.of_str(to)) == 1 }
+    (try std.sys.Fs.rename(from, to)) is .Ok(_)
+}
+
+/// Forget a file that won't be whole.
+priv fn Keeper.drop_file(mut k: Keeper, i: u64) -> str needs { std.sys.Fs } {
+    let .Ok(f) = try k.files.remove(i) else { return "" }
+    let _ = try std.sys.Fs.remove(f.part)
+    saved(f.id, "", "failed")
+}
+
+/// The note that answers a request, "" for none.
+fn Keeper.answer(mut k: Keeper, r: Request, now: i64) -> str needs { std.sys.Fs, Keeping } {
+    match r.op {
+        CAN => note_of("can", "{\"ops\":\"$KEEPER_OPS\"}")
+        GATHER | NEED => {
+            let place = std.json.decode<Place>(r.text) ?? return ""
+            let site = web.kept_site(place.url)
+            // A page without a site still learns that somebody keeps things.
+            if site.is_empty() { return note_of("kept", std.json.encode(kept_for("-", [], [], now))) }
+            let all = kept_for(site, all_cookies(k), shelves_of(k, site), now)
+            all.databases = data_of(k, site)
+            note_of("kept", std.json.encode(all))
+        }
+        MERGE => {
+            let news = std.json.decode<web.Kept>(r.text) ?? return ""
+            k.merge(news, now)
+            news.site = ""
+            news.shelves = []
+            note_of("share", std.json.encode(news))
+        }
+        SAVE => {
+            let s = std.json.decode<Saving>(r.text) ?? return ""
+            let name = web.tidy_name(s.name)
+            if !good_folder(s.folder) || k.files.len() >= MOST_FILES || k.files.any({ f => f.id == s.id }) { return saved(s.id, "", "failed") }
+            for i in 0..MOST_NAMES {
+                let part = std.path.join(s.folder, "${numbered(name, i)}.part")
+                let made = try std.sys.Fs.open(part, .CreateNew)
+                if move made is .Ok(file) {
+                    let _ = try std.sys.Fs.close(move file)
+                    k.files.push(Incoming { id: s.id.clone(), folder: s.folder.clone(), name, part: part.clone() })
+                    return saved(s.id, part, "running")
+                }
+            }
+            saved(s.id, "", "failed")
+        }
+        PIECE_OF => {
+            let x = std.json.decode<PieceOf>(r.text) ?? return ""
+            let i = k.files.find_index({ f => f.id == x.id }) ?? return saved(x.id, "", "failed")
+            let part = k.files[i].part.clone()
+            let .Ok(data) = try std.enc.base64_decode_vec(x.data, .Standard) else { return k.drop_file(i) }
+            if (try add_to(part, data)) is .Ok(_) { saved(x.id, part, "running") } else { k.drop_file(i) }
+        }
+        CLOSE => {
+            let x = std.json.decode<Closing>(r.text) ?? return ""
+            let i = k.files.find_index({ f => f.id == x.id }) ?? return saved(x.id, "", "failed")
+            if !x.ok { return k.drop_file(i) }
+            let .Ok(f) = try k.files.remove(i) else { return "" }
+            for n in 0..MOST_NAMES {
+                let path = std.path.join(f.folder, numbered(f.name, n))
+                let there = (try std.sys.Fs.stat(path)) is .Ok(_)
+                if !there && named(f.part, path) { return saved(f.id, path, "done") }
+            }
+            saved(f.id, f.part, "failed")
+        }
+        FORGET => {
+            let f = std.json.decode<Forget>(r.text) ?? return ""
+            if f.what.contains("cookies") { k.session = []; let _ = try std.sys.Fs.remove(cookie_file(k)) }
+            if f.what.contains("storage") { clear_folder(std.path.join(k.folder, "storage")); clear_folder(std.path.join(k.folder, "data")) }
+            ""
+        }
+        _ => ""
+    }
+}
+
+/// Answers the window until it is gone.
+priv fn keep(folder: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, Keeping } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.join(folder, "storage"))?
+    std.sys.Fs.make_dir_all(std.path.join(folder, "data"))?
+    let k = Keeper { folder: net.own(folder) }
+    while next_request()? is .Some(r) {
+        let note = k.answer(r, std.sys.Clock.wall().ns / 1_000_000_000)
+        let none = web.Parts {}
+        let empty = Scene {}
+        send(words_of(empty, Flags {}, none, [], 1.0, "", "", note), empty, none, [])?
+    }
+    while !k.files.is_empty() { let _ = k.drop_file(0) }
+    0
+}
+
+priv fn crumb(name: str, domain: str, expires: Option<i64>) -> net.Cookie { net.Cookie { name: net.own(name), value: "1", domain: net.own(domain), expires } }
+
+test "a page gets the cookies of its site only, and not the old ones" {
+    let all: Vec<net.Cookie> = [crumb("a", "www.shop.co.uk", .Some(200)), crumb("b", "shop.co.uk", .None), crumb("c", "other.co.uk", .None), crumb("d", "shop.co.uk", .Some(50))]
+    let got = kept_for("shop.co.uk", all, [], 100)
+    assert got.cookies.len() == 2 && got.cookies[0].name == "a" && got.cookies[1].name == "b"
+    let (stay, session) = sorted_out(all)
+    assert stay.len() == 2 && session.len() == 2
+}
+
+priv fn change(key: Option<str>, value: Option<str>, first: bool) -> web.ShelfChange {
+    web.ShelfChange { origin: "https://a.test", url: "", key: key.clone(), value: value.clone(), first }
+}
+
+test "a name that is taken gets a number" {
+    assert numbered("a.tar.gz", 0) == "a.tar.gz" && numbered("a.zip", 2) == "a (2).zip" && numbered("read", 1) == "read (1)" && numbered(".env", 1) == ".env (1)"
+}
+
+test "changes of local storage keep the order of the keys" {
+    let shelves: Vec<web.Shelf> = []
+    put_away(mut shelves, change(.Some("x"), .Some("1"), false))
+    put_away(mut shelves, change(.Some("y"), .Some("2"), false))
+    put_away(mut shelves, change(.Some("x"), .Some("3"), false))
+    assert shelves.len() == 1 && shelves[0].items == ["x", "3", "y", "2"]
+    put_away(mut shelves, change(.Some("x"), .Some("4"), true))
+    assert shelves[0].items == ["y", "2", "x", "4"]
+    put_away(mut shelves, change(.Some("y"), .None, false))
+    assert shelves[0].items == ["x", "4"]
+    put_away(mut shelves, change(.None, .None, false))
+    assert shelves[0].items.is_empty()
+}
+
+test "a file's folder is a whole path without ways around it" {
+    for bad in ["", "down", "../down", "/home/a/../b", "/home/./a", "/a\nb", "\\\\?\\C:\\a", "/a\\..\\b"] { assert !good_folder(bad) }
+    if !(std.os.target() is .Windows) { assert good_folder("/home/a b/Downloads") }
+}
+
+test "a site's file says nothing to another site, not even to a partition of it" {
+    let inside = crumb("p", "ads.test", .None)
+    inside.partition = "https://a.test"
+    let all: Vec<net.Cookie> = [crumb("a", "a.test", .None), crumb("b", "b.test", .None), crumb("c", "nota.test", .None), inside]
+    let names: Vec<str> = []
+    for c in kept_for("a.test", all, [], 100).cookies { names.push(c.name.clone()) }
+    assert names == ["a", "p"]
+    assert kept_for("-", all, [], 100).cookies.is_empty()
+    let k = Keeper { folder: "/k" }
+    assert shelf_file(k, "a.test") != shelf_file(k, "b.test") && !shelf_file(k, "../../x").contains("..")
+}
+
+test "a site can't keep more than its room" {
+    let big: Vec<u8> = Vec.filled(7_000_000, 'x')
+    let c = change(.Some("k"), .Some(std.text.from_utf8_lossy(big)), false)
+    let shelves: Vec<web.Shelf> = []
+    assert has_room(shelves, c)
+    put_away(mut shelves, c)
+    assert !has_room(shelves, c) && has_room(shelves, change(.Some("k"), .None, false)) && has_room(shelves, change(.Some("k"), .Some("1"), false))
+}
+
+priv fn base_of(origin: str, name: str, size: u64) -> web.KeptData {
+    web.KeptData { origin: net.own(origin), name: net.own(name), body: std.text.from_utf8_lossy(Vec.filled<u8>(size, 'x')), parent: "p" }
+}
+
+test "a database replaces itself only, and has an end" {
+    let all: Vec<web.KeptData> = []
+    for x in [base_of("https://a.test", "a", 3), base_of("https://b.a.test", "a", 4), base_of("https://a.test", "a", 5), base_of("https://a.test", "big", 8_000_000)] { put_data(mut all, x) }
+    assert all.len() == 2 && all[0].body.len() == 4 && all[1].body.len() == 5
+    put_data(mut all, base_of("https://a.test", "a", 0))
+    assert all.len() == 1 && all[0].origin == "https://b.a.test"
+}

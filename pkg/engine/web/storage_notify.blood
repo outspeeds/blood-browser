@@ -12,7 +12,7 @@ priv struct StorageChange {
 priv fn storage_changed(mut h: Host, area: u32, key: Option<str>, old: Option<str>, value: Option<str>) {
     storage_dirty(mut h, area)
     let noticed = storage_notice(mut h,area,key,old,value)
-    if h.tools.on && !h.platform.areas[area].session {
+    if (h.tools.on || h.tools.keeps()) && !h.platform.areas[area].session {
         storage_mutation(mut h,area,key,value,noticed)
     }
     if !h.o.scripts || h.documents() <= 1 { return }
