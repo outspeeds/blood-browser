@@ -1,0 +1,87 @@
+/// What a page tells the window besides its picture. A note takes the place of an answer's error: a byte 1,
+/// its name, a line feed and a JSON object. An answer has one at most, and its flag `more` asks for the next.
+///
+/// `can {"ops"}` answers `CAN`. `open {"url","front"}` is a page for a new tab, and `blocked {"url"}` one that
+/// a script wanted to open by itself.
+namespace pagehost
+
+/// Which requests besides the first ones does this engine know?
+pub const CAN: u32 = 50
+/// Their numbers. Whoever adds one adds it here.
+pub const OPS: str = "50"
+
+/// A page can't fill the window with tabs faster than this, per request.
+const MOST_NOTES: u64 = 64
+
+pub struct Daily { notes: Vec<str> = [] }
+
+pub fn Daily.start(mut p: web.Page) -> Daily {
+    p.host.tools.held()
+    Daily {}
+}
+
+/// Queue a note whose content is the JSON object `body`.
+pub fn Daily.say(mut d: Daily, name: str, body: str) {
+    if d.notes.len() < MOST_NOTES { d.notes.push("\u{1}$name\n$body") }
+}
+
+pub fn Daily.next(mut d: Daily) -> Option<str> { (try d.notes.remove(0)).ok() }
+
+/// Collect what the page wants of the window.
+fn Daily.listen(mut d: Daily, mut p: web.Page) {
+    if p.host.tools.popups.is_empty() { return }
+    for x in std.mem.take(mut p.host.tools.popups) {
+        let url = std.json.encode<str>(x.url)
+        if x.window == web.NO_SLOT { d.say("blocked", "{\"url\":$url}") }
+        // With a key held, or the middle button, the tab stays behind.
+        else { d.say("open", "{\"url\":$url,\"front\":${!x.alone}}") }
+    }
+}
+
+priv fn heard(mut p: web.Page, mut d: Daily) -> str {
+    d.listen(mut p)
+    let out = std.mem.take(mut d.notes)
+    std.text.join(out, " ").replace("\u{1}", "").replace("\n", " ")
+}
+
+test "links and scripts open tabs after a click, and only then" {
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { width: 400.0, height: 300.0, scripts: true, visuals: true })
+    defer p.close()
+    let d = Daily.start(mut p)
+    let _ = p.set_content("""
+        <a id=l target=_blank href='/two?a=1&b=2'>two</a><button id=b onclick="w = open('/three', '', 'noopener')">three</button>
+        <button id=c onclick="w = open(''); w.location = '/four'; w.location = '/five'">four</button>
+        <button id=e onclick="w = open('/six'); again = open('/seven')">six</button>
+        <form target=_blank action='/find'><input name=q value=x><button id=f>go</button></form><script>var w = open('/ad'), again</script>
+        """, "https://a.test/one")
+    let _ = p.evaluate("l.click()")?
+    assert heard(mut p, mut d) == "blocked {\"url\":\"https://a.test/ad\"} blocked {\"url\":\"https://a.test/two?a=1&b=2\"}"
+    assert p.evaluate("w === null")? == "true"
+    p.user_gesture()
+    p.click("#l")?
+    assert heard(mut p, mut d) == "open {\"url\":\"https://a.test/two?a=1&b=2\",\"front\":true}"
+    p.user_gesture()
+    p.click("#b")?
+    assert heard(mut p, mut d) == "open {\"url\":\"https://a.test/three\",\"front\":true}"
+    p.user_gesture()
+    p.click("#c")?
+    let _ = p.evaluate("1")?
+    assert heard(mut p, mut d) == "open {\"url\":\"https://a.test/four\",\"front\":true} blocked {\"url\":\"https://a.test/five\"}"
+    p.user_gesture()
+    p.click("#e")?
+    assert p.evaluate("typeof w + (again === null)")? == "\"objecttrue\""
+    assert heard(mut p, mut d) == "open {\"url\":\"https://a.test/six\",\"front\":true} blocked {\"url\":\"https://a.test/seven\"}"
+    p.user_gesture()
+    p.click("#f")?
+    assert heard(mut p, mut d) == "open {\"url\":\"https://a.test/find?q=x\",\"front\":true}"
+    assert p.host.doc.url == "https://a.test/one"
+}
+
+test "notes wait for their turn" {
+    let d = Daily {}
+    d.say("can", "{}")
+    d.say("open", "{}")
+    assert d.next() == .Some("\u{1}can\n{}") && d.notes.len() == 1
+    let _ = d.next()
+    assert d.next().is_none()
+}

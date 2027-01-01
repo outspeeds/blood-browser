@@ -146,12 +146,15 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.I
     let p = web.Page.open(move io, web.PageOptions { scripts: true, visuals: true, observe_wait: true })
     defer p.close()
     let easel = Easel {}
+    let daily = Daily.start(mut p)
     while next_request()? is .Some(r) {
         p.host.deadline = web.deadline_in(30_000)
         easel.fit(mut p, r)
         let why = ""
+        if r.op is CLICK | PRESS { p.user_gesture() }
         let did = try { obey(mut p, r)? }
         if did is .Err(e) { if r.op is OPEN | RELOAD { why = e.message.clone() } }
+        if r.op == CAN { daily.say("can", "{\"ops\":\"$OPS\"}") }
         // The user's own doings are answered before the page's work goes on.
         let end = web.deadline_in(if r.op == IDLE && !easel.hurries { 12 } else { 3 })
         let ran = false
@@ -165,10 +168,14 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.I
                 .Err(e) => { why = e.message.clone(); easel.board.forget() }
             }
         }
+        daily.listen(mut p)
+        // One note at a time, in the place of an error.
+        let note: Option<str> = if why.is_empty() { daily.next() } else { .None }
+        if note is .Some(n) { why = n.clone() }
         let (entries, at) = p.host.page_history(p.host.window_of(p.top))
         let flags = Flags {
             back: at > 0, forward: at + 1 < entries.len(), loading: p.host.view.phase is .Requested | .Loading | .Interactive
-            more: easel.hurries, taken: easel.parts.taken || easel.parts.whole, fresh: scene.fresh
+            more: easel.hurries || !daily.notes.is_empty(), taken: easel.parts.taken || easel.parts.whole, fresh: scene.fresh
         }
         if scene.w == 0 {
             let none = web.Parts {}

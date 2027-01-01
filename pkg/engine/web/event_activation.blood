@@ -152,13 +152,13 @@ priv fn post_activate(mut rt: js.Runtime, a: Activation, allowed: bool, trusted:
 
 /// Whether the click that runs asks for a page of its own: with Ctrl, Cmd or Shift held. Only a client
 /// can say that they are.
-priv fn opens_tab(rt: js.Runtime) -> bool { rt.host.tools.on && rt.host.events.input.mods & 11 != 0 }
+priv fn opens_tab(rt: js.Runtime) -> bool { rt.host.tools.opens_tabs() && rt.host.events.input.mods & 11 != 0 }
 
 /// The middle button opens links the same way.
 priv fn middle_click(mut rt: js.Runtime, on: base.NodeId) {
     let n = on
     while n.is_some() && !(html_tag(rt.host.doc, n) is "a" | "area" && rt.host.doc.has_attr(n, base.atom.HREF)) { n = rt.host.doc.at(n).parent }
-    if n.is_none() || !rt.host.tools.on || rt.host.view.no_popups { return }
+    if n.is_none() || !rt.host.tools.opens_tabs() || rt.host.view.no_popups { return }
     if rt.host.resolve(ha(rt.host.doc, n, "href")) is .Some(url) {
         if url.starts_with("http") {
             let policy = navigation_referrer_policy(rt.host.doc, n, rt.host.view.referer_policy.clone())

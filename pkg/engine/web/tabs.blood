@@ -1,0 +1,38 @@
+/// Links and scripts that open a page elsewhere, when a person's window holds this page: each becomes a tab
+/// in a process of its own, and a script without a click behind it gets none.
+namespace web
+
+/// A person's window holds the page. It's not a DevTools client, so `Tools.on` stays off.
+pub fn Tools.held(mut t: Tools) { if !t.person() { t.sessions.push(ToolSession { ix: 0, sid: "window" }) } }
+pub fn Tools.person(t: Tools) -> bool { !t.on && !t.sessions.is_empty() && t.sessions[0].sid == "window" }
+
+/// Somebody takes `Tools.popups`.
+priv fn Tools.opens_tabs(t: Tools) -> bool { t.on || t.person() }
+
+/// Report a popup that nobody asked for. Its window is `NO_SLOT`.
+priv fn popup_stopped(mut h: Host, url: str) {
+    h.note("popup blocked: $url")
+    if h.tools.popups.len() < 64 { h.tools.popups.push(Detached { window: NO_SLOT, url: base.own(url) }) }
+}
+
+/// `window.open` after a click. A script that wants to go on with the window gets an empty one here in its
+/// place: many open it first and give the address later.
+priv fn open_tab(mut rt: js.Runtime, to: str, policy: str, apart: bool, name: str) -> js.Value fails { js.Throw } {
+    let known = !to.is_empty() && to != "about:blank"
+    if is_script_url(to) { return js.NULL }
+    if !take_activation(mut rt.host) { popup_stopped(mut rt.host, if known { to } else { "about:blank" }); return js.NULL }
+    if known || apart { open_apart(mut rt.host, if known { to } else { "about:blank" }, false, name, false, policy) }
+    if apart || rt.host.tops.len() >= MAX_WINDOWS { return js.NULL }
+    let size = frame_view(rt.host, frame_top(rt.host, rt.host.at)).size
+    let context = open_top(mut rt.host, true, name, size)
+    if top_index(rt.host, context) is .Some(i) { rt.host.tops[i].told = known }
+    peer_window(mut rt, context)?
+}
+
+/// The empty window of `open_tab` gets an address. The first is the tab's, a later one needs a click again.
+priv fn stand_in_goes(mut h: Host, doc: u32, url: str, policy: str) {
+    let .Some(i) = top_index(h, h.window_of(doc)) else { return }
+    if h.tops[i].told && !take_activation(mut h) { popup_stopped(mut h, url); return }
+    h.tops[i].told = true
+    open_apart(mut h, url, false, "", false, policy)
+}
