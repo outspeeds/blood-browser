@@ -55,21 +55,16 @@ pub struct Engine {
     priv watches:Vec<Watch> = []
     /// By a name that selectors look at on one element for the sake of another: which others.
     priv reads:Map<u32,Subjects> = Map.new()
-    /// Elements whose match depends on places: siblings, order, emptiness.
-    priv places:Subjects = Subjects {}
-    /// Some look at the places in their own list.
-    priv by_list:bool = false
+    /// Elements whose match depends on places, and those of them that see a change at the end of a list.
+    priv places:Places = Places {}
+    priv ends:Places = Places {}
     /// Somebody will ask for `explain`.
     pub explaining:bool = false
     priv last_why:u32 = 0
     /// Some rules ask containers, which ancestors are.
     priv asks_containers:bool = false
-    /// By the name of an element whose place matters to others: which ones, inside of it. And by the name of
-    /// one around it, where it has none itself.
-    priv place_reads:Map<u32,Subjects> = Map.new()
     /// What selectors ask about attributes, by name: invalidate.blood.
     priv asked:Map<u32,Asked> = Map.new()
-    priv place_under:Map<u32,Subjects> = Map.new()
     /// Cascade layers in force, by rank, and whether the last change of sheets left their order as it was.
     priv layers:Map<str,u32> = Map.new()
     priv layers_kept:bool = false
@@ -452,7 +447,11 @@ priv fn index_rule(mut e: Engine, rule: Rule, origin: u8, sheet_idx: u32, rule_i
     }
     let phases = phases_of(rule.block)
     let fields: u64 = 0
-    for decl in rule.block.declarations { fields += decl.fields.len() }
+    for decl in rule.block.declarations {
+        fields += decl.fields.len()
+        // How many siblings there are is a matter of the whole list.
+        if decl.counting { e.places.by_list = true; e.ends.by_list = true }
+    }
     let conditional = false
     let container = false
     for cond in rule.conditions {
@@ -464,7 +463,7 @@ priv fn index_rule(mut e: Engine, rule: Rule, origin: u8, sheet_idx: u32, rule_i
         let sel = rule.selectors.items[k]
         reach_of(mut e, sel)
         note_asked(mut e.asked, sel)
-        note_reads(mut e.reads, mut e.places, mut e.place_reads, mut e.place_under, mut e.by_list, sel, rule.scopes)
+        note_reads(mut e.reads, mut e.places, mut e.ends, sel, rule.scopes)
         let c = sel.parts[sel.parts.len() - 1]
         if !(sel.pseudo is .None) { e.pseudo_rules.insert(sel.pseudo) }
         let key = RuleKey { origin, block_id, sheet: sheet_idx, rule: rule_idx, sel: k.to_u32(), layer_id,
@@ -509,11 +508,9 @@ priv fn reindex(mut e: Engine) {
     e.host_stamp = 0
     e.watches.clear()
     e.reads.clear()
-    e.places = Subjects {}
-    e.by_list = false
-    e.place_reads.clear()
+    e.places = Places {}
+    e.ends = Places {}
     e.asked.clear()
-    e.place_under.clear()
     e.asks_containers = false
     e.pseudo_rules.clear()
     e.frames.clear()

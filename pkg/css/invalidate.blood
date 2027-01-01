@@ -176,7 +176,9 @@ priv fn other_names(mut out:Vec<(u32,u8)>, s:Selector, own:bool, place:u8) {
 /// Whether a match hangs on siblings, order or emptiness: 0 no, 1 of the list that the subject is in or of
 /// what is in the subject, 2 of another one. `above` gets every such other element: its name, or else the
 /// name of one that it is inside of, with `true`; 0 when there is neither.
-priv fn placed(s:Selector, mut above:Vec<(u32,bool)>) -> u8 {
+/// `ends`: only what looks at the end of a list or at whether it is empty. Nothing else can tell that a last child
+/// came or went.
+priv fn placed(s:Selector, ends:bool, mut above:Vec<(u32,bool)>) -> u8 {
     let out:u8 = 0
     // Where the list of the subject begins.
     let start:u64 = 0
@@ -184,16 +186,17 @@ priv fn placed(s:Selector, mut above:Vec<(u32,bool)>) -> u8 {
     for i in 0..s.parts.len() {
         let c = s.parts[i]
         let here:u8 = 0
-        if i > start && c.comb is '+' | '~' || i > 0 && i <= start && c.comb is '+' | '~' { here = 1 }
+        if !ends && i > 0 && c.comb is '+' | '~' { here = 1 }
         for t in c.tests {
-            if t.k is kw.EMPTY | kw.FIRST_CHILD | kw.LAST_CHILD | kw.ONLY_CHILD | kw.FIRST_OF_TYPE | kw.LAST_OF_TYPE | kw.ONLY_OF_TYPE |
-                kw.NTH_CHILD | kw.NTH_LAST_CHILD | kw.NTH_OF_TYPE | kw.NTH_LAST_OF_TYPE | kw.VALID | kw.INVALID | kw.HAS_SLOTTED { here = std.num.max(here,1) }
+            if !ends && t.k is kw.FIRST_CHILD | kw.FIRST_OF_TYPE | kw.NTH_CHILD | kw.NTH_OF_TYPE { here = std.num.max(here,1) }
+            if t.k is kw.EMPTY | kw.LAST_CHILD | kw.ONLY_CHILD | kw.LAST_OF_TYPE | kw.ONLY_OF_TYPE |
+                kw.NTH_LAST_CHILD | kw.NTH_LAST_OF_TYPE | kw.VALID | kw.INVALID | kw.HAS_SLOTTED { here = std.num.max(here,1) }
             if t.k == kw.HAS {
                 // The next sibling can become another one. For everything else Watch knows the names.
                 for sub in t.sub.items { if sub.parts.len() > 1 && sub.parts[1].comb == '+' { here = std.num.max(here,1) } }
                 continue
             }
-            for sub in t.sub.items { here = std.num.max(here,placed(sub,mut above)) }
+            for sub in t.sub.items { here = std.num.max(here,placed(sub,ends,mut above)) }
         }
         if here != 0 {
             out = std.num.max(out,if i >= start { here } else { 2 })
@@ -213,27 +216,45 @@ priv fn placed(s:Selector, mut above:Vec<(u32,bool)>) -> u8 {
     }
     out
 }
-priv fn note_reads(mut reads:Map<u32,Subjects>, mut places:Subjects, mut place_reads:Map<u32,Subjects>, mut place_under:Map<u32,Subjects>, mut by_list:bool, s:Selector, scopes:Vec<Scope>) {
+/// Whose match hangs on places: siblings, order, emptiness.
+priv struct Places {
+    /// Of elements that can't be named.
+    any:Subjects = Subjects {}
+    /// Some look at the places in their own list.
+    by_list:bool = false
+    /// By the name of an element whose place matters to others: which ones, inside of it. And by the name of
+    /// one around it, where it has none itself.
+    reads:Map<u32,Subjects> = Map.new()
+    under:Map<u32,Subjects> = Map.new()
+}
+priv fn note_places(mut to:Places, s:Selector, scopes:Vec<Scope>, subjects:[u32], ends:bool) {
+    let above:Vec<(u32,bool)> = []
+    let place = placed(s,ends,mut above)
+    for scope in scopes {
+        for sel in scope.start.items { if placed(sel,ends,mut above) != 0 { place = 2; above.push((0,false)) } }
+        for sel in scope.limit.items { if placed(sel,ends,mut above) != 0 { place = 2; above.push((0,false)) } }
+    }
+    if place == 0 { return }
+    // With 2 the subject can have a place in its own list besides.
+    to.by_list = true
+    if place == 1 { return }
+    for x in above {
+        if x.0 == 0 { add_subjects(mut to.any,subjects,INSIDE) }
+        else if x.1 { read_more(mut to.under,x.0,subjects,INSIDE) }
+        else { read_more(mut to.reads,x.0,subjects,INSIDE) }
+    }
+}
+priv fn note_reads(mut reads:Map<u32,Subjects>, mut places:Places, mut ends:Places, s:Selector, scopes:Vec<Scope>) {
     if scopes.is_empty() && s.parts.len() == 1 && s.parts[0].tests.is_empty() { return }
     let subjects = subjects_of(s)
     let names:Vec<(u32,u8)> = []
     other_names(mut names,s,true,BESIDE)
-    let above:Vec<(u32,bool)> = []
-    let place = placed(s,mut above)
     for scope in scopes {
-        for sel in scope.start.items { other_names(mut names,sel,false,INSIDE); if placed(sel,mut above) != 0 { place = 2; above.push((0,false)) } }
-        for sel in scope.limit.items { other_names(mut names,sel,false,INSIDE); if placed(sel,mut above) != 0 { place = 2; above.push((0,false)) } }
+        for sel in scope.start.items { other_names(mut names,sel,false,INSIDE) }
+        for sel in scope.limit.items { other_names(mut names,sel,false,INSIDE) }
     }
-    if place == 1 { by_list = true }
-    if place == 2 {
-        for x in above {
-            if x.0 == 0 { add_subjects(mut places,subjects,INSIDE) }
-            else if x.1 { read_more(mut place_under,x.0,subjects,INSIDE) }
-            else { read_more(mut place_reads,x.0,subjects,INSIDE) }
-        }
-        // The subject can have a place in its own list besides.
-        by_list = true
-    }
+    note_places(mut places,s,scopes,subjects,false)
+    note_places(mut ends,s,scopes,subjects,true)
     for item in names { read_more(mut reads,item.0,subjects,item.1) }
 }
 priv fn read_more(mut reads:Map<u32,Subjects>, name:u32, subjects:[u32], place:u8) {
@@ -250,16 +271,20 @@ priv struct Asked {
     any:bool = false
 }
 priv const MAX_ASKED:u64 = 64
+priv fn add_asked(mut to:Asked, a:Attribute) {
+    if to.any { return }
+    if a.any_ns || a.written != "" || to.tests.len() >= MAX_ASKED { to.any = true; return }
+    for i in 0..to.tests.len() {
+        if a.op == to.tests[i].op && a.fold == to.tests[i].fold && a.explicit == to.tests[i].explicit && a.val == to.tests[i].val { return }
+    }
+    to.tests.push(Attribute { name:a.name.clone(), op:a.op, val:a.val.clone(), fold:a.fold, explicit:a.explicit })
+}
 priv fn note_asked(mut to:Map<u32,Asked>, s:Selector) {
     for c in s.parts {
         for a in c.attrs {
             let i = to.ensure_default(hash_lower(a.name))
             let slots = to.values_view_mut()
-            if slots[i].any { continue }
-            if a.any_ns || a.written != "" || slots[i].tests.len() >= MAX_ASKED { slots[i].any = true; continue }
-            let known = false
-            for b in slots[i].tests { if a.op == b.op && a.fold == b.fold && a.explicit == b.explicit && a.val == b.val { known = true; break } }
-            if !known { slots[i].tests.push(Attribute { name:a.name.clone(), op:a.op, val:a.val.clone(), fold:a.fold, explicit:a.explicit }) }
+            add_asked(mut slots[i],a)
         }
         for t in c.tests {
             let read:Vec<str> = []
@@ -495,7 +520,7 @@ priv fn names_in(d:dom.Document, top:base.NodeId, mut names:Set<u32>, mut left:u
 
 /// Which watches the changes since `first` can concern. Taken together: a node may have been changed
 /// first and moved later, so no single change says where a name was seen.
-priv fn concerned(e:Engine, d:dom.Document, changes:[dom.Change]) -> Concerned {
+priv fn concerned(e:Engine, d:dom.Document, changes:[dom.Change], added:Set<u32>) -> Concerned {
     let out = Concerned {}
     if e.watches.is_empty() { return out }
     let names:Set<u32> = Set.new()
@@ -511,8 +536,9 @@ priv fn concerned(e:Engine, d:dom.Document, changes:[dom.Change]) -> Concerned {
                 }
             }
             .State { .. } => names.insert(hash_lower(STATE))
-            .Text { .. } => structural = true
+            .Text { .. } => if !only_words(d,change,added) { structural = true }
             .Children { added,removed,.. } => {
+                if only_words(d,change,added) { continue }
                 structural = true
                 for pass in 0..2 {
                     for top in (if pass == 0 { added.view_of() } else { removed.view_of() }) {
@@ -650,10 +676,11 @@ priv fn outer_host(d:dom.Document, n:base.NodeId) -> base.NodeId {
 
 /// A connected element whose subtree covers everything that one change can restyle; the document
 /// when that is too much to tell, NO_NODE when it is nothing.
-priv fn change_root(e:Engine, d:dom.Document, c:dom.Change, w:Concerned, mut turned:bool) -> base.NodeId {
+/// `steady`: the element had something in it and still has.
+priv fn change_root(e:Engine, d:dom.Document, c:dom.Change, w:Concerned, steady:bool, mut turned:bool) -> base.NodeId {
     let n = base.NO_NODE
     // Whether siblings of `n` can see it.
-    let family = e.escapes.child_state
+    let family = e.escapes.child_state && !steady
     let turns = true
     match c {
         .Attr { target,name,ns,old } => {
@@ -770,11 +797,63 @@ priv fn named(mut p:Plan, d:dom.Document, n:base.NodeId) -> u8 {
     out & 6
 }
 
+/// The nodes that came, and texts that said nothing before.
 priv fn added_nodes(changes:[dom.Change]) -> Set<u32> {
     let out:Set<u32> = Set.new()
-    for c in changes { if c is .Children { added,.. } { for x in added { out.insert(x.ix) } } }
+    for c in changes {
+        match c {
+            .Children { added,.. } => for x in added { out.insert(x.ix) }
+            .Text { target,old } => if old.is_empty() { let _ = out.insert(target.ix) }
+            _ => {}
+        }
+    }
     out
 }
+/// What `:empty` goes by.
+priv fn fills(d:dom.Document, n:base.NodeId) -> bool { d.at(n).kind is .Element || d.at(n).kind is .Text && !d.at(n).text.is_empty() }
+/// Something was in `n` before the changes and still is.
+priv fn stays_filled(d:dom.Document, n:base.NodeId, added:Set<u32>) -> bool {
+    let left:u32 = 64
+    for back in [true,false] {
+        let x = if back { d.at(n).last } else { d.at(n).first }
+        while x.is_some() && left != 0 {
+            left -= 1
+            if fills(d,x) && !added.contains(x.ix) { return true }
+            x = if back { d.at(x).prev } else { d.at(x).next }
+        }
+        left = 64
+    }
+    false
+}
+/// Nothing but text came, went or changed, in an element that wasn't empty and isn't: no selector sees that.
+priv fn only_words(d:dom.Document, c:dom.Change, added:Set<u32>) -> bool {
+    match c {
+        .Text { target,old } => !old.is_empty() && !d.at(target).text.is_empty() ||
+            d.at(target).parent.is_some() && stays_filled(d,d.at(target).parent,added)
+        .Children { target,added:came,removed,.. } => {
+            // Who is in which slot.
+            if d.at(target).shadow.is_some() || !(d.at(target).kind is .Element) { return false }
+            let before = false
+            let now = false
+            for x in came { if d.at(x).kind is .Element { return false }; now = now || d.at(x).parent == target && fills(d,x) }
+            for x in removed { if d.at(x).kind is .Element { return false }; before = before || fills(d,x) && !added.contains(x.ix) }
+            before && now || stays_filled(d,target,added)
+        }
+        _ => false
+    }
+}
+/// The change was at the end of its list: nobody who was there before comes after it.
+priv fn at_end(d:dom.Document, c:dom.Change, added:Set<u32>) -> bool {
+    let .Children { target,next,.. } = c else { return false }
+    let x = next
+    while x.is_some() {
+        if d.at(x).parent != target || d.at(x).kind is .Element && !added.contains(x.ix) { return false }
+        x = d.at(x).next
+    }
+    true
+}
+/// A longer list is walked through instead of asked one by one.
+priv const FEW_CHILDREN:u32 = 64
 /// The node came into the document since the last pass and never had a style: a script made it, named it and put it
 /// in. What it is to others is what its insertion says, and it gets its first style with everything inside of it.
 priv fn unseen(d:dom.Document, styled:[u32], added:Set<u32>, n:base.NodeId) -> bool {
@@ -791,27 +870,42 @@ priv fn unseen(d:dom.Document, styled:[u32], added:Set<u32>, n:base.NodeId) -> b
 /// Plan for these changes and, with `sheets`, for sheets that came or went.
 priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change], sheets:bool) -> Plan {
     let plan = Plan {}
-    let w = concerned(e,d,changes)
+    let added = added_nodes(changes)
+    let w = concerned(e,d,changes,added)
     let seen:Set<u32> = Set.new()
     for name in w.subjects { plan.only.insert(name) }
-    let added = added_nodes(changes)
     // Lists where children came or went, and those where only text changed: that says less, for slots.
     let told:Set<u32> = Set.new()
     let worded:Set<u32> = Set.new()
+    // Lists with changes at their end only, and those of them where no more than the new ones is looked at.
+    let ended:Set<u32> = Set.new()
+    let short:Set<u32> = Set.new()
     for i in 0..changes.len() {
         let own = match changes[i] { .Attr { target,.. } => target, .State { target,.. } => target, _ => base.NO_NODE }
         if own.is_some() && unseen(d,styled,added,own) { continue }
         // All that a list of children says is the same for the next child that comes or goes there.
         let kids = match changes[i] { .Children { target,.. } => target, .Text { target,.. } => d.at(target).parent, _ => base.NO_NODE }
-        if kids.is_some() && (told.contains(kids.ix) || changes[i] is .Text { .. } && worded.contains(kids.ix)) {
+        let words = kids.is_some() && only_words(d,changes[i],added)
+        if words && auto_from(d,kids).is_none() { plan.why |= 4; continue }
+        let end = kids.is_some() && at_end(d,changes[i],added)
+        if kids.is_some() && (told.contains(kids.ix) || changes[i] is .Text { .. } && worded.contains(kids.ix) || end && ended.contains(kids.ix)) {
             plan.why |= if changes[i] is .Text { .. } { 4 } else { 8 }
-            if changes[i] is .Children { added,.. } { for x in added { plan.deep.insert(x.ix); if e.explaining && d.at(x).first.is_some() { plan.why |= W_ADDED } } }
+            if changes[i] is .Children { added:came,.. } {
+                for x in came {
+                    plan.deep.insert(x.ix)
+                    if short.contains(kids.ix) { root_at(d,x,mut seen,mut plan) }
+                    if e.explaining && d.at(x).first.is_some() { plan.why |= W_ADDED }
+                }
+            }
             continue
         }
         let turned = false
-        let n = change_root(e,d,changes[i],w,mut turned)
+        let steady = kids.is_some() && d.at(kids).kind is .Element && d.at(kids).shadow.is_none() && stays_filled(d,kids,added)
+        let n = change_root(e,d,changes[i],w,steady,mut turned)
         if n.is_none() { continue }
-        if kids.is_some() { if changes[i] is .Text { .. } { worded.insert(kids.ix) } else { told.insert(kids.ix) } }
+        if kids.is_some() {
+            if changes[i] is .Text { .. } { worded.insert(kids.ix) } else if end { ended.insert(kids.ix) } else { told.insert(kids.ix) }
+        }
         // Subjects that can't be named: nobody can be passed over where this change can be seen.
         let deep = w.blunt || turned
         if w.blunt { plan.why |= W_UNNAMED }
@@ -819,6 +913,8 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
         plan.why |= match changes[i] { .Attr { .. } => 1, .State { .. } => 2, .Text { .. } => 4, .Children { .. } => 8 }
         let here = base.NO_NODE
         let structural = false
+        // Somebody further down in the list can look at it.
+        let wide = false
         let names:Set<u32> = Set.new()
         match changes[i] {
             .Attr { target,name,ns,old } => {
@@ -854,30 +950,31 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
         if structural {
             // Another list of children.
             plan.forced.insert(here.ix)
-            for name in e.places.names { plan.only.insert(name) }
-            let up = if e.escapes.child_state { d.at(here).parent } else { here }
-            if e.by_list { plan.lists.insert(here.ix); plan.lists.insert(up.ix) }
-            if e.place_reads.len() != 0 {
+            let by:view Places = if end { e.ends } else { e.places }
+            for name in by.any.names { plan.only.insert(name); wide = true }
+            let up = if e.escapes.child_state && !steady { d.at(here).parent } else { here }
+            if by.by_list { plan.lists.insert(here.ix); plan.lists.insert(up.ix) }
+            if by.reads.len() != 0 {
                 // Elements that get or lose their place, and who looks at that from inside of them.
                 for list in [here,up] {
                     let at = if list.is_some() { d.at(list).first } else { list }
                     while at.is_some() {
-                        if d.at(at).kind is .Element { place_changed(e.place_reads,d,at,at,mut plan) }
+                        if d.at(at).kind is .Element && place_changed(by.reads,d,at,at,mut plan) { wide = true }
                         at = d.at(at).next
                     }
                     if up == here { break }
                 }
-                place_changed(e.place_reads,d,here,here,mut plan)
+                if !steady && place_changed(by.reads,d,here,here,mut plan) { wide = true }
             }
-            if e.place_under.len() != 0 {
+            if by.under.len() != 0 {
                 // The same where only something around them has a name.
                 let a = here
                 while a.is_some() && a != d.root {
-                    if d.at(a).kind is .Element { place_changed(e.place_under,d,a,if up.is_some() && up != d.root { up } else { here },mut plan) }
+                    if d.at(a).kind is .Element && place_changed(by.under,d,a,if up.is_some() && up != d.root { up } else { here },mut plan) { wide = true }
                     a = if d.at(a).parent.is_some() { d.at(a).parent } else { d.at(a).host }
                 }
             }
-            if e.places.inside { plan.why |= W_PLACES; if up.is_some() && up != d.root { plan.deep.insert(up.ix) } else { deep = true } }
+            if by.any.inside { wide = true; plan.why |= W_PLACES; if up.is_some() && up != d.root { plan.deep.insert(up.ix) } else { deep = true } }
         }
         if w.path || w.beside {
             if w.beside && structural { plan.lists.insert(here.ix) }
@@ -909,6 +1006,20 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
         if !(d.at(n).kind is .Element) {
             if deep { plan.all = true }
             plan.everywhere = true
+            continue
+        }
+        if end && steady && !deep && !wide && vague.is_none() && n == here && !w.path && !w.beside && changes[i] is .Children { .. } &&
+            (!e.ends.by_list || few_children(d,here)) {
+            // Only the new ones, and those who were last.
+            short.insert(here.ix)
+            if e.ends.by_list {
+                let at = d.at(here).first
+                while at.is_some() {
+                    if d.at(at).kind is .Element && !added.contains(at.ix) && !plan.alone.contains(at) { plan.alone.push(at) }
+                    at = d.at(at).next
+                }
+            }
+            if changes[i] is .Children { added:came,.. } { for x in came { root_at(d,x,mut seen,mut plan) } }
             continue
         }
         if deep { plan.deep.insert(n.ix) }
@@ -948,18 +1059,36 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
     }
     plan
 }
-/// Element `n` has a name that `reads` knows. Whom that concerns is inside of `inside`.
-priv fn place_changed(reads:Map<u32,Subjects>, d:dom.Document, n:base.NodeId, inside:base.NodeId, mut plan:Plan) {
+priv fn few_children(d:dom.Document, n:base.NodeId) -> bool {
+    let left = FEW_CHILDREN
+    let x = d.at(n).first
+    while x.is_some() {
+        if left == 0 { return false }
+        left -= 1
+        x = d.at(x).next
+    }
+    true
+}
+priv fn root_at(d:dom.Document, n:base.NodeId, mut seen:Set<u32>, mut plan:Plan) {
+    if !(d.at(n).kind is .Element) || seen.contains(n.ix) || !d.is_connected(n) { return }
+    seen.insert(n.ix)
+    plan.roots.push(n)
+}
+/// Element `n` has a name that `reads` knows. Whom that concerns is inside of `inside`. Whether there is anybody.
+priv fn place_changed(reads:Map<u32,Subjects>, d:dom.Document, n:base.NodeId, inside:base.NodeId, mut plan:Plan) -> bool {
     let el = d.at(n)
+    let hit = false
     let names:Vec<u32> = [hash_lower(d.atoms.text(el.name))]
     if el.id != base.NO_ATOM { names.push(hash_lower(d.atoms.text(el.id))) }
     for cl in el.classes { names.push(hash_lower(d.atoms.text(cl))) }
     for at in el.attrs { names.push(hash_lower(d.atoms.text(at.name))) }
     for name in names {
         let .Some(s) = reads.get_view(name) else { continue }
+        hit = true
         for x in s.names { plan.only.insert(x) }
         if s.inside { plan.deep.insert(inside.ix); plan.why |= W_PLACE }
     }
+    hit
 }
 priv fn outermost(d:dom.Document, mut roots:Vec<base.NodeId>, seen:Set<u32>) {
     roots.retain { n =>

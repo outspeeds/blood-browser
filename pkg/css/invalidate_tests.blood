@@ -655,3 +655,104 @@ test "a class that no question about the class attribute is about restyles its o
     e.restyle(mut d,mut st)
     assert computed_text(st,first,.None,"min-width") != "3px"
 }
+
+test "a child that comes or goes at the end concerns only those who look there" {
+    let d = dom.Document.new()
+    let x = d.create_element("main")
+    d.append(d.root,x)
+    let rows:Vec<base.NodeId> = []
+    for _i in 0..20 {
+        let a = d.create_element("section")
+        d.append(x,a)
+        for _j in 0..20 { let p = d.create_element("p"); d.append(a,p) }
+        rows.push(a)
+    }
+    let e = Engine.new(Media {})
+    e.explaining = true
+    e.set_sheets([parse_sheet("""
+    section:first-child p { color:red }
+    section + section p { top:1px }
+    section ~ .late p { left:2px }
+    section:last-child { width:30px }
+    section:nth-last-child(2) { height:5px }
+    p:empty { min-width:6px }
+    ""","")])
+    let st = e.style_all(mut d)
+    d.log_mutations = true
+    let _ = e.explain(mut st)
+    let last = rows[19]
+    assert computed_text(st,last,.None,"width") == "30px"
+    let new = d.create_element("section")
+    d.set_attr(new,base.atom.CLASS,"late")
+    let inner = d.create_element("p")
+    d.append(new,inner)
+    d.append(x,new)
+    e.restyle(mut d,mut st)
+    let (_,tally) = e.explain(mut st)
+    let sum:u64 = 0
+    for n in tally { sum += n }
+    assert sum < 30
+    assert computed_text(st,last,.None,"width") == "auto"
+    assert computed_text(st,last,.None,"height") == "5px"
+    assert computed_text(st,rows[18],.None,"height") == "auto"
+    assert computed_text(st,new,.None,"width") == "30px"
+    assert computed_text(st,inner,.None,"top") == "1px"
+    assert computed_text(st,inner,.None,"left") == "2px"
+    d.changes.clear()
+    d.remove(new)
+    e.restyle(mut d,mut st)
+    assert computed_text(st,last,.None,"width") == "30px"
+    assert computed_text(st,rows[18],.None,"height") == "5px"
+    // At the front everybody can come out different.
+    d.changes.clear()
+    let first = d.create_element("section")
+    d.insert(x,first,rows[0])
+    e.restyle(mut d,mut st)
+    let p = d.at(rows[0]).first
+    assert computed_text(st,p,.None,"color") == "rgb(0, 0, 0)"
+    assert computed_text(st,p,.None,"top") == "1px"
+}
+
+test "text that changes restyles nobody unless its element was or gets empty" {
+    let d = dom.Document.new()
+    let x = d.create_element("main")
+    d.append(d.root,x)
+    let a = d.create_element("p")
+    d.append(x,a)
+    let b = d.create_element("i")
+    d.append(x,b)
+    let t = d.create_text("one")
+    d.append(a,t)
+    for _i in 0..50 { let p = d.create_element("b"); d.append(x,p) }
+    let e = Engine.new(Media {})
+    e.explaining = true
+    e.set_sheets([parse_sheet("p:empty + i { width:9px } main:has(p:empty) i { height:4px } b:last-child { top:1px } b:first-child i { top:1px }","")])
+    let st = e.style_all(mut d)
+    d.log_mutations = true
+    let _ = e.explain(mut st)
+    d.set_text(t,"two")
+    e.restyle(mut d,mut st)
+    d.changes.clear()
+    let u = d.create_text("three")
+    d.append(a,u)
+    d.remove(t)
+    e.restyle(mut d,mut st)
+    let (_,tally) = e.explain(mut st)
+    for n in tally { assert n == 0 }
+    assert st.version == d.version
+    assert computed_text(st,b,.None,"width") == "auto"
+    d.changes.clear()
+    d.set_text(u,"")
+    e.restyle(mut d,mut st)
+    assert computed_text(st,b,.None,"width") == "9px"
+    assert computed_text(st,b,.None,"height") == "4px"
+    d.changes.clear()
+    d.append(a,t)
+    e.restyle(mut d,mut st)
+    assert computed_text(st,b,.None,"width") == "auto"
+    assert computed_text(st,b,.None,"height") == "auto"
+    d.changes.clear()
+    d.remove(t)
+    e.restyle(mut d,mut st)
+    assert computed_text(st,b,.None,"width") == "9px"
+}
