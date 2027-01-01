@@ -423,6 +423,69 @@ priv fn svg_transform_box(g: Svg, n: base.NodeId, size: base.Size, shape: Option
     viewport
 }
 
+/// Where an element's own coordinates lie in its parent's.
+priv fn svg_matrix(g: Svg, n: base.NodeId, size: base.Size, q: raster.Path) -> base.Affine {
+    if node_style(g,n) is .Some(s) {
+        if n == g.root && !g.external { return base.IDENTITY }
+        if g.css is .Some(st) && s.transform.len() > 0 { return box_transform(st,s,svg_transform_box(g,n,size,.Some(q))) }
+    }
+    read_transforms(svg_property(g,n,css.prop.TRANSFORM,"transform")) ?? base.IDENTITY
+}
+
+/// The box around the outlines in a group, without strokes, in the group's own coordinates. None when nothing in it
+/// has one, or when it holds text, a picture or another viewport.
+priv fn group_bounds(g: Svg, n: base.NodeId, size: base.Size, depth: u32, mut budget: u32) -> Option<base.Rect> {
+    let box: [f32;4] = [FAR,FAR,0.0-FAR,0.0-FAR]
+    if !add_bounds(g,n,size,base.IDENTITY,depth,mut budget,mut box) || box[0] > box[2] { return .None }
+    .Some(ltrb(box[0],box[1],box[2],box[3]))
+}
+
+/// Adds what is inside `n`, whose coordinates `m` places. False when that can't be told.
+priv fn add_bounds(g: Svg, n: base.NodeId, size: base.Size, m: base.Affine, depth: u32, mut budget: u32, mut box: [f32;4]) -> bool {
+    if depth >= 64 { return false }
+    let d = g.d
+    if d.atoms.text(d.at(n).name) == "use" {
+        let link = attr(d,n,"href")
+        if !link.starts_with("#") || link.len() < 2 { return false }
+        let ref = by_id(d,link[1..],g.root)
+        if ref.is_none() { return true }
+        if view_box(d,ref).is_some() { return false }
+        let at = translate(length(svg_property(g,n,css.prop.X,"x"),size.w,0.0),length(svg_property(g,n,css.prop.Y,"y"),size.h,0.0))
+        let sub = Svg { d:g.d,css:g.css,images:g.images,root:g.root,external:g.external,boundary:ref,use_site:n,caller:.Some(g) }
+        return add_element(sub,ref,size,m.mul(at),depth+1,mut budget,mut box)
+    }
+    let child = d.at(n).first
+    while child.is_some() {
+        if d.at(child).kind is .Element && d.atoms.text(d.at(child).name) != "symbol" &&
+            !add_element(g,child,size,m,depth+1,mut budget,mut box) { return false }
+        child = d.at(child).next
+    }
+    true
+}
+
+/// `add_bounds` for an element in the coordinates `m` places.
+priv fn add_element(g: Svg, n: base.NodeId, size: base.Size, m: base.Affine, depth: u32, mut budget: u32, mut box: [f32;4]) -> bool {
+    if budget == 0 { return false }
+    budget -= 1
+    let d = g.d
+    let tag = d.atoms.text(d.at(n).name)
+    if tag == "defs" || svg_property(g,n,css.prop.DISPLAY,"display") == "none" || !svg_allowed(d,n) { return true }
+    if node_style(g,n) is .Some(s) && s.display is .None { return true }
+    if tag is "svg" | "text" | "image" | "foreignObject" { return false }
+    let q = svg_shape(g,n,size)
+    let at = m.mul(svg_matrix(g,n,size,q))
+    if q.pts.is_empty() {
+        if tag is "g" | "a" | "symbol" | "switch" | "use" { return add_bounds(g,n,size,at,depth,mut budget,mut box) }
+        return true
+    }
+    let r = map_rect(at,q.bounds())
+    box[0] = min2(box[0],r.x)
+    box[1] = min2(box[1],r.y)
+    box[2] = max2(box[2],r.right())
+    box[3] = max2(box[3],r.bottom())
+    true
+}
+
 priv fn svg_node(mut p: Painter, mut db: fonts.FontDb, g: Svg, n: base.NodeId, old: Pen, depth: u32, mut budget: u32) {
     if depth >= 64 || budget == 0 || p.cull.is_empty() { return }
     budget -= 1
@@ -432,15 +495,11 @@ priv fn svg_node(mut p: Painter, mut db: fonts.FontDb, g: Svg, n: base.NodeId, o
     if tag == "defs" || svg_property(g,n,css.prop.DISPLAY,"display") == "none" || !svg_allowed(d,n) { return }
     let a = inherit(g,n,old)
     let q = svg_shape(g,n,a.size)
-    let m = read_transforms(svg_property(g,n,css.prop.TRANSFORM,"transform")) ?? base.IDENTITY
+    let m = svg_matrix(g,n,a.size,q)
     let alpha = length(svg_property(g,n,css.prop.OPACITY,"opacity"),1.0,1.0)
     if node_style(g,n) is .Some(s) {
         if s.display is .None { return }
-        if n == g.root && !g.external { alpha = 1.0; m = base.IDENTITY }
-        else {
-            alpha = s.opacity
-            if g.css is .Some(st) && s.transform.len() > 0 { m = box_transform(st,s,svg_transform_box(g,n,a.size,.Some(q))) }
-        }
+        alpha = if n == g.root && !g.external { 1.0 } else { s.opacity }
     }
     if alpha <= 0.0 || invert(m).is_none() { return }
     save(mut p)
@@ -457,11 +516,14 @@ priv fn svg_node(mut p: Painter, mut db: fonts.FontDb, g: Svg, n: base.NodeId, o
     }
     let bounds = if q.pts.is_empty() { rect(0.0,0.0,a.size.w,a.size.h) } else { path_bounds(q) }
     let id = url_fragment(svg_property(g,n,css.prop.CLIP_PATH,"clip-path"))
-    if !id.is_empty() { svg_clip(mut p,g,if_rendered(d,g.css,by_id(d,id,n)),bounds,a.size,base.IDENTITY) }
     let mask = if_rendered(d,g.css,by_id(d,url_fragment(svg_property(g,n,css.prop.MASK,"mask")),n))
     let filter = if_rendered(d,g.css,by_id(d,url_fragment(svg_property(g,n,css.prop.FILTER,"filter")),n))
     if mask.is_some() && d.atoms.text(d.at(mask).name) != "mask" { mask = base.NO_NODE }
     if filter.is_some() && d.atoms.text(d.at(filter).name) != "filter" { filter = base.NO_NODE }
+    if tag is "g" | "a" | "switch" | "use" && (!id.is_empty() || mask.is_some() || filter.is_some()) {
+        bounds = group_bounds(g,n,a.size,depth,mut budget) ?? bounds
+    }
+    if !id.is_empty() { svg_clip(mut p,g,if_rendered(d,g.css,by_id(d,id,n)),bounds,a.size,base.IDENTITY) }
     let layer = alpha < 1.0 || mask.is_some() || filter.is_some()
     if layer { p.c.push_layer(alpha,.SrcOver,svg_filters(g,filter,scale_of(p.m),.Some(Place { r:bounds,size:a.size,m:p.m }))) }
     if tag == "svg" || tag == "g" || tag == "a" || tag == "symbol" {
