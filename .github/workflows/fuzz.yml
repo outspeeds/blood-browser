@@ -1,5 +1,5 @@
 # Feeds broken data to everything that reads what a site sends, and uses pages that change under the mouse.
-# Every run has seeds of its own. To repeat a failure: blood test FILE --release --seeds SEED:SEED+1
+# Every run has seeds of its own. To repeat a failure: blood test FILE --release --seeds SEED:1
 name: Fuzz
 on:
   workflow_dispatch:
@@ -38,11 +38,11 @@ jobs:
           (while sleep 30; do free -m | sed -n 2,3p; done) &
           failed=0
           from=$((GITHUB_RUN_NUMBER * 100000))
-          for x in html/fuzz:3000 css/fuzz:1000 fonts/fuzz:3000 paint/picture_fuzz:5000 netio/h1_fuzz:5000 netio/h2_fuzz:1500 tls12/fuzz:800; do
-            file=pkg/${x%:*}_tests.blood; to=$((from + ${x#*:}))
+          for x in html/fuzz:20000 css/fuzz:10000 fonts/fuzz:100000 paint/picture_fuzz:20000 netio/h1_fuzz:50000 netio/h2_fuzz:20000 tls12/fuzz:3000; do
+            file=pkg/${x%:*}_tests.blood; count=${x#*:}
             SECONDS=0
-            timeout -k 10 400 blood test "$file" --release --seeds "$from:$to" || { failed=1; echo "::error::$file failed between the seeds $from and $to"; }
-            echo "$file: $((to - from)) seeds in $SECONDS s" | tee -a "$GITHUB_STEP_SUMMARY"
+            timeout -k 10 400 blood test "$file" --release --seeds "$from:$count" || { failed=1; echo "::error::$file failed, $count seeds from $from"; }
+            echo "$file: $count seeds in $SECONDS s" | tee -a "$GITHUB_STEP_SUMMARY"
           done
           kill %1
           exit $failed
@@ -52,4 +52,4 @@ jobs:
         run: |
           (while sleep 30; do free -m | sed -n 2,3p; done) &
           from=$((GITHUB_RUN_NUMBER * 100000))
-          timeout -k 10 800 blood test pkg/pagehost/use_fuzz_tests.blood --seeds "$from:$((from + 300))"
+          timeout -k 10 800 blood test pkg/pagehost/use_fuzz_tests.blood --seeds "$from:300"
