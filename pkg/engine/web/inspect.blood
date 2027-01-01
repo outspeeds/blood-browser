@@ -250,8 +250,9 @@ pub fn Page.open_heap(mut p: Page, doc: u32) -> Option<Heap> {
         p.host.enter(back)
         return .None
     }
-    // A client may take its time. What a person did must end.
-    p.runtimes[0].set_deadline(if p.host.o.live { deadline_in(p.host.o.settle_ms) } else { 0 })
+    // A client may take its time. What a person did must end. The heap has the page's state by now, `p.host` is a stand-in.
+    let o = (p.runtimes[0].host.o.live, p.runtimes[0].host.o.settle_ms)
+    p.runtimes[0].set_deadline(if o.0 { deadline_in(o.1) } else { 0 })
     // Nothing outside of the heap holds bare values now.
     p.runtimes[0].tidy()
     p.runtimes[0].no_gc += 1
@@ -274,7 +275,7 @@ pub fn Page.close_heap(mut p: Page, h: Heap) {
     p.runtimes[h.ix].no_gc -= 1
     p.runtimes[h.ix].tidy()
     p.runtimes[h.ix].realm = 0
-    if p.host.o.live && p.runtimes[h.ix].terminated {
+    if p.runtimes[h.ix].host.o.live && p.runtimes[h.ix].terminated {
         p.runtimes[h.ix].jobs.clear()
         p.runtimes[h.ix].next_job = 0
         p.runtimes[h.ix].set_deadline(deadline_in(1000))
