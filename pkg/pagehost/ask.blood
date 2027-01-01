@@ -124,7 +124,7 @@ priv fn attend(asks: std.sync.Channel<Vec<u8>>, still: std.sync.Channel<Vec<u8>>
 }
 
 /// Run a tab with its second thread.
-priv fn attended(move io: net.Handle) -> u8 needs { std.sys.Stdio, std.tasks.Tasks, Pipe } fails { std.sys.IoError } {
+priv fn attended(move io: net.Handle, mut port: Option<jsjit.Port>) -> u8 needs { std.sys.Stdio, std.tasks.Tasks, Pipe } fails { std.sys.IoError } {
     let line = Line.open()
     let back = io.rx.sink()
     let asks: view std.sync.Channel<Vec<u8>> = line.asks
@@ -134,7 +134,7 @@ priv fn attended(move io: net.Handle) -> u8 needs { std.sys.Stdio, std.tasks.Tas
     let idle: view std.sync.Channel<u32> = line.idle
     let r = scope {
         let t = fork { attend(asks, still, handed, later, idle, back) }
-        let r = try { tab(move io, line)? }
+        let r = try { tab(move io, mut port, line)? }
         std.sync.Channel.close(line.asks)
         std.tasks.Task.join_ok(move t)
         r
