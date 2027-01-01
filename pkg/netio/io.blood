@@ -37,6 +37,8 @@ priv struct Job {
     retries: u32 = 0
     uploaded: u64 = 0
     upload_open: bool = false
+    /// Asked for as `http:` and tried as `https:` first: shield.blood.
+    upgraded: bool = false
     rel: SiteRel = .Same
     /// The chain left the page's origin and came through another, so `Origin` is "null".
     tainted: bool = false
@@ -125,6 +127,18 @@ pub linear struct Io {
     cache: Cache
     permissions: Vec<PreflightPermission> = []
     sockets: Vec<WsState>
+    /// `config.block_hosts`, and the compiled lists of `config.shields` (one or none).
+    blocked: HostSet
+    filters: Vec<std.ReadMap>
+    /// Hosts that only answer unencrypted, and requests to send there.
+    plain: Set<str> = Set.new()
+    retry: Vec<net.ReqId> = []
+    spared_top: str = ""
+    spared: u32 = 0
+    /// Requests of the page so far, how many protection stopped, and what it hides, by document.
+    asked: u32 = 0
+    stopped: u32 = 0
+    hiding: Map<u64, Hiding> = Map.new()
     issuers: Vec<Issuer> = []
     rng: Entropy
     now: u64
@@ -302,6 +316,7 @@ priv fn io_open(config: net.Config, events: std.sync.Sink<net.Event>, boot: std.
         dns: blank_dns(sip), lookups: Vec.new_linear<DnsWait>()
         roots: [], root_checks: Vec.new_linear<RootCheck>(), root_asks: [], root_waits: []
         jar: Jar.new(), cache: Cache.new(config.cache_bytes, config.cache_dir), sockets: []
+        blocked: HostSet.from_list(config.block_hosts), filters: Vec.new_linear<std.ReadMap>()
         rng: move rng, now: std.sys.Clock.now(), unix: std.sys.Clock.wall().ns / 1_000_000_000, next: 0
         net_in: std.bytes.Bytes.with_capacity(65_536), quit: false
     }
@@ -334,7 +349,8 @@ priv fn refuse_all(cmds: std.sync.Channel<net.Cmd>, events: std.sync.Sink<net.Ev
 
 pub fn Io.close(move io: Io) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process } {
     for i in 0..io.conns.len_linear() { io.conn_shut(i.to_u32(), true) }
-    let Io { events, bell, poller, conns, lookups, root_checks, font_lock, .. } = move io
+    let Io { events, bell, poller, conns, lookups, root_checks, font_lock, filters, .. } = move io
+    close_lists(move filters)
     Vec.drain_with(move font_lock, { move fd => std.sys.Fs.close_quiet(move fd) })
     Vec.drain_with(move root_checks, { move item => { let RootCheck { child, .. } = move item; child.abort() } })
     Vec.drain_with(move conns, { move c => c.discard() })
@@ -393,6 +409,7 @@ pub fn Io.soon(mut io: Io, at: u64) { if at < io.next { io.next = at } }
 /// Give waiting jobs their connections until nothing changes.
 priv fn Io.settle(mut io: Io)
     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
+    if !io.retry.is_empty() { io.send_again() }
     let rounds: u64 = 0
     while !io.dirty.is_empty() && rounds < 10_000 {
         rounds += 1
@@ -536,7 +553,7 @@ priv fn Io.command(mut io: Io, move c: net.Cmd)
                 .None => io.emit(.Failed { id, kind: .NotFound, message: "can't read $path" })
             }
         }
-        .LoadCache { id, name } => { let bytes = load_profile(io.config, name); io.emit(.Done { id, bytes: move bytes }) }
+        .LoadCache { id, name } => { let bytes = if name.starts_with(SHIELD_ASK) { io.shield_ask(name) } else { load_profile(io.config, name) }; io.emit(.Done { id, bytes: move bytes }) }
         .SaveCache { name, bytes } => save_profile(io.config, name, bytes)
         .ListFonts(id) => io.request_fonts(id, io.now + 2_000_000_000)
         .FinishFonts(id) => {

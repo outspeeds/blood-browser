@@ -1,0 +1,34 @@
+namespace net
+
+test "a third party gets a jar of its own on each site" {
+    let jar = Jar.new()
+    let ads = std.url.parse("https://ads.test/p")?
+    jar.set_line(ads, "id=1; Secure; SameSite=None; Path=/", .Http, .Cross, false, 1000, "https://one.test/", false, true)
+    assert jar.header(ads, .Cross, false, 1000, false, "https://one.test/a", false, true) == "id=1"
+    assert jar.header(ads, .Cross, false, 1000, false, "https://two.test/", false, true) == ""
+    // Nor does it see what it kept as a page of its own, or the other way round.
+    jar.set_line(ads, "own=2; Secure; SameSite=None; Path=/", .Http, .Same, true, 1000, "https://ads.test/")
+    assert jar.header(ads, .Cross, false, 1000, false, "https://one.test/", false, true) == "id=1"
+    assert jar.header(ads, .Same, true, 1000, false, "https://ads.test/") == "own=2"
+}
+
+test "another site hears only where a link came from, and that the page wants privacy" {
+    let page = std.url.parse("https://a.test/secret?q=1")?
+    let to = std.url.parse("https://b.test/x")?
+    let req = Request { url: to.text.clone(), referrer: page.text.clone(), referer_policy: "unsafe-url" }
+    assert request_referer(req, page, to) == "https://a.test/secret?q=1"
+    assert request_referer(req, page, to, true) == "https://a.test/"
+    assert request_referer(req, page, std.url.parse("https://www.a.test/")?, true) == "https://a.test/secret?q=1"
+    let from = Option.Some(page.clone())
+    let extra: Vec<Header> = []
+    for on in [true, false] {
+        let config = Config { shields: Shields { usual: Guard { on } } }
+        let sent = request_headers(HeaderInput { url: to, req, method: "GET", config, page: from, rel: .Cross, origin: "", cookie: "", h2: false, extra })
+        assert has_header(sent, "sec-gpc") == on
+        assert header_all(sent, "referer") == (if on { "https://a.test/" } else { "https://a.test/secret?q=1" })
+    }
+}
+
+test "pages only see fonts that come with Windows" {
+    assert common_font("arialbd.ttf") && common_font("segoeui.ttf") && !common_font("myfont.ttf") && !common_font("roboto-regular.ttf")
+}
