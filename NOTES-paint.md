@@ -1,0 +1,15 @@
+# Drawing speed: where the work stands
+
+Branch `work/paint`, started from 67d6e95. Goal: much faster drawing without changing a pixel.
+
+- **Done and measured (5cae5f4):** shadows, 85.6 to 15.4 ms on the shadow page. Pictures identical.
+- **Being checked (7dc3044, merged in 394dd9e):** letters in blocks, image rows, halving, underline gaps, glyph lookup,
+  the last picture's memory used again, links checked only when the scene is rebuilt.
+- **How it's measured:** the "Paint bench" workflow builds old and new code, compares 1545 pages and three timed ones
+  byte for byte, prints medians and a profile. It skips on `[check only]`.
+- **Windows, before:** Wikipedia scroll and redraw 3.4 to 3.67 ms (the "try" job of branches with the old code).
+- **Files outside pkg/paint and pkg/raster:** two `paint_cache.reuse` lines and `net.lower` in pkg/pagehost/main.blood,
+  `.desktop-tests`, tests/paint, paint-bench.yml.
+- **Tried and dropped:** building the whole browser twice to time real pages. The compiler failed after 44 minutes.
+- **Next:** the top of the new profile for the text page. Ideas: a cheaper scene key than a hash of every box, drawing
+  in bands on several threads, inset shadows, a scene that is updated instead of rebuilt.
