@@ -1,3 +1,5 @@
+pkg/css/invalidate_tests.blood
+pkg/css/restyle_fuzz_tests.blood
 pkg/engine/web/input_cursor_tests.blood
 pkg/net
 pkg/netio/shield_tests.blood
@@ -7,6 +9,4 @@ pkg/netio/headers_tests.blood
 pkg/engine/web/shield.blood
 pkg/raster
 pkg/paint
-pkg/css/invalidate_tests.blood
-pkg/css/restyle_fuzz_tests.blood
 pkg/engine/web/batch_tests.blood

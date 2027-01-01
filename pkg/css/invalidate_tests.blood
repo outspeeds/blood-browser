@@ -579,7 +579,7 @@ test "hovering and typing leave alone what only the focus changes" {
     d.note_state(field,true,dom.SEES_FOCUS)
     e.restyle(mut d,mut st)
     assert computed_text(st,cell,.None,"width") == "5px" && computed_text(st,cell,.None,"order") == "0"
-    d.nodes[field.ix].flags |= dom.F_CHECKED
+    d.nodes[field.ix].flags |= dom.F_CHECKED | dom.F_CHECKED_DIRTY
     d.note_state(field,false,dom.SEES_REST)
     e.restyle(mut d,mut st)
     assert computed_text(st,cell,.None,"width") == "5px" && computed_text(st,cell,.None,"order") == "7"
