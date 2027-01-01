@@ -258,7 +258,7 @@ priv fn forget_source(mut h: Host, url: str) {
 }
 
 pub fn MediaSource_is_type_supported(mut rt: js.Runtime, t: str) -> bool {
-    if !media_on(rt.host) || t.lower().find("codecs=") is .None { return false }
+    if !media_on(rt.host) || !t.lower().contains("codecs=") { return false }
     HTMLMediaElement_can_play_type(mut rt, t) != ""
 }
 pub fn MediaSource_can_construct_in_dedicated_worker() -> bool { false }
@@ -376,10 +376,10 @@ pub fn SourceBufferList_indexed_get(mut rt: js.Runtime, this: Handle, index: u32
 }
 
 /// Runs `f` with the buffer, or gives `none` where there is none.
-priv fn with_feed<T>(mut h: Host, this: Handle, none: T, f: (mut Feed) -> T) -> T {
-    if !media_on(h) { return none }
+priv fn with_feed<T>(mut h: Host, this: Handle, move none: T, f: (mut Feed) -> T) -> T {
+    if !media_on(h) { return move none }
     let s = studio(mut h)
-    let out = if s.feed_of(this) is .Some(k) { f(mut s.feeds[k]) } else { none }
+    let out = if s.feed_of(this) is .Some(k) { f(mut s.feeds[k]) } else { move none }
     put_studio(h, move s)
     out
 }
@@ -420,7 +420,7 @@ pub fn SourceBuffer_set_append_window_end(mut rt: js.Runtime, this: Handle, valu
     let _ = with_feed(mut rt.host, this, false, { mut x => { x.stream.until = to; true } })
 }
 
-priv fn signed_micros(v: f64) -> i64 { if v.is_finite() { (std.num.max(-1e12, std.num.min(v, 1e12)) * 1e6).to_i64() } else { 0 } }
+priv fn signed_micros(v: f64) -> i64 { if v.is_finite() { (std.num.max(-1e12f64, std.num.min(v, 1e12f64)) * 1e6f64).to_i64() } else { 0 } }
 
 pub fn SourceBuffer_buffered(mut rt: js.Runtime, this: Handle) -> Handle {
     let made = add_time_ranges(mut rt, TimeRanges {})
