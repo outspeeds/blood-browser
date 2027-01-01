@@ -59,9 +59,9 @@ jobs:
           p=${{ matrix.program }}
           time blood build $p.main --emit-ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/$p"
           grep -v '\.ll ' "$RUNNER_TEMP/$p/MANIFEST.txt" | cut -c1-300
-          time JOBS=4 bash apps/desktop/build-x64.sh "$RUNNER_TEMP/$p" out/$p.exe
+          time LTO=thin JOBS=4 bash apps/desktop/build-x64.sh "$RUNNER_TEMP/$p" out/$p.exe
           # Without link-time optimization, to see what it brings.
-          [ $p != jsbench ] || LTO= JOBS=4 bash apps/desktop/build-x64.sh "$RUNNER_TEMP/$p" out/$p-plain.exe
+          [ $p != jsbench ] || JOBS=4 bash apps/desktop/build-x64.sh "$RUNNER_TEMP/$p" out/$p-plain.exe
           ls -l out
       - uses: actions/upload-artifact@v7
         with:
