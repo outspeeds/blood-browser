@@ -242,9 +242,9 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.I
             d.next_ns = done + d.gap_ns
             d.stale = false
             if op == 10 || changed {
-                d.last = move shot
+                p.host.paint_cache.reuse(std.mem.replace(mut d.last, move shot))
                 bitmap = raster.Bitmap { w: d.last.w, h: d.last.h, px: [] }
-            }
+            } else { p.host.paint_cache.reuse(move shot) }
         }
         hand.follow(op, x, y)
         let cursor = hand.shape(mut p, op is 2 | 3 | 4 | 5 || bitmap.w > 0)

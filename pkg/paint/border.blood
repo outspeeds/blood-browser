@@ -390,7 +390,7 @@ priv fn paint_outer_shadows(mut p: Painter, s: css.ComputedStyle, shape: RBox, f
         let hole = raster.Path.new()
         hole.rect(grow(p.cull, 2.0).union(grow(shape.r, 2.0)))
         add_to(shape, mut hole, true)
-        p.c.clip_path(hole, .NonZero)
+        if p.c.record { p.c.clip_path(hole, .NonZero) } else { p.c.canvas.clip_path_near(hole, .NonZero, shadow_reach(p, s, shape)) }
     }
     let i = s.box_shadows.len()
     while i > 0 {
@@ -403,6 +403,22 @@ priv fn paint_outer_shadows(mut p: Painter, s: css.ComputedStyle, shape: RBox, f
         if sh.blur > 0.0 { p.c.shadow(path(q), sh.blur / 2.0, sh.color) } else { fill_box(mut p, q, sh.color) }
     }
     if !covered { restore(mut p) }
+}
+
+/// The device pixels that the outer shadows of a box can touch, when they are simple enough to know.
+priv fn shadow_reach(p: Painter, s: css.ComputedStyle, shape: RBox) -> Option<base.Rect> {
+    if p.m.b != 0.0 || p.m.c != 0.0 { return .None }
+    let all = EMPTY
+    for sh in s.box_shadows {
+        if sh.inset || sh.color.a == 0 { continue }
+        let q = spread(shape, sh.spread)
+        q.r = q.r.offset(sh.dx, sh.dy)
+        if q.r.is_empty() { continue }
+        if sh.blur > 0.0 && !p.c.canvas.is_box_shadow(path(q)) { return .None }
+        // Three sigmas, and a few pixels for rounding outwards.
+        all = all.union(grow(map_rect(p.m, q.r), max2(sh.blur, 0.0) * 1.5 * scale_of(p.m) + 4.0))
+    }
+    .Some(all)
 }
 
 /// Shadows inside the padding box.
