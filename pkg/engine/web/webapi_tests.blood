@@ -76,7 +76,8 @@ test "a script for every document runs before the page's own" {
 test "a person's page may call into a frame after its turn of the loop is over" {
     let p = Page.open(net.Handle.offline()?, PageOptions { visuals: false, scripts: true, settle_ms: 0 })
     defer p.close()
-    let _ = p.set_content("""<!doctype html><iframe></iframe><script>
+    let _ = p.set_content("""
+        <!doctype html><iframe></iframe><script>
         var got = "nothing"
         setTimeout(() => {
             const count = document.querySelector("iframe").contentWindow.Function("var n=0; for (var i=0; i<300000; i++) n++; return n")
