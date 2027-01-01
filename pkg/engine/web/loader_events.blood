@@ -24,6 +24,7 @@ priv fn event_id(ev: net.Event) -> u64 {
 
 /// Handle one event. Events of loads that were given up are dropped.
 pub fn Host.on_event(mut h: Host, move ev: net.Event) {
+    if h.tools.person() && kept_event(mut h, ev) { return }
     if ev is .CookieBatch(cookies) { h.publish_cookie_batch(cookies); return }
     if ev is .EncodedSize { .. } | .WsHandshake { .. } { return }
     let id = event_id(ev)

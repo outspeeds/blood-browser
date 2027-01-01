@@ -2,18 +2,32 @@
 /// its name, a line feed and a JSON object. An answer has one at most, and its flag `more` asks for the next.
 ///
 /// `can {"ops"}` answers `CAN`. `open {"url","front"}` is a page for a new tab, and `blocked {"url"}` one that
-/// a script wanted to open by itself.
+/// a script wanted to open by itself. `need {"url"}` is a site whose cookies the page waits for, and `keep`
+/// what it changed: both for the keeper.
 namespace pagehost
 
 /// Which requests besides the first ones does this engine know?
 pub const CAN: u32 = 50
 /// Their numbers. Whoever adds one adds it here.
-pub const OPS: str = "50"
+pub const OPS: str = "50 92"
+/// What the keeper (keep.blood) has of a site, as JSON.
+pub const KEEP: u32 = 92
 
 /// A page can't fill the window with tabs faster than this, per request.
 const MOST_NOTES: u64 = 64
 
-pub struct Daily { notes: Vec<str> = [] }
+pub struct Daily {
+    notes: Vec<str> = []
+    /// The site that the page waits for, and since when.
+    site: str = ""
+    since_ns: u64 = 0
+    /// When to look for changes again, and how often before resting.
+    look_ns: u64 = 0
+    looks: u32 = 0
+}
+
+const LOOK_NS: u64 = 400_000_000
+const PATIENCE_NS: u64 = 1_500_000_000
 
 pub fn Daily.start(mut p: web.Page) -> Daily {
     p.host.tools.held()
@@ -22,13 +36,16 @@ pub fn Daily.start(mut p: web.Page) -> Daily {
 
 /// Queue a note whose content is the JSON object `body`.
 pub fn Daily.say(mut d: Daily, name: str, body: str) {
-    if d.notes.len() < MOST_NOTES { d.notes.push("\u{1}$name\n$body") }
+    if d.notes.len() < MOST_NOTES { d.notes.push(note_of(name, body)) }
 }
+
+pub fn note_of(name: str, body: str) -> str { "\u{1}$name\n$body" }
 
 pub fn Daily.next(mut d: Daily) -> Option<str> { (try d.notes.remove(0)).ok() }
 
 /// Collect what the page wants of the window.
-fn Daily.listen(mut d: Daily, mut p: web.Page) {
+fn Daily.listen(mut d: Daily, mut p: web.Page, ran: bool) {
+    d.look_after(mut p, ran)
     if p.host.tools.popups.is_empty() { return }
     for x in std.mem.take(mut p.host.tools.popups) {
         let url = std.json.encode<str>(x.url)
@@ -38,8 +55,29 @@ fn Daily.listen(mut d: Daily, mut p: web.Page) {
     }
 }
 
+/// Ask for what is kept of the page's next site, and hand over what the page changed.
+priv fn Daily.look_after(mut d: Daily, mut p: web.Page, ran: bool) {
+    if !p.host.tools.keeps() { return }
+    let now = std.perf.now_ns()
+    if p.host.awaits_site() is .Some(url) {
+        let site = web.kept_site(url)
+        if site != d.site {
+            d.say("need", "{\"url\":${std.json.encode<str>(url)}}")
+            d.site = move site
+            d.since_ns = now
+        } else if now > d.since_ns + PATIENCE_NS { p.host.stop_waiting(); d.site = "" }
+    } else { d.site = "" }
+    // The last answers of the network come after the page has gone quiet.
+    if ran { d.looks = 3 }
+    if d.looks == 0 || now < d.look_ns { return }
+    d.looks -= 1
+    d.look_ns = now + LOOK_NS
+    if p.host.take_changes() is .Some(k) { d.say("keep", std.json.encode(k)) }
+    p.host.ask_cookies()
+}
+
 priv fn heard(mut p: web.Page, mut d: Daily) -> str {
-    d.listen(mut p)
+    d.listen(mut p, true)
     let out = std.mem.take(mut d.notes)
     std.text.join(out, " ").replace("\u{1}", "").replace("\n", " ")
 }

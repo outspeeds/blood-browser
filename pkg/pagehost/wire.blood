@@ -24,6 +24,8 @@ pub const REDRAW: u32 = 10
 /// The window shows the page from the amount on, in device pixels.
 pub const SCROLL_TO: u32 = 20
 priv const LONGEST_TEXT: u64 = 1_048_576
+/// Requests 90 to 109 carry files and everything kept of a site.
+priv const LONGEST_LOAD: u64 = 67_108_864
 
 pub struct Request {
     op: u32
@@ -59,7 +61,7 @@ priv fn take(n: u64) -> Option<std.bytes.Bytes> needs { std.sys.Stdio } fails { 
 pub fn request_of(head: [u8]) -> Option<(Request, u64)> {
     let word: Vec<u32> = [std.bytes.load_u32_le(head, i * 4) for i in 0..8u64]
     let scale = word[3].to_f32() / 96.0
-    let sane = word[1] > 0 && word[1] <= 8192 && word[2] > 0 && word[2] <= 8192 && scale >= 0.5 && scale <= 8.0 && word[7].to_u64() <= LONGEST_TEXT
+    let sane = word[1] > 0 && word[1] <= 8192 && word[2] > 0 && word[2] <= 8192 && scale >= 0.5 && scale <= 8.0 && word[7].to_u64() <= (if word[0] >= 90 && word[0] < 110 { LONGEST_LOAD } else { LONGEST_TEXT })
     if !sane { return .None }
     let r = Request {
         op: word[0], w: word[1], h: word[2], scale

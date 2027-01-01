@@ -1,1 +1,3 @@
 pkg/engine/web/scroll_parts_tests.blood
+pkg/engine/web/kept_tests.blood
+pkg/engine/web/win_popup_tests.blood

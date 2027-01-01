@@ -68,6 +68,8 @@ priv fn pending_navigation(mut p: Page) -> bool {
     let frame = p.host.view.parent != NO_SLOT
     // The limit is for a frame that keeps leaving by itself. Where another document sends it doesn't count.
     let sent = frame && p.host.view.initiator != NO_SLOT && p.host.view.initiator != p.host.at
+    // Somebody who follows one link after another is no endless loop.
+    if p.host.tools.person() && user_active(p.host) { p.hops = 0 }
     let hops = if sent { 0u32 } else if frame || p.host.window_of(p.host.at) != 0 { p.host.view.redirects } else { p.hops }
     if hops >= MAX_REFRESHES || (frame && (p.host.crowded() || frame_loop(p.host, nav.0))) {
         p.host.view.refresh = .None
