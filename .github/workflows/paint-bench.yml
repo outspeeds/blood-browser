@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 env:
   # What this branch started from.
-  BEFORE: 67d6e95
+  START: 67d6e95
 jobs:
   compare:
     runs-on: ubuntu-24.04
@@ -33,15 +33,15 @@ jobs:
           echo "56f2d69efbca86a911f67daf073b426152a68a7cae29757f5aa83f20b8008a10  $RUNNER_TEMP/blood-install.sh" | sha256sum -c -
           sh "$RUNNER_TEMP/blood-install.sh" --version "$version"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - name: Build the old and the new
+      - name: Build before and after
         run: |
-          git worktree add "$RUNNER_TEMP/old" "$BEFORE"
-          cp tests/paint/*.blood "$RUNNER_TEMP/old/tests/paint/"
+          git worktree add "$RUNNER_TEMP/source-before" "$START"
+          cp tests/paint/*.blood "$RUNNER_TEMP/source-before/tests/paint/"
           blood pkg fetch
-          time blood build paint.probe.main -o "$RUNNER_TEMP/new-probe"
-          cd "$RUNNER_TEMP/old"
+          time blood build paint.probe.main -o "$RUNNER_TEMP/after-probe"
+          cd "$RUNNER_TEMP/source-before"
           blood pkg fetch
-          time blood build paint.probe.main -o "$RUNNER_TEMP/old-probe"
+          time blood build paint.probe.main -o "$RUNNER_TEMP/before-probe"
       - name: Draw and compare
         run: |
           cd "$RUNNER_TEMP"
@@ -55,8 +55,8 @@ jobs:
           same=0; failed=0
           while IFS= read -r page; do
             ra=0; rb=0
-            timeout 120 ./old-probe --bench 0 a $fonts -- "$page" > /dev/null 2>&1 || ra=$?
-            timeout 120 ./new-probe --bench 0 b $fonts -- "$page" > /dev/null 2>&1 || rb=$?
+            timeout 120 ./before-probe --bench 0 a $fonts -- "$page" > /dev/null 2>&1 || ra=$?
+            timeout 120 ./after-probe --bench 0 b $fonts -- "$page" > /dev/null 2>&1 || rb=$?
             if [ $ra != $rb ]; then echo "$page: exit $ra and $rb"; failed=1; fi
             if [ $ra != 0 ]; then echo "$page: neither draws ($ra)"; fi
             if diff -rq a b; then same=$((same + 1)); else echo "DIFFERENT: $page"; failed=1; fi
@@ -64,8 +64,8 @@ jobs:
           done < more.txt
           echo "$same of $(wc -l < more.txt) more pages the same" | tee -a "$GITHUB_STEP_SUMMARY"
           for round in 1 2 3 4; do
-            for v in old new; do
-              ./$v-probe --bench 60 $([ $v = old ] && echo timed-a || echo timed-b) $fonts -- pages/*.html | sed "s/^/$v $round /"
+            for v in before after; do
+              ./$v-probe --bench 60 $([ $v = before ] && echo timed-a || echo timed-b) $fonts -- pages/*.html | sed "s/^/$v $round /"
             done
           done | tee times.txt
           { echo '```'; sort -k3,3 -k1,1 -k2,2 times.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
@@ -78,7 +78,7 @@ jobs:
           sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
           fonts=$(ls /usr/share/fonts/truetype/liberation/*.ttf)
           mkdir -p p
-          for v in old new; do
+          for v in before after; do
             for page in text shadows images; do
               perf record -q -e cpu-clock -F 2000 -o $v.data ./$v-probe --bench 300 p $fonts -- pages/$page.html || true
               echo "== $v $page"

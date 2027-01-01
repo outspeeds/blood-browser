@@ -75,7 +75,7 @@ priv fn bench_pages(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std
         let end = if tree.page.h > h { tree.page.h - h } else { 0.0 }
         let cache = paint.Cache.new()
         cache.scene_for(1, 1)
-        let out = std.bytes.Bytes.new()
+        let out: Vec<u8> = []
         let shots: Vec<paint.Options> = []
         for y in [0.0f32, 133.25, 800.0, end] {
             if y <= end { shots.push(paint.Options { clip: base.Rect { x: 0.0, y, w, h } }) }
@@ -85,11 +85,10 @@ priv fn bench_pages(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std
         shots.push(paint.Options { clip: base.Rect { x: 0.0, y: 0.0, w: 500.0, h: 400.0 }, scale: 2.0, backdrop: base.TRANSPARENT })
         for o in shots {
             let b = paint.render_with(mut cache, tree, doc, styles, mut db, images, o)
-            out.push_u32_le(b.w)
-            out.push_u32_le(b.h)
-            out.push_bytes(b.px)
+            for v in [b.w, b.h] { for k in 0u32..4 { out.push(((v >> (8 * k)) & 255).to_u8()) } }
+            out.append_copy(b.px)
         }
-        std.sys.Fs.write("${args[2]}/$i-${name[name.len() - 1]}.rgba", out.view_of()) ?? return 6
+        std.sys.Fs.write("${args[2]}/$i-${name[name.len() - 1]}.rgba", out) ?? return 6
         if times == 0 { continue }
         let same: Vec<u64> = []
         let moved: Vec<u64> = []

@@ -10,7 +10,7 @@ WORDS = ("browser page window history engine light paper river stone garden mark
 
 
 def text_page(r):
-    """A long encyclopedia article: a menu, a fact box, links everywhere, lists, tables and small raised numbers."""
+    """A long article: a menu, a fact box, links everywhere, lists, tables and small raised numbers."""
     def sentence():
         out = []
         for _ in range(r.randint(9, 22)):
@@ -43,7 +43,7 @@ h1,h2{{font:28px/36px serif;border-bottom:1px solid #a2a9b1;margin:16px 0 8px}} 
 h2 small{{font:13px sans-serif;margin-left:8px}} sup{{font-size:11px;line-height:1}} code{{background:#f8f9fa;border:1px solid #eaecf0;border-radius:2px;padding:1px 4px}}
 .facts{{float:right;width:250px;margin:0 0 12px 20px;border:1px solid #a2a9b1;background:#f8f9fa;font-size:12px;line-height:18px}}
 .data{{border-collapse:collapse}} .data td,.data th{{border:1px solid #a2a9b1;padding:3px 8px}} .data th{{background:#eaecf0}}
-</style><header>Encyclopedia</header><nav><ul>{menu}</ul></nav><main><h1>Long text</h1><table class=facts>{facts}</table>{''.join(body)}</main>'''
+</style><header>Articles</header><nav><ul>{menu}</ul></nav><main><h1>Long text</h1><table class=facts>{facts}</table>{''.join(body)}</main>'''
 
 
 def shadow_page(r):
