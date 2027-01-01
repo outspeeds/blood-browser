@@ -42,7 +42,7 @@ priv fn compile_lists(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, L
 
 /// `pagehost load URL [SWITCHES LISTS [OUT.png]]`: what a page asks for, how long it takes, and a picture.
 priv fn measure(move io: net.Handle, args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
-    let page = web.Page.open(move io, person())
+    let page = web.Page.open(move io, command())
     defer page.close()
     let s = Shielding {}
     // Without switches it only counts.

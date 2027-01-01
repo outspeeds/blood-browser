@@ -79,9 +79,16 @@ pub fn hosts_in(list: str) -> Vec<str> {
     move out
 }
 
+/// The same page for a command, which waits until there is an answer. A window goes on answering meanwhile.
+pub fn command() -> web.PageOptions {
+    let o = person()
+    o.live = false
+    move o
+}
+
 /// What a window would do: open, wait, draw, then scroll and draw again. Returns 1 if nothing was drawn.
 priv fn probe(move io: net.Handle, mut port: Option<jsjit.Port>, url: str, out: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
-    let page = web.Page.open(move io, person())
+    let page = web.Page.open(move io, command())
     defer page.close()
     page.host.attach_jit(std.mem.replace(mut port, .None))
     let t = std.perf.now_ns()

@@ -45,7 +45,7 @@ pub fn tells(px: [u8]) -> bool {
 
 /// Opens a page as a window with a process at hand does, and says when things happened, in ms after the address came.
 priv fn load_report(move io: net.Handle, url: str) -> u8 needs { std.sys.Stdio } {
-    let p = web.Page.open(move io, person())
+    let p = web.Page.open(move io, command())
     defer p.close()
     p.host.o.timings = true
     p.host.o.trace_turns = true
