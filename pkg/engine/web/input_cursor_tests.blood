@@ -1,0 +1,37 @@
+namespace web
+
+priv fn shape_at(mut p: Page, x: f32, y: f32) -> u32 { cursor_at(mut p.host, x, y).1 }
+
+test "the cursor for links, text, fields and what sets its own" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { visuals: false, scripts: true, width: 800.0, height: 640.0 })
+    defer p.close()
+    let rows = ["<a href=/x>A link with words</a>", "Ordinary words to select", "<input value=typed style='width:200px'>"
+        "<button style='width:200px'>A button here</button>", "<span style='user-select:none'>Not for selecting</span>"
+        "<span style='cursor:help'><b>Inside a helper</b></span>", "<span style='cursor:url(x.png) 2 2, -webkit-grab'>Own picture first</span>"
+        "<label>A label of a field</label>", "<div style='cursor:not-allowed;width:200px;height:20px'></div>"
+        "<div contenteditable style='width:200px;height:20px'></div>", "<a href=/x style='cursor:auto'>A link that is text</a>"
+        "<a>No link at all here</a>", "<textarea style='resize:none;width:200px;height:20px'></textarea>"]
+    let body = "<style>body{margin:0}section{position:absolute;left:0;margin:0;height:30px;width:400px}</style>"
+    for i in 0..rows.len() { body.push("<section style='top:${i * 40}px'>${rows[i]}</section>") }
+    let _ = p.set_content(body, "https://events.test/")
+    let got: Vec<u32> = []
+    for i in 0..rows.len() { got.push(shape_at(mut p, 20.0, (i * 40).to_f32() + 10.0)) }
+    assert got == [2, 3, 3, 1, 1, 8, 14, 1, 10, 3, 3, 3, 3]
+    // Beside the words of a line there is nothing to select.
+    assert shape_at(mut p, 390.0, 50.0) == 1 && shape_at(mut p, 900.0, 50.0) == 1
+}
+
+test "the cursor follows a hover rule, and shows the corner that resizes" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { visuals: false, scripts: true, width: 800.0, height: 640.0 })
+    defer p.close()
+    let _ = p.set_content("<style>body{margin:0}#x{width:100px;height:40px}#x:hover{cursor:crosshair}#t{position:absolute;top:100px;left:0;width:100px;height:60px;margin:0;resize:both;overflow:auto;border:0}</style><div id=x></div><div id=t></div>", "https://events.test/")
+    assert shape_at(mut p, 20.0, 20.0) == 1
+    p.hover_at(20.0, 20.0)?
+    assert shape_at(mut p, 20.0, 20.0) == 9
+    assert shape_at(mut p, 97.0, 157.0) == 13 && shape_at(mut p, 50.0, 130.0) == 1
+}
+
+test "the numbers of the cursor's names" {
+    assert cursor_number("auto") == 0 && cursor_number("url(a,b.png), auto") == 0 && cursor_number("url(a.png), pointer") == 2
+    assert cursor_number("se-resize") == 13 && cursor_number("-moz-grabbing") == 15 && cursor_number("none") == 16
+}
