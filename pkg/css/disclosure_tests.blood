@@ -89,3 +89,26 @@ test "content visibility CSSOM preserves values on skipped-ineligible boxes" {
     assert computed_text(s,div,.None,"content-visibility") == "auto"
     assert computed_text(s,unset,.None,"content-visibility") == "visible"
 }
+
+test "inherit in a disclosure asks its slots for what isn't inherited anyway" {
+    let d = dom.Document.new()
+    let node = d.create_element("details")
+    d.append(d.root,node)
+    let summary = d.create_element("summary")
+    d.append(node,summary)
+    let p = d.create_element("p")
+    d.append(node,p)
+    let inner = d.create_element("b")
+    d.append(summary,inner)
+    let e = Engine.new(Media {})
+    e.set_sheets([parse_sheet("details { box-sizing:border-box; color:red } * { box-sizing:inherit; color:inherit } details { box-sizing:border-box!important }","")])
+    for open in [false,true] {
+        if open { d.set_attr(node,base.atom.OPEN,"") }
+        let s = e.style_all(mut d)
+        assert computed_text(s,node,.None,"box-sizing") == "border-box"
+        for n in [summary,p,inner] {
+            assert computed_text(s,n,.None,"box-sizing") == "content-box"
+            assert computed_text(s,n,.None,"color") == computed_text(s,node,.None,"color")
+        }
+    }
+}
