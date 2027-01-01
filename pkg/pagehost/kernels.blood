@@ -21,18 +21,18 @@ priv fn take_switch(mut args: Vec<str>) -> bool {
 /// mailbox for its page. There is one such thread in a process, and it sleeps when no loop is hot.
 pub fn with_kernels<R>(mode: str, move io: net.Handle, body: (move net.Handle, mut Option<jsjit.Port>) -> R) -> R
     needs { jsjit.Native, std.tasks.Tasks, std.sys.Stdio } {
-    let port: Option<jsjit.Port> = .None
     if !jsjit.enabled(mode, 3) {
-        let r = body(move io, mut port)
-        if move port is .Some(p) { p.close() }
+        let none: Option<jsjit.Port> = .None
+        let r = body(move io, mut none)
+        if move none is .Some(p) { p.close() }
         return r
     }
     let (jobs, back, mine) = jsjit.open()
     defer jobs.release()
     defer back.release()
-    port = .Some(move mine)
     scope {
         let task = fork { jsjit.serve(jobs, back) }
+        let port = Option.Some(move mine)
         let r = body(move io, mut port)
         if move port is .Some(p) { p.close() }
         jobs.close()
