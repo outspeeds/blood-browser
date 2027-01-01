@@ -62,6 +62,8 @@ pub fn Hand.act(mut m: Hand, mut p: web.Page, op: u32, x: f32, y: f32, delta: i3
     if !(op is 3 | 52 | 54 | 70 | 71 | 72 | 73 | 74 | 75 | 79) { return false }
     if p.host.view.phase is .Empty { return true }
     if op == 79 {
+        // From now on with the causes too.
+        p.host.o.timings = true
         let rows: Vec<str> = []
         for i in 0..p.host.clock.names.len() { rows.push("${quoted(p.host.clock.names[i])}:${p.host.clock.us[i]}") }
         m.say("times", "{${std.text.join(rows, ",")}}")
