@@ -14,7 +14,8 @@ It has had no security audit, so only open pages you trust.
 Every page runs in a process that can't read or write the user's files, start programs, open other processes
 (pages included), add executable memory, use windows or the clipboard, or connect to this PC or the local network.
 `sandbox.c` says how. If Windows can't lock the process, no page opens. Websites on this PC (`localhost`)
-and in the local network don't open for the same reason, and the page says so at once. What a page process still has, and why:
+and in the local network don't open for the same reason, and the page says so at once. That covers every address that isn't public, also
+100.64.x.x to 100.127.x.x, which Tailscale and some internet providers use. What a page process still has, and why:
 
 - **The internet**, and Windows' name lookup, because the page's requests start here.
 - **System fonts and libraries**, to read only. Fonts installed for one user only are out of reach.

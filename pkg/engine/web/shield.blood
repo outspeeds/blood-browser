@@ -67,17 +67,17 @@ priv fn hide(mut h: Host, sheet: [u8]) {
 }
 
 /// Hides what came in with new classes and ids. `seen` has how many names of each document were looked
-/// at. Returns whether something was hidden, and how many requests were made and stopped on this page.
-pub fn Host.hide_new(mut h: Host, mut seen: Map<u64, u64>) -> (bool, u32, u32) {
+/// at. Returns whether something was hidden.
+pub fn Host.hide_new(mut h: Host, mut seen: Map<u64, u64>) -> bool {
     let back = h.at
-    let result = (false, 0u32, 0u32)
+    let hid = false
     for i in 0..h.documents() {
         let doc = frame_view(h, i).form_page
         if frame_view(h, i).retired || doc == 0 { continue }
         h.enter(i)
         let to = h.doc.atoms.count()
         let from = seen.get_cloned(doc) ?? 0
-        if to > from || i == back {
+        if to > from {
             seen.insert(doc, to)
             let ask = "names\n$doc"
             for n in from..to {
@@ -85,15 +85,17 @@ pub fn Host.hide_new(mut h: Host, mut seen: Map<u64, u64>) -> (bool, u32, u32) {
                 if name.len() > 1 && name.len() < 200 && !name.contains("\n") { ask.push("\n"); ask.push(name) }
             }
             let got = shield_ask(mut h, ask)
-            if got.len() >= 8 {
-                result.1 = std.bytes.load_u32_le(got, 0)
-                result.2 = std.bytes.load_u32_le(got, 4)
-                if got.len() > 8 { hide(mut h, got[8..]); result.0 = true }
-            }
+            if got.len() > 8 { hide(mut h, got[8..]); hid = true }
         }
     }
     h.enter(back)
-    result
+    hid
+}
+
+/// How many requests were made and stopped on this page.
+pub fn Host.shield_counts(mut h: Host) -> Option<(u32, u32)> {
+    let got = shield_ask(mut h, "names\n0")
+    if got.len() < 8 { .None } else { .Some((std.bytes.load_u32_le(got, 0), std.bytes.load_u32_le(got, 4))) }
 }
 
 /// Global Privacy Control, as the `Sec-GPC` header says it.
