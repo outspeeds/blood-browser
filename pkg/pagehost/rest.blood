@@ -1,0 +1,70 @@
+/// When a page gives memory back. A background tab sleeps when the window asks for it (op 11), and any other
+/// request wakes it. A page that stays awake tidies up once, in the first quiet moment after it loaded.
+namespace pagehost
+
+pub shareable extern service Memory {
+    fn discard(mut free: [u64]) = "pagehost_discard";
+    fn give_back() -> i32 = "pagehost_give_back";
+    fn sleep(on: i32) -> i32 = "pagehost_sleep";
+    fn unused(ms: u32) -> i32 = "pagehost_unused";
+}
+
+pub const SLEEP: u32 = 11
+priv const QUIET: u64 = 2_000_000_000
+
+/// `due` is when to tidy up, 0 when that's done.
+pub struct Rest { asleep: bool = false, due: u64 = 0 }
+
+/// An engine that waits for its first page sleeps too, once it's through with starting.
+pub fn Rest.at_start() -> Rest needs { Memory } {
+    if Memory.unused(300) == 0 { return Rest {} }
+    let _ = Memory.give_back()
+    let _ = Memory.sleep(1)
+    Rest { asleep: true }
+}
+
+/// Waking comes before anything else a request does. A page that is asleep stays so when it's only asked to sleep.
+pub fn Rest.wake(mut r: Rest, mut p: web.Page, op: u32) needs { Memory } {
+    if !r.asleep || op == SLEEP { return }
+    r.asleep = false
+    let _ = Memory.sleep(0)
+    p.wake()
+}
+
+/// After the answer, so the window never waits for this. Returns whether the last picture can go too.
+pub fn Rest.after(mut r: Rest, mut p: web.Page, op: u32, now: u64) -> bool needs { Memory } {
+    if r.asleep { return false }
+    if op != SLEEP {
+        r.due = tidy_at(r.due, op, p.at_rest(), now)
+        if r.due == 0 || now < r.due { return false }
+        r.due = 0
+        give(mut p, false)
+        return false
+    }
+    // A page that is still loading goes on. The window sees that in the answer and asks again later.
+    if !p.at_rest() { return false }
+    give(mut p, true)
+    r.asleep = true
+    r.due = 0
+    true
+}
+
+/// The moment to tidy up: a while after loading, or after the user's last action if that was later.
+pub fn tidy_at(due: u64, op: u32, still: bool, now: u64) -> u64 {
+    if op is 1 | 6 | 7 | 8 || !still || (due != 0 && op != 0) { return now + QUIET }
+    due
+}
+
+priv fn give(mut p: web.Page, sleep: bool) needs { Memory } {
+    p.rest(sleep, { mut free => Memory.discard(mut free) })
+    let _ = Memory.give_back()
+}
+
+test "tidying up waits for the page and the user, and happens once" {
+    let due = tidy_at(0, 1, false, 10)
+    assert due == 10 + QUIET
+    assert tidy_at(due, 0, true, 20) == due
+    assert tidy_at(due, 4, true, 20) == 20 + QUIET
+    assert tidy_at(due, 0, false, 30) == 30 + QUIET
+    assert tidy_at(0, 0, true, 40) == 0 && tidy_at(0, 4, true, 40) == 0
+}

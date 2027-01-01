@@ -10,7 +10,7 @@ pub shareable extern service Windows {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, Windows, Lock, Pipe } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Windows, Lock, Pipe, Memory } {
         let args = std.os.args()
         if lock(mut args) is .Some(code) { return code }
         let config = net.Config { allow_file: false, windows_roots: std.os.target() is .Windows }
@@ -190,15 +190,18 @@ pub fn next_gap(gap: u64, cost: u64, changed: bool, loading: bool) -> u64 {
 
 priv fn nothing() -> raster.Bitmap { raster.Bitmap { w: 0, h: 0, px: [] } }
 
-priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio, Pipe } fails { std.sys.IoError } {
+priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio, Pipe, Memory } fails { std.sys.IoError } {
     let p = web.Page.open(move io, web.PageOptions { scripts: true, visuals: true, observe_wait: true })
     defer p.close()
     prepare(mut p)
     let shield = Shielding {}
     let d = Drawing { last: nothing(), stale: false, gap_ns: SHORTEST_GAP, next_ns: 0, opened_ns: 0 }
+    // The fonts first: an engine that sleeps would get them ready slowly.
+    let _ = meanwhile(mut p)
+    let rest = Rest.at_start()
     let hand = Hand {}
     loop {
-        if meanwhile(mut p) { d.stale = true }
+        if !rest.asleep && meanwhile(mut p) { d.stale = true }
         let b = receive(32)?
         if b.len() != 32 { return 0 }
         let op = std.bytes.load_u32_le(b.view_of(), 0)
@@ -210,12 +213,22 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio, Pipe } fails { std
         let raw = receive(n)?
         if raw.len() != n { return 2 }
         let text = std.bytes.Bytes.into_str(move raw) ?? return 2
+        rest.wake(mut p, op)
         if op == OP_SHIELDS { shield.take(mut p, text); reply(p, shield, nothing(), d.last, "", 0)?; continue }
         let scale = dpi.to_f32() / 96.0
         let x = std.bytes.load_u32_le(b.view_of(), 16).to_i32().to_f32() / scale
         let y = std.bytes.load_u32_le(b.view_of(), 20).to_i32().to_f32() / scale
         let delta = std.bytes.load_u32_le(b.view_of(), 24).to_i32().to_f32()
         p.host.deadline = web.deadline_in(30_000)
+        if op == SLEEP {
+            reply(p, shield, nothing(), nothing(), "", hand.cursor << 8)?
+            if rest.after(mut p, op, std.perf.now_ns()) {
+                d.last = nothing()
+                let _ = Memory.give_back()
+                let _ = Memory.sleep(1)
+            }
+            continue
+        }
         // 0 is only time to run, 3 is the pointer moving.
         let at_once = resize(mut p, w.to_f32() / scale, h.to_f32() / scale, scale) || !(op is 0 | 3)
         if op is 1 | 6 | 7 | 8 { d.opened_ns = std.perf.now_ns() }
@@ -264,6 +277,7 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio, Pipe } fails { std
         let cursor = hand.shape(mut p, op != 0 || bitmap.w > 0)
         if error.is_empty() { error = hand.note() }
         reply(p, shield, bitmap, d.last, error, cursor)?
+        let _ = rest.after(mut p, op, std.perf.now_ns())
     }
 }
 

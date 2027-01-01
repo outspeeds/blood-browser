@@ -1,3 +1,7 @@
+pkg/app/page_rest_tests.blood
+pkg/fonts/rest_tests.blood
+pkg/base/mapped.blood
+pkg/paint/decoded.blood
 pkg/netio/names.blood
 pkg/netio/io_tests.blood
 pkg/netio/shield_tests.blood
@@ -7,4 +11,3 @@ pkg/css/disclosure_tests.blood
 pkg/css/sheet_tests.blood
 pkg/layout/grid_limits_tests.blood
 pkg/paint/render_tests.blood
-pkg/engine/web/images_decide_tests.blood

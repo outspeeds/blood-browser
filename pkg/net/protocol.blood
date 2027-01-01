@@ -227,7 +227,8 @@ pub enum Cmd {
     ClearCookies
     ClearHttp
     /// Font and other local files the engine asks for by path. Answered with `Event.Done`.
-    ReadFile { id: ReqId, path: str, sample: Option<FileSample> = .None }
+    /// With `map`, a large file may come back as `base.mapped_bytes` instead.
+    ReadFile { id: ReqId, path: str, sample: Option<FileSample> = .None, map: bool = false }
     /// A file for an `<input>`, or all that is in a folder. Answered with `Event.Uploads`.
     ReadUpload { id: ReqId, path: str }
     /// Installed fonts and the last published index, returned in one Fonts event.
