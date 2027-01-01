@@ -311,8 +311,8 @@ class Chrome:
         self.window = '--window-size=%d,%d' % (2 * W - w, 2 * H - h)
         self.warm = self.launch()
         time.sleep(3)
-        # With the limit of 60 pictures a second off, or every step would take 16.7 ms.
-        self.free = self.launch('--disable-frame-rate-limit', '--disable-gpu-vsync')
+        # With the limit of 60 pictures a second off, or every step would take 16.7 ms, and with the part that tells when a picture was shown.
+        self.free = self.launch('--disable-frame-rate-limit', '--disable-gpu-vsync', '--enable-gpu-benchmarking')
         time.sleep(3)
 
     def profile(self):
@@ -382,23 +382,24 @@ class Chrome:
         return c, t, s
 
     def scroll(self, site, path, steps):
-        """Scrolls in every frame as fast as frames come. A step is the time from one frame to the next."""
+        """Scrolls, waits until Chrome says the new picture has been shown, and scrolls on. Parts of it may not be drawn yet."""
         c, t, s = self.ready(site, path)
         try:
             before = winmem.worked([c.p.pid])
-            times = c.evaluate(s, '''new Promise(function (done) { var out = [], last = 0, n = 0
-              function frame(now) { now = performance.now(); if (n) out.push((now - last) / 1000); last = now; if (n++ < %d) { scrollBy(0, 120); requestAnimationFrame(frame) } else done(out) }
-              requestAnimationFrame(frame) })''' % steps)
+            times = c.evaluate(s, '''new Promise(function (done) { var out = []
+              function step() { var t = performance.now(); scrollBy(0, 120); chrome.gpuBenchmarking.addSwapCompletionEventListener(function () {
+                out.push((performance.now() - t) / 1000); if (out.length < %d) step(); else done(out) }) }
+              step() })''' % steps)
             return {'step': times, 'work': (winmem.worked([c.p.pid]) - before) / steps}
         finally: c.ask('Target.closeTarget', targetId=t)
 
     def click(self, site, path, times):
-        """A real click, until the frame after the one that shows its effect begins."""
+        """A real click, until Chrome says the picture with its effect has been shown."""
         c, t, s = self.ready(site, path)
         try:
             out, before = [], winmem.worked([c.p.pid])
             for _ in range(times):
-                c.evaluate(s, 'window.shown = new Promise(function (r) { addEventListener("click", function () { requestAnimationFrame(function () { requestAnimationFrame(r) }) }, { once: true }) }); 0')
+                c.evaluate(s, 'window.shown = new Promise(function (r) { addEventListener("click", function () { requestAnimationFrame(function () { chrome.gpuBenchmarking.addSwapCompletionEventListener(r) }) }, { once: true }) }); 0')
                 at = time.perf_counter()
                 for kind in ('mousePressed', 'mouseReleased'): c.send('Input.dispatchMouseEvent', s, type=kind, x=100, y=100, button='left', clickCount=1)
                 c.evaluate(s, 'window.shown.then(function () { return 1 })')

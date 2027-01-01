@@ -7,6 +7,7 @@
 Pages shared between processes (program files, shared pictures) are in none of them, so nothing counts twice.
 `machine` is the memory promised to all programs together, which does include shared memory."""
 import ctypes as C
+import time
 from ctypes import wintypes as W
 
 MB = 2 ** 20
@@ -84,13 +85,18 @@ def look(pid):
 
 
 def total(pids):
-    """All of them together. A process that ends while we look counts for nothing, one we may not read is an error."""
+    """All of them together. Windows lets nobody read a process that is just ending, so one that can't be read gets a moment
+    to go. If it stays, that is an error: nothing is left out."""
     t, n = {'held': 0, 'ram': 0, 'committed': 0}, 0
     for pid in family(pids):
-        try: m = look(pid)
-        except OSError as e:
-            if e.winerror == 87: continue
-            raise
+        for patience in range(20):
+            try: m = look(pid)
+            except OSError:
+                if pid not in family(pids): m = None; break
+                if patience == 19: raise
+                time.sleep(.1)
+            else: break
+        if not m: continue
         n += 1
         for k in t: t[k] += m[k]
     return {**t, 'processes': n}

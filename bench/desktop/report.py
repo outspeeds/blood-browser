@@ -5,7 +5,7 @@
 import json, statistics, sys
 
 # Worse by this share, by at least this much, and beyond every run of the other engine: then it counts.
-# Two runs of one engine differ by less, see docs/benchmarks.md in the window's repository.
+# In the first run on GitHub, what two engines had in common differed by up to 6%, and processor time of a click by 12%.
 MARGIN = {'ms': (1.20, 3.0), 'MB': (1.10, 3.0)}
 TITLES = [('start', 'Starting'), ('load', 'Loading a page'), ('draw', 'Scrolling and redrawing'), ('js', 'JavaScript'), ('memory', 'Memory')]
 NAMES = {'article': 'long article', 'styles': 'heavy styles', 'pictures': '60 pictures', 'app': 'script-heavy app'}

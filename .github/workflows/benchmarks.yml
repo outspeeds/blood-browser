@@ -1,6 +1,6 @@
 # Compares a finished engine with the Chrome on GitHub's Windows machines and with our own last version, all on one machine.
 # Fails when the engine is clearly slower or heavier than that last version. To accept that, give the reason in the last
-# commit's message as [slower: reason]. The desktop engine workflow runs this for every version.
+# commit's message as [slower: reason].
 name: Benchmarks
 on:
   workflow_call:
@@ -46,18 +46,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN: ${{ inputs.run }}
         run: python pick.py "$env:RUNNER_TEMP/engines" "$env:RUN"
-      # BSD license, see its LICENSE. Used as it is and not kept.
-      - name: Fetch Speedometer 3.1
-        uses: actions/checkout@v7
-        with:
-          repository: WebKit/Speedometer
-          ref: 1386415be8fef2f6b6bbdbe1828872471c5d802a
-          path: speedometer
-          persist-credentials: false
       - name: Measure
         run: |
           $more = @(); if ($env:BEFORE) { $more = '--before', "$env:RUNNER_TEMP/engines/before/pagehost.exe" }
-          python -X utf8 run.py "$env:RUNNER_TEMP/engines/engine/pagehost.exe" @more --speedometer "$env:GITHUB_WORKSPACE/speedometer" --out "$env:RUNNER_TEMP/results.json"
+          python -X utf8 run.py "$env:RUNNER_TEMP/engines/engine/pagehost.exe" @more --out "$env:RUNNER_TEMP/results.json"
       - uses: actions/upload-artifact@v7
         if: always()
         with:

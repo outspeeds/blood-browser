@@ -5,8 +5,8 @@ function random(seed) { return function (n) { seed = (seed * 1103515245 + 12345)
 var jobs = {
   numbers: function () {
     var inside = 0
-    for (var y = 0; y < 120; y++) for (var x = 0; x < 160; x++) {
-      var a = 0, b = 0, i = 0, p = x / 80 - 1.5, q = y / 60 - 1
+    for (var y = 0; y < 240; y++) for (var x = 0; x < 320; x++) {
+      var a = 0, b = 0, i = 0, p = x / 160 - 1.5, q = y / 120 - 1
       while (a * a + b * b < 4 && i < 100) { var t = a * a - b * b + p; b = 2 * a * b + q; a = t; i++ }
       if (i === 100) inside++
     }
@@ -14,7 +14,7 @@ var jobs = {
   },
   bytes: function () {
     var a = new Uint8Array(200000), s = 0
-    for (var r = 0; r < 4; r++) for (var i = 0; i < a.length; i++) { a[i] = a[i] + i * 7; s = (s + a[i]) | 0 }
+    for (var r = 0; r < 16; r++) for (var i = 0; i < a.length; i++) { a[i] = a[i] + i * 7; s = (s + a[i]) | 0 }
     return s
   },
   objects: function () {
@@ -25,7 +25,7 @@ var jobs = {
     return p.x + p.y
   },
   closures: function () {
-    var a = []; for (var i = 0; i < 20000; i++) a.push(i)
+    var a = []; for (var i = 0; i < 200000; i++) a.push(i)
     return a.map(function (x) { return x * 3 }).filter(function (x) { return x % 2 === 0 }).reduce(function (s, x) { return s + x }, 0) + a.slice().reverse().indexOf(5)
   },
   sorting: function () {
@@ -39,11 +39,11 @@ var jobs = {
   },
   strings: function () {
     var n = random(9), s = ''
-    for (var i = 0; i < 20000; i++) s += String.fromCharCode(97 + n(26)) + (i % 9 ? '' : ' ')
+    for (var i = 0; i < 100000; i++) s += String.fromCharCode(97 + n(26)) + (i % 9 ? '' : ' ')
     return s.split(' ').map(function (w) { return w.toUpperCase() + w.slice(1, 3) }).join('-').length + s.indexOf('zzzz')
   },
   patterns: function () {
-    var s = ''; for (var i = 0; i < 2000; i++) s += 'user' + i + '@mail' + i % 7 + '.example, '
+    var s = ''; for (var i = 0; i < 20000; i++) s += 'user' + i + '@mail' + i % 7 + '.example, '
     return s.match(/[a-z]+\d+@[a-z0-9]+\.example/g).length + s.replace(/(\d+)@/g, '<$1>').length
   },
   json: function () {

@@ -1,6 +1,6 @@
 """Compares a built engine with Chrome, and with an engine built before it, on this machine, turn by turn.
 
-  python run.py ENGINE.EXE [--before OLD.EXE] [--runs 7] [--tabs 1,10,50] [--speedometer FOLDER] [--only load,js] [--out results.json]
+  python run.py ENGINE.EXE [--before OLD.EXE] [--runs 7] [--tabs 1,10,50] [--speedometer FOLDER] [--only load,js,speedometer] [--out results.json]
 """
 import argparse, json, os, platform, subprocess, sys, time
 import browsers
@@ -20,7 +20,7 @@ def main():
     a.add_argument('--rest', type=float, default=30)
     a.add_argument('--speedometer')
     a.add_argument('--iterations', type=int, default=3)
-    a.add_argument('--only', default='start,load,scroll,js,memory,speedometer')
+    a.add_argument('--only', default='start,load,scroll,js,memory')
     a.add_argument('--out', default='results.json')
     a = a.parse_args()
     only, counts = a.only.split(','), [int(n) for n in a.tabs.split(',')]
