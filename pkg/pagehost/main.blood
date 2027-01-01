@@ -35,10 +35,9 @@ pub fn main() -> u8 {
             let url = args[1].clone()
             let script = ""
             if args.len() == 3 {
-                let read = try { std.sys.Fs.read(args[2])? }
-                match read {
-                    .Ok(text) => script = std.text.from_utf8_lossy(text)
-                    .Err(_) => { std.sys.Stdio.eprintln("can't read the script"); return 2 }
+                match block_list(args[2]) {
+                    .Some(text) => script = move text
+                    .None => { std.sys.Stdio.eprintln("can't read the script"); return 2 }
                 }
             }
             return with_io(config, { move io => survey(move io, url, script) })
