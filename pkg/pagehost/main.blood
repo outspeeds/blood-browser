@@ -208,18 +208,21 @@ priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>) -> u8 needs { std
         let text = std.bytes.Bytes.into_str(move raw) ?? return 2
         if op == OP_SHIELDS { shield.take(mut p, text); reply(p, shield, nothing(), d.last, "", 0)?; continue }
         let scale = dpi.to_f32() / 96.0
-        let x = std.bytes.load_u32_le(b.view_of(), 16).to_f32() / scale
-        let y = std.bytes.load_u32_le(b.view_of(), 20).to_f32() / scale
+        let x = std.bytes.load_u32_le(b.view_of(), 16).to_i32().to_f32() / scale
+        let y = std.bytes.load_u32_le(b.view_of(), 20).to_i32().to_f32() / scale
         let delta = std.bytes.load_u32_le(b.view_of(), 24).to_i32().to_f32()
         p.host.deadline = web.deadline_in(30_000)
         // 0 is only time to run, 3 is the pointer moving.
         let at_once = resize(mut p, w.to_f32() / scale, h.to_f32() / scale, scale) || !(op is 0 | 3)
         if op is 1 | 6 | 7 | 8 { d.opened_ns = std.perf.now_ns() }
         let error = ""
-        act(mut p, op, x, y, delta, text) catch {
-            web.LoadError { message, .. } => { if op is 1 | 8 { error = message.clone() } }
+        if !hand.act(mut p, op, x, y, delta.to_i32(), text) {
+            act(mut p, op, x, y, delta, text) catch {
+                web.LoadError { message, .. } => { if op is 1 | 8 { error = message.clone() } }
+            }
         }
-        if op != 0 { d.stale = true }
+        if op != 0 || hand.rest(mut p) { d.stale = true }
+        if hand.blinks() { d.stale = true; d.next_ns = 0 }
         if op == 3 { d.next_ns = std.num.min(d.next_ns, std.perf.now_ns() + 2 * SHORTEST_GAP) }
         // An answer to the user mustn't wait for the page's own work.
         let until = web.deadline_in(if op == 0 { 12 } else { 3 })
@@ -239,6 +242,8 @@ priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>) -> u8 needs { std
             let shot = p.screenshot(web.ShotOptions {}) catch {
                 web.LoadError { message, .. } => { error = message.clone(); nothing() }
             }
+            let view = p.host.view.size
+            hand.draw_caret(mut p, mut shot, base.Rect { x: p.host.view.scroll.x, y: p.host.view.scroll.y, w: view.w, h: view.h })
             let done = std.perf.now_ns()
             let changed = shot.w != d.last.w || shot.h != d.last.h || shot.px != d.last.px
             d.gap_ns = next_gap(d.gap_ns, done - now, changed, loading)
@@ -249,8 +254,8 @@ priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>) -> u8 needs { std
                 bitmap = raster.Bitmap { w: d.last.w, h: d.last.h, px: [] }
             } else { p.host.paint_cache.reuse(move shot) }
         }
-        hand.follow(op, x, y)
-        let cursor = hand.shape(mut p, op is 2 | 3 | 4 | 5 || bitmap.w > 0)
+        let cursor = hand.shape(mut p, op != 0 || bitmap.w > 0)
+        if error.is_empty() { error = hand.note() }
         reply(p, shield, bitmap, d.last, error, cursor)?
     }
 }
