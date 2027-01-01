@@ -105,8 +105,12 @@ priv fn attend(asks: std.sync.Channel<Vec<u8>>, still: std.sync.Channel<Vec<u8>>
 priv fn attended(move io: net.Handle) -> u8 needs { std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let line = Line.open()
     let back = io.rx.sink()
+    let asks: view std.sync.Channel<Vec<u8>> = line.asks
+    let still: view std.sync.Channel<Vec<u8>> = line.still
+    let handed: view std.sync.Channel<Request> = line.handed
+    let later: view std.sync.Channel<Request> = line.later
     let r = scope {
-        let t = fork { attend(line.asks, line.still, line.handed, line.later, back) }
+        let t = fork { attend(asks, still, handed, later, back) }
         let r = try { tab(move io, line)? }
         std.sync.Channel.close(line.asks)
         std.tasks.Task.join_ok(move t)
