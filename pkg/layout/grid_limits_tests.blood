@@ -198,3 +198,21 @@ test "long grid allowance agrees with a fresh layout across retained edits" {
         assert t.same_result(fresh)
     }
 }
+
+test "an area that the grid doesn't have is the line after it, even in a grid without names" {
+    for bare in [false,true] {
+        let p = page()
+        let name = p.doc.atoms.intern("copyright")
+        let root = add(mut p,0,if bare { style(.Grid) } else { grid_box(grid_spec([])) })
+        let a = add(mut p,root,style(.Block))
+        let b = add(mut p,root,style(.Block))
+        let last = style(.Block)
+        last.grid_column = (.Named { name,nth:1 },.Named { name,nth:1 })
+        last.grid_row = (.Named { name,nth:1 },.Named { name,nth:1 })
+        let c = add(mut p,root,move last)
+        for n in [a,b,c] { let _ = words(mut p,n,"Title") }
+        let t = solve(p)
+        assert rect(t,a).y == rect(t,b).y && rect(t,b).x > rect(t,a).x
+        assert rect(t,c).x == rect(t,b).x && rect(t,c).y > rect(t,b).y
+    }
+}

@@ -295,6 +295,25 @@ test "prepare sizes the largest visible use once, not the offscreen one" {
     assert pixel(bm,17,17) == rgb(23,51,114)
 }
 
+test "an image that is still to come leaves its place empty, a failed one shows the icon" {
+    let pg = page(64.0,64.0)
+    let b = add_box(mut pg,1,"img",rect(0.0,0.0,40.0,40.0),base.TRANSPARENT)
+    pg.t.boxes[b].kind = .Replaced
+    let n = pg.t.boxes[b].node
+    pg.d.set_attr(n,base.atom.SRC,"x")
+    let failed = shot(mut pg)
+    pg.im.by_node.insert(n.ix,COMING)
+    let waiting = shot(mut pg)
+    let marks: u64 = 0
+    for y in 0u32..40 {
+        for x in 0u32..40 {
+            if pixel(failed,x,y) != base.WHITE { marks += 1 }
+            assert pixel(waiting,x,y) == base.WHITE
+        }
+    }
+    assert marks > 40
+}
+
 test "backdrop filter affects only the border box" {
     let pg = page(40.0,24.0)
     pg.s.pool[1].background = base.BLACK
