@@ -189,7 +189,11 @@ pub fn Canvas.clip_rect(mut c: Canvas, r: base.Rect) {
     c.clip_path(p, .NonZero)
 }
 
-pub fn Canvas.clip_path(mut c: Canvas, p: Path, rule: FillRule) {
+pub fn Canvas.clip_path(mut c: Canvas, p: Path, rule: FillRule) { c.clip_path_near(p, rule, .None) }
+
+/// `clip_path` for drawing that stays inside `near`, in device pixels: nothing shows outside of it. The edge of
+/// the path is the same to the last bit, but a page full of small boxes needs no mask as large as the page for each.
+pub fn Canvas.clip_path_near(mut c: Canvas, p: Path, rule: FillRule, near: Option<base.Rect>) {
     if path_box(p) is .Some(r) && upright(c.m, r) is .Some(b) {
         c.clip.cut(b.x0, b.y0, b.x1, b.y1)
         return
@@ -199,24 +203,50 @@ pub fn Canvas.clip_path(mut c: Canvas, p: Path, rule: FillRule) {
         c.clip.x1 = c.clip.x0
         return
     }
-    let w = c.scan.w
-    let h = c.scan.h
-    let mask = Mask { x: c.scan.x, y: c.scan.y, w, h, a: Vec.filled(w.to_u64() * h.to_u64(), 0) }
+    // The part of the window to keep: rows and columns.
+    let y0: u32 = 0
+    let y1 = c.scan.h
+    let x0: u32 = 0
+    let x1 = c.scan.w
+    if near is .Some(r) {
+        x0 = imin(imax(to_px(r.x.floor()) - c.scan.x, 0), x1.to_i32()).to_u32()
+        y0 = imin(imax(to_px(r.y.floor()) - c.scan.y, 0), y1.to_i32()).to_u32()
+        x1 = imin(imax(to_px(r.right().ceil()) - c.scan.x, x0.to_i32()), x1.to_i32()).to_u32()
+        y1 = imin(imax(to_px(r.bottom().ceil()) - c.scan.y, y0.to_i32()), y1.to_i32()).to_u32()
+        if x1 <= x0 || y1 <= y0 {
+            c.clip.x1 = c.clip.x0
+            return
+        }
+    }
+    let w = x1 - x0
+    let h = y1 - y0
+    let mask = Mask { x: c.scan.x + x0.to_i32(), y: c.scan.y + y0.to_i32(), w, h, a: Vec.filled(w.to_u64() * h.to_u64(), 0) }
     let solid: Vec<Run> = Vec.with_capacity(h.to_u64())
     c.scan.sort_bands()
     c.scan.need_row()
-    for row in 0..h {
-        if row % BAND == 0 { c.scan.band(row / BAND, rule) }
+    for row in 0..c.scan.h {
+        if row % BAND == 0 {
+            if row >= y1 { break }
+            if row + BAND > y0 { c.scan.band(row / BAND, rule) } else { c.scan.skip_band(row / BAND) }
+        }
+        if row / BAND < y0 / BAND { continue }
+        // Every row of a band gives its cells back, clean.
         c.scan.resolve(row % BAND, rule)
+        if row < y0 || row >= y1 { continue }
         clip_runs(mut c.scan, c.clip, c.masks, c.scan.y + row.to_i32())
-        let at = row.to_u64() * w.to_u64()
+        let at = (row - y0).to_u64() * w.to_u64()
         let best = Run { x0: 0, x1: 0, v: 255 }
         for r in c.scan.runs {
+            let l = std.num.max(r.x0, x0)
+            let t = std.num.min(r.x1, x1)
+            if t <= l { continue }
+            let from = at + (l - x0).to_u64()
+            let to = at + (t - x0).to_u64()
             if r.v == FROM_COV {
-                let _ = std.slice.copy_from(mut mask.a[at + r.x0.to_u64()..at + r.x1.to_u64()], c.scan.cov[r.x0.to_u64()..r.x1.to_u64()])
+                let _ = std.slice.copy_from(mut mask.a[from..to], c.scan.cov[l.to_u64()..t.to_u64()])
             } else {
-                for i in r.x0..r.x1 { mask.a[at + i.to_u64()] = r.v.to_u8() }
-                if r.v == 255 && r.x1 - r.x0 > best.x1 - best.x0 { best = r }
+                for i in from..to { mask.a[i] = r.v.to_u8() }
+                if r.v == 255 && t - l > best.x1 - best.x0 { best = Run { x0: l - x0, x1: t - x0, v: 255 } }
             }
         }
         solid.push(best)

@@ -1,0 +1,10 @@
+/// Opens a page from the network and times drawing it again, after a scroll and not, with the whole browser behind it.
+Package {
+    name: "realpaint"
+    entry: "realpaint.main"
+    caps: [.Clock, .Fs, .Net, .Process, .Env, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "engine" }, Dep { name: "base" }, Dep { name: "raster" }, Dep { name: "net" }
+        Dep { name: "netio", caps: [.Clock, .Fs, .Net, .Process, .Env, .Random, .Scheduler] }
+    ]
+}
