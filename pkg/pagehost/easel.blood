@@ -139,8 +139,8 @@ fn Easel.update(mut v: Easel, mut p: web.Page, r: Request, ran: bool) -> Scene f
             return Scene {}
         }
         // What is out of sight waits until the page has finished its own work.
-        let free = !loading && (!ran || now >= v.share_ns)
-        if r.op == IDLE && s.strips.is_empty() && free { v.paint_far(mut p, r, mut s)? }
+        let free = r.op == SCROLL_TO || !loading && (!ran || now >= v.share_ns)
+        if r.op is IDLE | SCROLL_TO && s.strips.is_empty() && free { v.paint_far(mut p, r, mut s)? }
         v.hurries = free && v.board.far(false, 1).is_some()
         if v.board.near(true).is_some() { v.dirty = true }
     }
@@ -186,7 +186,7 @@ pub fn Easel.sent(mut v: Easel) { for i in 0..v.news.len() { v.news[i] = false }
 
 fn Easel.paint_near(mut v: Easel, mut p: web.Page, r: Request, due: bool, now: u64, loading: bool, mut s: Scene) fails { web.LoadError } {
     let doubtful = due && v.board.near(true) != v.board.near(false)
-    if v.board.near(due) is .Some(span) { v.paint(mut p, r, span, mut s)? }
+    if v.board.near(due) is .Some(span) { v.paint(mut p, r, if r.op == SCROLL_TO { v.board.ahead(span, 2) } else { span }, mut s)? }
     v.ready = true
     if !doubtful { return }
     let done = std.perf.now_ns()
@@ -198,7 +198,7 @@ fn Easel.paint_near(mut v: Easel, mut p: web.Page, r: Request, due: bool, now: u
 fn Easel.paint_far(mut v: Easel, mut p: web.Page, r: Request, mut s: Scene) fails { web.LoadError } {
     if v.board.far(false, 2) is .Some(span) { v.paint(mut p, r, span, mut s)?; return }
     let from = std.perf.now_ns()
-    if from < v.far_ns { return }
+    if r.op != IDLE || from < v.far_ns { return }
     if v.board.far(true, 2) is .Some(span) { v.paint(mut p, r, span, mut s)? }
     let done = std.perf.now_ns()
     v.far_ns = done + std.num.max(LONGEST_GAP, (done - from) * 8)
