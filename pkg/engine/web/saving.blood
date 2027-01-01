@@ -78,7 +78,12 @@ pub fn tidy_name(s: str) -> str {
     if t.is_empty() { return "download" }
     let stem = lower(t.split(".")[0].trim())
     let port = stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt"))
-    if stem is "con" | "prn" | "aux" | "nul" | "conin$" | "conout$" || port { "_$t" } else { t }
+    let raised = stem.len() == 5 && (stem.starts_with("com") || stem.starts_with("lpt")) && (stem.ends_with("\u{b9}") || stem.ends_with("\u{b2}") || stem.ends_with("\u{b3}"))
+    if stem is "con" | "prn" | "aux" | "nul" | "conin$" | "conout$" || port || raised { return "_$t" }
+    // Windows acts on these as soon as their folder shows, without anybody opening them.
+    let all = lower(t)
+    if all == "desktop.ini" || all.ends_with(".lnk") || all.ends_with(".scf") || all.ends_with(".url") || all.ends_with(".library-ms") || all.ends_with(".search-ms") { return "$t.download" }
+    t
 }
 
 priv fn hand_out(mut h: Host, kind: u8, id: u32, data: [u8]) {

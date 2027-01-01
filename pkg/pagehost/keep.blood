@@ -4,6 +4,9 @@
 /// The window asks with the same requests as a page and passes its answers on unread. `GATHER` and `NEED`
 /// {"url"} give `kept`, which a page takes with `KEEP`. `MERGE` takes a page's `keep` and gives `share` for
 /// the other pages. `FORGET` {"what"} names what to clear: cookies, storage.
+///
+/// This is the way to the user's files, and what a page sends isn't to be trusted. So only the window talks to it,
+/// through its own pipe, a file's folder comes from the user alone, and its name is cleaned here again.
 namespace pagehost
 
 pub const GATHER: u32 = 100
@@ -52,6 +55,35 @@ priv struct PieceOf { id: str, data: str }
 priv struct Closing { id: str, ok: bool }
 
 const MOST_NAMES: u32 = 1000
+const MOST_FILES: u64 = 32
+/// What one origin may keep, as in other browsers, with room for its keys.
+const MOST_KEPT: u64 = 12_000_000
+const MOST_ORIGINS: u64 = 200
+
+/// A whole path without ways around it, as a folder dialog gives it.
+pub fn good_folder(path: str) -> bool {
+    let b: [u8] = path
+    if b.len() == 0 || b.len() > 4096 { return false }
+    for c in b { if c < 32 { return false } }
+    let same = net.own(path.replace("\\", "/"))
+    for part in same.split("/") { if part is "." | ".." { return false } }
+    if std.os.target() is .Windows {
+        let drive = b.len() >= 3 && b[1] == ':' && (b[2] == '\\' || b[2] == '/') && (b[0] >= 'A' && b[0] <= 'Z' || b[0] >= 'a' && b[0] <= 'z')
+        // A share is fine. Names of devices begin with \\. or \\?.
+        return drive && !path[2..].contains(":") || same.starts_with("//") && b.len() > 2 && b[2] != '?' && b[2] != '.' && !path.contains(":")
+    }
+    b[0] == '/'
+}
+
+/// Whether a change still has room among what its site keeps.
+pub fn has_room(shelves: Vec<web.Shelf>, c: web.ShelfChange) -> bool {
+    let .Some(value) = c.value else { return true }
+    let size = value.len()
+    if c.key is .Some(key) { size += key.len() }
+    let at = shelves.find_index({ s => s.origin == c.origin }) ?? return shelves.len() < MOST_ORIGINS && size <= MOST_KEPT
+    for x in shelves[at].items { size += x.len() }
+    size <= MOST_KEPT
+}
 
 @derive(std.Json)
 priv struct Place { url: str }
@@ -123,7 +155,7 @@ fn Keeper.merge(mut k: Keeper, news: web.Kept, now: i64) needs { std.sys.Fs, Kee
     }
     for site in sites {
         let shelves = shelves_of(k, site)
-        for c in news.changes { if web.kept_site(c.origin) == site { put_away(mut shelves, c) } }
+        for c in news.changes { if web.kept_site(c.origin) == site && has_room(shelves, c) { put_away(mut shelves, c) } }
         let _ = write_kept(shelf_file(k, site), std.json.encode(shelves))
     }
     if std.os.target() is .Windows { let _ = Keeping.leave() }
@@ -221,6 +253,7 @@ fn Keeper.answer(mut k: Keeper, r: Request, now: i64) -> str needs { std.sys.Fs,
         SAVE => {
             let s = std.json.decode<Saving>(r.text) ?? return ""
             let name = web.tidy_name(s.name)
+            if !good_folder(s.folder) || k.files.len() >= MOST_FILES || k.files.any({ f => f.id == s.id }) { return saved(s.id, "", "failed") }
             for i in 0..MOST_NAMES {
                 let part = std.path.join(s.folder, "${numbered(name, i)}.part")
                 let made = try std.sys.Fs.open(part, .CreateNew)
@@ -305,4 +338,30 @@ test "changes of local storage keep the order of the keys" {
     assert shelves[0].items == ["x", "4"]
     put_away(mut shelves, change(.None, .None, false))
     assert shelves[0].items.is_empty()
+}
+
+test "a file's folder is a whole path without ways around it" {
+    for bad in ["", "down", "../down", "/home/a/../b", "/home/./a", "/a\nb", "\\\\?\\C:\\a", "/a\\..\\b"] { assert !good_folder(bad) }
+    if !(std.os.target() is .Windows) { assert good_folder("/home/a b/Downloads") }
+}
+
+test "a site's file says nothing to another site, not even to a partition of it" {
+    let inside = crumb("p", "ads.test", .None)
+    inside.partition = "https://a.test"
+    let all: Vec<net.Cookie> = [crumb("a", "a.test", .None), crumb("b", "b.test", .None), crumb("c", "nota.test", .None), inside]
+    let names: Vec<str> = []
+    for c in kept_for("a.test", all, [], 100).cookies { names.push(c.name.clone()) }
+    assert names == ["a", "p"]
+    assert kept_for("-", all, [], 100).cookies.is_empty()
+    let k = Keeper { folder: "/k" }
+    assert shelf_file(k, "a.test") != shelf_file(k, "b.test") && !shelf_file(k, "../../x").contains("..")
+}
+
+test "a site can't keep more than its room" {
+    let big: Vec<u8> = Vec.filled(7_000_000, 'x')
+    let c = change(.Some("k"), .Some(std.text.from_utf8_lossy(big)), false)
+    let shelves: Vec<web.Shelf> = []
+    assert has_room(shelves, c)
+    put_away(mut shelves, c)
+    assert !has_room(shelves, c) && has_room(shelves, change(.Some("k"), .None, false)) && has_room(shelves, change(.Some("k"), .Some("1"), false))
 }
