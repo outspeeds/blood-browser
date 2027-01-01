@@ -564,7 +564,7 @@ priv fn Ctx.opening_room(c: Ctx, p: Pos, q: Ifc) -> f32 {
     let text = c.t.text.view_of()
     let at = p.t.to_u64()
     if !c.ts[it.tx].trims || at + 3 > text.len() || !(text[at] is 0xE3 | 0xEF) { return 0.0 }
-    if !((0u32 + std.text.decode_char(c.t.text,at).c) is 0x3008 | 0x300A | 0x300C | 0x300E | 0x3010 | 0x3014 | 0x3016 | 0x3018 | 0x301A | 0x301D |
+    if !(((text[at] & 15).to_u32() << 12 | (text[at + 1] & 63).to_u32() << 6 | (text[at + 2] & 63).to_u32()) is 0x3008 | 0x300A | 0x300C | 0x300E | 0x3010 | 0x3014 | 0x3016 | 0x3018 | 0x301A | 0x301D |
         0xFF08 | 0xFF3B | 0xFF5B | 0xFF5F) { return 0.0 }
     let g: [fonts.Glyph] = c.runs[it.run].glyphs
     let room = c.ts[it.tx].size * 0.5
