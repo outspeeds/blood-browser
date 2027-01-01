@@ -11,7 +11,7 @@ pub fn file_name(head: net.Head, url: str, hint: str = "") -> str {
     if !given.is_empty() { return tidy_name(given) }
     let name = base.own(hint)
     if name.is_empty() {
-        if std.url.parse(url) is .Ok(u) && u.scheme is "http" | "https" {
+        if (try std.url.parse(url)) is .Ok(u) && u.scheme is "http" | "https" {
             let parts = u.path.split("/")
             std.enc.push_percent_decode_lossy(mut name, parts[parts.len() - 1])
         }

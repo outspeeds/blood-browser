@@ -88,7 +88,7 @@ priv fn attend(asks: std.sync.Channel<Vec<u8>>, still: std.sync.Channel<Vec<u8>>
             let got = try next_request()
             let .Ok(.Some(r)) = move got else { gone = true; break }
             if r.op == ANSWER {
-                if std.json.decode<Answered>(r.text) is .Ok(a) && a.id == id { reply(back, a.yes, a.text); break }
+                if (try std.json.decode<Answered>(r.text)) is .Ok(a) && a.id == id { reply(back, a.yes, a.text); break }
             } else if r.op is OPEN | RELOAD | BACK | FORWARD || r.op == STOP {
                 let _ = handed.send(move r)
                 reply(back, false, "")

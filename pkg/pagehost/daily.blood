@@ -296,7 +296,7 @@ priv fn Daily.do_one(mut d: Daily, mut p: web.Page, r: Request) {
         FIND => d.find(mut p, r.text, r.amount)
         FETCH => d.fetch(mut p, r.text)
         STOP => if r.text.is_empty() { p.stop() } else { d.stop(mut p, r.text) }
-        KEEP => if std.json.decode<web.Kept>(r.text) is .Ok(k) { p.host.take_kept(k) }
+        KEEP => if (try std.json.decode<web.Kept>(r.text)) is .Ok(k) { p.host.take_kept(k) }
         FILE => {
             let x = std.json.decode<FilePart>(r.text) ?? return
             let i = d.picks.find_index({ k => k.id == x.id }) ?? return
@@ -306,7 +306,7 @@ priv fn Daily.do_one(mut d: Daily, mut p: web.Page, r: Request) {
             else { d.picks[i].files.push(web.Upload { name: net.own(x.name), mime: kind_of(x.name), data: move data }) }
             d.picks[i].unfinished = !x.last
         }
-        ANSWER => if std.json.decode<Answered>(r.text) is .Ok(a) { d.picked(mut p, a) }
+        ANSWER => if (try std.json.decode<Answered>(r.text)) is .Ok(a) { d.picked(mut p, a) }
         _ => ()
     }
 }

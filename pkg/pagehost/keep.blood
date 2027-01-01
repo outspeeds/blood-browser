@@ -236,8 +236,8 @@ fn Keeper.answer(mut k: Keeper, r: Request, now: i64) -> str needs { std.sys.Fs,
             let x = std.json.decode<PieceOf>(r.text) ?? return ""
             let i = k.files.find_index({ f => f.id == x.id }) ?? return saved(x.id, "", "failed")
             let part = k.files[i].part.clone()
-            let .Some(data) = std.enc.base64_decode_vec(x.data, .Standard) else { return k.drop_file(i) }
-            if add_to(part, data) is .Ok(_) { saved(x.id, part, "running") } else { k.drop_file(i) }
+            let .Ok(data) = try std.enc.base64_decode_vec(x.data, .Standard) else { return k.drop_file(i) }
+            if (try add_to(part, data)) is .Ok(_) { saved(x.id, part, "running") } else { k.drop_file(i) }
         }
         CLOSE => {
             let x = std.json.decode<Closing>(r.text) ?? return ""
