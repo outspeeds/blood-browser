@@ -592,6 +592,8 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
                 press(mut p,(size.h.to_f64() * 4096.0).to_u64())
                 sized = p.a | 1
             }
+            // A style attribute that a policy refuses counts as another one.
+            if !doc.unstyled.is_empty() && doc.unstyled.contains(n.ix) { sized ^= 0x5A5A_0000_0000_0000 }
             let print = if quick && st.base_prints.get_view(n.ix) is .Some(k) { k.print } else if steady { print_of(e,el,if kept_print.exact { parent } else { family_of(st,parent) },hits,root_size,kept_print.all_attrs,kept_print.exact,place,sized) } else { Print {} }
             let base_print = print
             if moving && steady { press(mut print, e.sample_marks.lookup(n.ix) ?? 0) }
