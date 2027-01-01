@@ -44,7 +44,7 @@ pub fn lock(mut args: Vec<str>) -> Option<u8> needs { Lock } {
             return .None
         }
         if args[0] == "probe-sandbox" { return .Some(Lock.probe().to_u8()) }
-        if args[0] is "serve" | "probe" | "survey" {
+        if args[0] is "serve" | "probe" | "survey" | "load" {
             let (out, list) = files_of(args)
             let code = Lock.run(std.bytes.of_str(out), std.bytes.of_str(list))
             return .Some(if code < 0 { 3 } else { code.to_u8() })
