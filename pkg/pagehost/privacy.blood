@@ -53,7 +53,7 @@ priv fn measure(move io: net.Handle, args: Vec<str>) -> u8 needs { std.sys.Stdio
     let loaded = ms(std.perf.now_ns() - t)
     // Ads often come after the page itself.
     let until = std.perf.now_ns() + 3_000_000_000
-    while std.perf.now_ns() < until { let _ = page.pump_ready(until); let _ = s.look(mut page) }
+    while std.perf.now_ns() < until { let _ = page.pump(std.num.min(until, std.perf.now_ns() + 50_000_000)); let _ = s.look(mut page) }
     s.next_ns = 0
     let _ = s.look(mut page)
     std.sys.Stdio.eprintln("loaded=${loaded}ms asked=${s.asked} stopped=${s.stopped} url=${page.host.doc.url} title='${page.title()}'")
