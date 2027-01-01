@@ -32,7 +32,8 @@ pub fn Io.check_root(mut io: Io, ci: u32, der: Vec<u8>) -> bool
         if io.root_waits.len() >= 8 { return false }
         let id = std.sync.next_unique_id()
         io.root_asks.push(RootAsk { id, chain: der.clone() })
-        io.root_waits.push(RootWait { id, group: g, until_ns: io.now + 3 * SEC })
+        // A download by Windows was seen to take 3 to 4 s on a busy PC.
+        io.root_waits.push(RootWait { id, group: g, until_ns: io.now + 8 * SEC })
         io.groups[gi].root_attempts.push(fingerprint)
         io.groups[gi].root_pending = true
         io.conn_shut(ci, false)

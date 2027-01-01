@@ -283,12 +283,13 @@ priv fn press_text(mut p:Print, s:str) {
     if i & 7 != 0 { press(mut p,word) }
 }
 /// What the cascade of an element reads of the elements around it, beside its parent's style: whether it is
-/// in the closed part of a `<details>`, and the padding that its table wants for cells.
+/// in a `<details>` and in its closed part, and the padding that its table wants for cells.
 priv fn place_of(st:Styles, d:dom.Document, n:base.NodeId) -> u64 {
     let up = d.at(n).parent
-    if up.is_some() && d.is_element(up,base.atom.DETAILS) && !d.is_element(n,base.atom.SUMMARY) {
+    if up.is_some() && d.is_element(up,base.atom.DETAILS) {
+        if d.is_element(n,base.atom.SUMMARY) { return 8 }
         let slot = style_id(st,up,.DetailsContent)
-        if slot < st.pool.len() && st.pool[slot].content_visibility_hidden { return 1 }
+        return if slot < st.pool.len() && st.pool[slot].content_visibility_hidden { 1 } else { 4 }
     }
     if d.is_element(n,base.atom.TD) || d.is_element(n,base.atom.TH) {
         while up.is_some() && !d.is_element(up,base.atom.TABLE) { up = d.at(up).parent }

@@ -9,3 +9,7 @@ clang -O2 -DBB_NO_JIT kernel.c -o "$d/off"
 "$d/off"
 clang -O2 -DTEST_DENY kernel.c -o "$d/denied"
 "$d/denied"
+if [ "${OS-}" = Windows_NT ]; then
+    clang -O2 -DTEST_OPT_OUT kernel.c -o "$d/opt-out"
+    "$d/opt-out"
+fi

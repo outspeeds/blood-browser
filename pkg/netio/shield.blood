@@ -119,8 +119,9 @@ priv struct Hiding { css: str, names: bool, host: str }
 /// `page`, a number for the document, whether it is the top one (`1`), its address and the top one's.
 /// Answers `PAGE_` bits and a style sheet that hides ads.
 ///
-/// `names`, the document's number, then classes and ids that turned up in it. Answers how many requests
-/// were made and stopped since the top document came, and the whole style sheet if it grew.
+/// `names`, the document's number, then names that turned up in it: of classes, ids, attributes and
+/// elements, and hosts that links go to (`@host`). Answers how many requests were made and stopped since
+/// the top document came, and if the style sheet grew how long it was before and all of it.
 pub fn Io.shield_ask(mut io: Io, ask: str) -> Vec<u8> needs { std.sys.Fs } {
     let lines = ask.split("\n")
     let n = lines.len()
@@ -165,10 +166,20 @@ priv fn Io.name_shield(mut io: Io, doc: u64, names: [str]) -> Vec<u8> {
     if io.hiding.get_view(doc) is .Some(h) { if h.names { css = h.css.clone(); host = h.host.clone() } }
     if !host.is_empty() {
         let both: Vec<str> = []
-        for n in names { both.push(".$n"); both.push("#$n") }
+        let marks = ""
+        for n in names {
+            // Links go to the same hosts again and again. A comment says whose rules are in.
+            if n.starts_with("@") {
+                if !css.contains("/*$n*/") { both.push(n.clone()); marks.push("/*$n*/") }
+                continue
+            }
+            both.push(".$n"); both.push("#$n"); both.push("[$n")
+        }
         let more = hiding_sheet(filter_named(io.filters[0].view_of(), host, both))
         if !more.is_empty() {
+            out.push_u32_le(css.len().to_u32())
             css.push(more)
+            css.push(marks)
             out.push_str(css)
             io.hiding.insert(doc, Hiding { css: move css, names: true, host: move host })
         }

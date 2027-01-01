@@ -14,7 +14,10 @@ pub shareable extern service Lock {
     @target(os: "windows")
     fn probe() -> i32 = "pagehost_probe_sandbox";
     @target(os: "windows")
-    fn probe_inside(pid: u32, port: u32, file: [u8]) -> i32 = "pagehost_probe_inside";
+    fn probe_inside(pid: u32, port: u32, file: [u8], shared: [u8]) -> i32 = "pagehost_probe_inside";
+    /// Lets locked processes read a file: for whoever writes the filter lists.
+    @target(os: "windows")
+    fn share(path: [u8]) -> i32 = "pagehost_share";
 }
 
 /// The first argument of a process that must be locked.
@@ -23,6 +26,7 @@ pub const LOCKED: str = "__locked"
 /// Where a command's picture goes and which block list it reads: files that only the starter can open.
 pub fn files_of(args: Vec<str>) -> (str, str) {
     if args.len() == 3 && args[0] == "probe" { return (args[2].clone(), "") }
+    if args.len() == 5 && args[0] == "load" { return (args[4].clone(), "") }
     if args.len() == 3 && args[0] == "serve" && args[1] == "--block" { return ("", args[2].clone()) }
     if args.len() == 3 && args[0] == "survey" { return ("", args[2].clone()) }
     ("", "")
@@ -36,15 +40,15 @@ pub fn lock(mut args: Vec<str>) -> Option<u8> needs { Lock } {
         if args[0] == LOCKED {
             if Lock.inside() != 1 { return .Some(3) }
             let _ = try args.remove(0)
-            if args.len() == 4 && args[0] == "probe-sandbox" {
+            if args.len() == 5 && args[0] == "probe-sandbox" {
                 let pid = (std.num.parse_u64(args[1]) ?? return .Some(2)).to_u32()
                 let port = (std.num.parse_u64(args[2]) ?? return .Some(2)).to_u32()
-                return .Some(Lock.probe_inside(pid, port, std.bytes.of_str(args[3])).to_u8())
+                return .Some(Lock.probe_inside(pid, port, std.bytes.of_str(args[3]), std.bytes.of_str(args[4])).to_u8())
             }
             return .None
         }
         if args[0] == "probe-sandbox" { return .Some(Lock.probe().to_u8()) }
-        if args[0] is "serve" | "probe" | "survey" | "load" {
+        if args[0] is "serve" | "probe" | "load" | "trace" | "survey" {
             let (out, list) = files_of(args)
             let code = Lock.run(std.bytes.of_str(out), std.bytes.of_str(list))
             return .Some(if code < 0 { 3 } else { code.to_u8() })
@@ -58,6 +62,10 @@ pub fn lock(mut args: Vec<str>) -> Option<u8> needs { Lock } {
 pub fn with_io<R>(config: net.Config, body: (move net.Handle) -> R) -> R needs { std.sys.Host, std.tasks.Tasks, Lock } {
     let c = config.clone()
     c.root_line = true
+    // Windows would let such a connection hang until it times out. This says no at once, also after a redirect.
+    if std.os.target() is .Windows { c.allow_private = false }
+    // Only the font index is there, to read.
+    c.profile_dir = std.sys.Env.var("PAGEHOST_FONTS") ?? ""
     let asks: std.sync.Channel<net.RootAsk> = std.sync.Channel.unbounded()
     let said: std.sync.Channel<net.RootSaid> = std.sync.Channel.unbounded()
     let ask = asks.sink()
@@ -74,6 +82,33 @@ pub fn with_io<R>(config: net.Config, body: (move net.Handle) -> R) -> R needs {
     asks.release()
     said.release()
     r
+}
+
+/// An error in the words the window shows.
+pub fn explain(error: str) -> str {
+    if error.contains(" is on a private network (") { return "This version can't open pages on your own computer or home network yet" }
+    error.clone()
+}
+
+/// Writes a picture to `out`. A locked process can't open files: there its standard output is the file.
+pub fn save_picture(out: str, bytes: Vec<u8>) -> bool needs { std.sys.Stdio, std.sys.Fs } {
+    let saved = if std.os.target() is .Windows { try std.sys.Stdio.write_out(bytes) } else { try std.sys.Fs.write(out, bytes) }
+    saved is .Ok(_)
+}
+
+/// Writes the index of the system fonts to standard output, for the starter to keep: see `keep_index` in sandbox.c.
+pub fn index_fonts(move io: net.Handle) -> u8 needs { std.sys.Stdio } {
+    let page = web.Page.open(move io, web.PageOptions { visuals: true, observe_wait: true })
+    defer page.close()
+    page.host.start_fonts()
+    let until = web.deadline_in(30_000)
+    while !(page.host.font.phase is .Ready) {
+        if std.perf.now_ns() > until { return 1 }
+        let _ = page.pump(web.deadline_in(20))
+    }
+    if page.host.font.files.is_empty() { return 1 }
+    let done = try std.sys.Stdio.write_out(page.host.db.save_index())
+    if done is .Err(_) { 1 } else { 0 }
 }
 
 priv fn trusts(chain: [u8]) -> bool needs { Lock } {
@@ -98,9 +133,15 @@ pub fn block_list(path: str) -> Option<str> needs { Lock, std.sys.Fs } {
     .None
 }
 
+test "a private address is explained" {
+    assert explain("localhost is on a private network (127.0.0.1)").starts_with("This version can't open")
+    assert explain("no address found for a.test") == "no address found for a.test"
+}
+
 test "only the starter opens the files of a command" {
     assert files_of(["probe", "https://a.test/", "a.png"]) == ("a.png", "")
     assert files_of(["serve", "--block", "ads.txt"]) == ("", "ads.txt")
     assert files_of(["survey", "https://a.test/", "facts.js"]) == ("", "facts.js")
     assert files_of(["serve"]) == ("", "")
+    assert files_of(["load", "https://a.test/", "1100", "lists.bin", "a.png"]) == ("a.png", "")
 }

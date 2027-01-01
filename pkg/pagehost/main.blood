@@ -10,8 +10,9 @@ pub shareable extern service Windows {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, Windows, Lock, Pipe } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Windows, Lock, Pipe, jsjit.Native } {
         let args = std.os.args()
+        let kernels = kernel_mode(mut args)
         if lock(mut args) is .Some(code) { return code }
         let config = net.Config { allow_file: false, windows_roots: std.os.target() is .Windows }
         if args.len() == 3 && args[0] == "serve" && args[1] == "--block" {
@@ -22,14 +23,20 @@ pub fn main() -> u8 {
         }
         if args.len() > 0 && args[0] == "serve" {
             if std.os.target() is .Windows { let _ = Windows.go_first() }
-            return with_io(config, { move io => tab(move io) ?? 1 })
+            return with_io(config, { move io => with_kernels(kernels, move io, { move io, mut port => tab(move io, mut port) ?? 1 }) })
         }
+        if args.len() == 1 && args[0] == "index-fonts" { return with_io(config, { move io => index_fonts(move io) }) }
         if args.len() > 2 && args[0] == "lists" { return compile_lists(args) }
-        if args.len() > 1 && args[0] == "load" { return net.with_io(config, { move io => measure(move io, args) }) }
+        if args.len() > 1 && args[0] == "load" { return with_io(config, { move io => measure(move io, args) }) }
         if args.len() == 3 && args[0] == "probe" {
             let url = args[1].clone()
             let out = args[2].clone()
-            return with_io(config, { move io => probe(move io, url, out) })
+            return with_io(config, { move io => with_kernels(kernels, move io, { move io, mut port => probe(move io, mut port, url, out) }) })
+        }
+        if args.len() == 2 && args[0] == "trace" {
+            let url = args[1].clone()
+            config.trace_transport = true
+            return with_io(config, { move io => load_report(move io, url) })
         }
         if (args.len() == 2 || args.len() == 3) && args[0] == "survey" {
             let url = args[1].clone()
@@ -42,12 +49,7 @@ pub fn main() -> u8 {
             }
             return with_io(config, { move io => survey(move io, url, script) })
         }
-        if args.len() == 2 && args[0] == "load" {
-            let url = args[1].clone()
-            config.trace_transport = true
-            return with_io(config, { move io => load_report(move io, url) })
-        }
-        std.sys.Stdio.eprintln("usage: pagehost serve [--block FILE] | pagehost probe URL OUT.png | pagehost survey URL [SCRIPT.js] | pagehost load URL | pagehost probe-sandbox")
+        std.sys.Stdio.eprintln("usage: pagehost [--kernels] serve [--block FILE] | pagehost probe URL OUT.png | pagehost trace URL | pagehost survey URL [SCRIPT.js] | pagehost probe-sandbox")
         2
     }
 }
@@ -71,14 +73,15 @@ pub fn hosts_in(list: str) -> Vec<str> {
 }
 
 /// What a window would do: open, wait, draw, then scroll and draw again. Returns 1 if nothing was drawn.
-priv fn probe(move io: net.Handle, url: str, out: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+priv fn probe(move io: net.Handle, mut port: Option<jsjit.Port>, url: str, out: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     let page = web.Page.open(move io, person())
     defer page.close()
+    page.host.attach_jit(std.mem.replace(mut port, .None))
     let t = std.perf.now_ns()
     let opened = try { page.goto_timed(url, 30_000)? }
     match opened {
         .Ok(l) => std.sys.Stdio.eprintln("$url status=${l.status} answer=${ms(std.perf.now_ns() - t)}ms")
-        .Err(e) => { std.sys.Stdio.eprintln("$url failed: ${e.message}"); return 1 }
+        .Err(e) => { std.sys.Stdio.eprintln("$url failed: ${explain(e.message)}"); return 1 }
     }
     let _ = try { page.wait(.Load, 20_000)? }
     std.sys.Stdio.eprintln("title='${page.title()}' loaded=${ms(std.perf.now_ns() - t)}ms")
@@ -90,11 +93,7 @@ priv fn probe(move io: net.Handle, url: str, out: str) -> u8 needs { std.sys.Std
             std.sys.Stdio.eprintln("first picture ${b.w}x${b.h} in ${drawn}ms")
             let made = try { image.png_encode(image.Image { w: b.w, h: b.h, pixels: b.px.clone() })? }
             match move made {
-                .Ok(bytes) => {
-                    // A locked process can't open files. Its output is the file.
-                    let saved = if std.os.target() is .Windows { try std.sys.Stdio.write_out(bytes) } else { try std.sys.Fs.write(out, bytes) }
-                    if saved is .Err(_) { return 1 }
-                }
+                .Ok(bytes) => { if !save_picture(out, bytes) { return 1 } }
                 .Err(_) => return 1
             }
         }
@@ -209,9 +208,10 @@ pub fn next_gap(gap: u64, cost: u64, changed: bool, loading: bool) -> u64 {
 
 priv fn nothing() -> raster.Bitmap { raster.Bitmap { w: 0, h: 0, px: [] } }
 
-priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio, Pipe } fails { std.sys.IoError } {
+priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>) -> u8 needs { std.sys.Stdio, Pipe } fails { std.sys.IoError } {
     let p = web.Page.open(move io, person())
     defer p.close()
+    p.host.attach_jit(std.mem.replace(mut port, .None))
     prepare(mut p)
     let shield = Shielding {}
     let d = Drawing { last: nothing(), stale: false, gap_ns: SHORTEST_GAP, next_ns: 0, opened_ns: 0 }
@@ -231,18 +231,21 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio, Pipe } fails { std
         let text = std.bytes.Bytes.into_str(move raw) ?? return 2
         if op == OP_SHIELDS { shield.take(mut p, text); reply(p, shield, nothing(), d.last, "", 0)?; continue }
         let scale = dpi.to_f32() / 96.0
-        let x = std.bytes.load_u32_le(b.view_of(), 16).to_f32() / scale
-        let y = std.bytes.load_u32_le(b.view_of(), 20).to_f32() / scale
+        let x = std.bytes.load_u32_le(b.view_of(), 16).to_i32().to_f32() / scale
+        let y = std.bytes.load_u32_le(b.view_of(), 20).to_i32().to_f32() / scale
         let delta = std.bytes.load_u32_le(b.view_of(), 24).to_i32().to_f32()
         p.host.deadline = web.deadline_in(30_000)
         // 0 is only time to run, 3 is the pointer moving.
         let at_once = resize(mut p, w.to_f32() / scale, h.to_f32() / scale, scale) || !(op is 0 | 3)
         if op is 1 | 6 | 7 | 8 { d.opened_ns = std.perf.now_ns() }
         let error = ""
-        act(mut p, op, x, y, delta, text) catch {
-            web.LoadError { message, .. } => { if op is 1 | 8 { error = message.clone() } }
+        if !hand.act(mut p, op, x, y, delta.to_i32(), text) {
+            act(mut p, op, x, y, delta, text) catch {
+                web.LoadError { message, .. } => { if op is 1 | 8 { error = message.clone() } }
+            }
         }
-        if op != 0 { d.stale = true }
+        if op != 0 || hand.rest(mut p) { d.stale = true }
+        if hand.blinks() { d.stale = true; d.next_ns = 0 }
         if op == 3 { d.next_ns = std.num.min(d.next_ns, std.perf.now_ns() + 2 * SHORTEST_GAP) }
         // An answer to the user mustn't wait for the page's own work.
         let until = web.deadline_in(if op == 0 { 12 } else { 3 })
@@ -252,6 +255,7 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio, Pipe } fails { std
         }
         if shield.look(mut p) { d.stale = true }
         if p.host.view.error is .Some(e) { error = e.message.clone() }
+        error = explain(error)
         let loading = p.host.view.phase is .Loading | .Interactive
         let now = std.perf.now_ns()
         // Without its style sheets a page is a jumble, so wait a moment for them.
@@ -261,18 +265,23 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio, Pipe } fails { std
             let shot = p.screenshot(web.ShotOptions {}) catch {
                 web.LoadError { message, .. } => { error = message.clone(); nothing() }
             }
+            let view = p.host.view.size
+            hand.draw_caret(mut p, mut shot, base.Rect { x: p.host.view.scroll.x, y: p.host.view.scroll.y, w: view.w, h: view.h })
             let done = std.perf.now_ns()
             let changed = shot.w != d.last.w || shot.h != d.last.h || shot.px != d.last.px
             d.gap_ns = next_gap(d.gap_ns, done - now, changed, loading)
             d.next_ns = done + d.gap_ns
             d.stale = false
-            if op == 10 || changed {
-                d.last = move shot
+            // Nothing to see yet: look again soon, rather than let the first words wait their turn.
+            let empty = loading && !tells(shot.px)
+            if empty { d.next_ns = done + std.num.max(8 * MS, done - now) }
+            if op == 10 || changed && !empty {
+                p.host.paint_cache.reuse(std.mem.replace(mut d.last, move shot))
                 bitmap = raster.Bitmap { w: d.last.w, h: d.last.h, px: [] }
-            }
+            } else { p.host.paint_cache.reuse(move shot) }
         }
-        hand.follow(op, x, y)
-        let cursor = hand.shape(mut p, op is 2 | 3 | 4 | 5 || bitmap.w > 0)
+        let cursor = hand.shape(mut p, op != 0 || bitmap.w > 0)
+        if error.is_empty() { error = hand.note() }
         reply(p, shield, bitmap, d.last, error, cursor)?
     }
 }

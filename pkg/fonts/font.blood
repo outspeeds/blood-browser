@@ -345,6 +345,7 @@ priv fn unit_metrics(d: [u8], t: Tables, upem: u32) -> UnitMetrics {
                 m.descent = 0 - rd16(d, o.at + 76).to_i32()
             }
         }
+        if !typo && on_windows() { win_heights(mut m, rd16(d, o.at + 74).to_i32(), rd16(d, o.at + 76).to_i32()) }
         if version >= 2 && o.len >= 90 {
             m.x_height = rdi16(d, o.at + 86)
             m.cap_height = rdi16(d, o.at + 88)

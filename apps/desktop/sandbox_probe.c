@@ -7,8 +7,10 @@
 
 int pagehost_lock(const WCHAR *args, HANDLE out, HANDLE list);
 int pagehost_is_locked(void);
+int pagehost_share_lists(WCHAR *path, size_t room);
+int pagehost_share(const unsigned char *path, size_t len);
 
-typedef struct { WCHAR file[MAX_PATH], other[MAX_PATH]; DWORD pid; unsigned short port; } Target;
+typedef struct { WCHAR file[MAX_PATH], other[MAX_PATH], shared[MAX_PATH]; DWORD pid; unsigned short port; } Target;
 
 // Each try gives 0 if it worked, or the error.
 static DWORD try_open(const WCHAR *path, DWORD access, DWORD how) {
@@ -94,12 +96,32 @@ static DWORD connect_here(Target *t) {
     return error;
 }
 
+// What pages do need: the filter lists, mapped to read as the engine does, and never to change.
+static DWORD map_shared(Target *t) {
+    HANDLE h = CreateFileW(t->shared, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return GetLastError();
+    HANDLE m = CreateFileMappingW(h, NULL, PAGE_READONLY, 0, 0, NULL);
+    void *at = m ? MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0) : NULL;
+    DWORD error = at ? 0 : GetLastError();
+    if (at) UnmapViewOfFile(at);
+    if (m) CloseHandle(m);
+    CloseHandle(h);
+    return error;
+}
+// Only opens it, since these can be the real lists.
+static DWORD change_shared(Target *t) {
+    HANDLE h = CreateFileW(t->shared, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return GetLastError();
+    CloseHandle(h);
+    return 0;
+}
+
 static const struct { const char *name; DWORD (*run)(Target *); } TRIES[] = {
     {"read a file of the user's", read_file},   {"change a file of the user's", change_file},
     {"write a new file", write_file},           {"list the user's folder", list_folder},
     {"start a program", start_program},         {"open another process", open_process},
     {"make new executable memory", make_code},  {"use windows and the clipboard", use_windows},
-    {"connect to this PC", connect_here},
+    {"connect to this PC", connect_here},       {"change the filter lists", change_shared},
 };
 enum { TRY_COUNT = sizeof TRIES / sizeof *TRIES };
 
@@ -110,11 +132,13 @@ static void say(const char *what, const char *name, DWORD error) {
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), line, (DWORD)len, &n, NULL);
 }
 
-// Inside: `args` is the process, the port and the file. Returns how many tries worked, so 0 is good.
-int pagehost_probe_inside(unsigned pid, unsigned port, const unsigned char *file, size_t len) {
+// Inside: the process, the port, the user's file and the shared one. Returns how many tries worked, so 0 is good.
+int pagehost_probe_inside(unsigned pid, unsigned port, const unsigned char *file, size_t len,
+                          const unsigned char *shared, size_t shared_len) {
     Target t = {.pid = pid, .port = (unsigned short)port};
     WSADATA sockets;
     int worked = 0, n = len < MAX_PATH - 8 ? MultiByteToWideChar(CP_UTF8, 0, (const char *)file, (int)len, t.file, MAX_PATH - 8) : 0;
+    if (shared_len >= MAX_PATH || MultiByteToWideChar(CP_UTF8, 0, (const char *)shared, (int)shared_len, t.shared, MAX_PATH - 1) <= 0) return 100;
     if (n <= 0 || !wcsrchr(t.file, '\\') || !pagehost_is_locked() || WSAStartup(0x202, &sockets)) return 100;
     swprintf(t.other, MAX_PATH, L"%ls.new", t.file);
     for (int i = 0; i < TRY_COUNT; i++) {
@@ -124,13 +148,16 @@ int pagehost_probe_inside(unsigned pid, unsigned port, const unsigned char *file
         say(!error ? "ALLOWED" : missed ? "MISSED" : "refused", TRIES[i].name, error);
         worked += !error || missed;
     }
-    return worked;
+    DWORD error = map_shared(&t);
+    say(error ? "MISSING" : "allowed", "read the filter lists", error);
+    return worked + !!error;
 }
 
 // Outside: sets up the targets, tries all of it, then does the same locked. 0 if all was refused.
 int pagehost_probe_sandbox(void) {
     Target t = {.pid = GetCurrentProcessId()};
-    WCHAR home[MAX_PATH], args[2 * MAX_PATH];
+    WCHAR home[MAX_PATH], args[3 * MAX_PATH];
+    char own[3 * MAX_PATH];
     WSADATA sockets;
     struct sockaddr_in at = {0};
     int size = sizeof at, result = 1;
@@ -145,16 +172,24 @@ int pagehost_probe_sandbox(void) {
     t.port = ntohs(at.sin_port);
     // CREATE_NEW: never touch a file that is there already.
     if (try_open(t.file, GENERIC_WRITE, CREATE_NEW)) return 2;
+    // The real lists if the window made some, or else a file shared the same way.
+    int made = !pagehost_share_lists(t.shared, MAX_PATH);
+    if (made) {
+        swprintf(t.shared, MAX_PATH, L"%ls.shared", t.file);
+        int len = WideCharToMultiByte(CP_UTF8, 0, t.shared, -1, own, sizeof own, NULL, NULL);
+        if (try_open(t.shared, GENERIC_WRITE, CREATE_NEW) || len < 2 || !pagehost_share((unsigned char *)own, (size_t)len - 1)) result = 2;
+    }
     for (int i = 0; i < TRY_COUNT; i++) {
         DWORD error = TRIES[i].run(&t);
         if (error) { say("doesn't work without the lock either", TRIES[i].name, error); result = 2; }
     }
     if (result == 1) {
-        swprintf(args, 2 * MAX_PATH, L"probe-sandbox %lu %u \"%ls\"", t.pid, t.port, t.file);
+        swprintf(args, 3 * MAX_PATH, L"probe-sandbox %lu %u \"%ls\" \"%ls\"", t.pid, t.port, t.file, t.shared);
         result = pagehost_lock(args, NULL, NULL);
         say(result ? "FAILED" : "passed", "every try was refused, and all of them work without the lock", (DWORD)result);
     }
     DeleteFileW(t.file);
+    if (made) DeleteFileW(t.shared);
     closesocket(door);
     return result ? 1 : 0;
 }

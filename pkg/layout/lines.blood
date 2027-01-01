@@ -556,6 +556,24 @@ priv fn Ctx.closing_room(c: Ctx, i: u32, s: u32, q: Ifc) -> f32 {
     if last >= room * 1.9 { room } else { 0.0 }
 }
 
+/// The empty half a full-width opening bracket gets back at the start of a line: it lost it to a mark before it, which
+/// is now at the end of the last line.
+priv fn Ctx.opening_room(c: Ctx, p: Pos, q: Ifc) -> f32 {
+    if p.i >= q.to || p.g == 0 || !(c.items[p.i].k is .Text) { return 0.0 }
+    let it = c.items[p.i]
+    let text = c.t.text.view_of()
+    let at = p.t.to_u64()
+    if !c.ts[it.tx].trims || at + 3 > text.len() || !(text[at] is 0xE3 | 0xEF) { return 0.0 }
+    if !(((text[at] & 15).to_u32() << 12 | (text[at + 1] & 63).to_u32() << 6 | (text[at + 2] & 63).to_u32()) is 0x3008 | 0x300A | 0x300C | 0x300E | 0x3010 | 0x3014 | 0x3016 | 0x3018 | 0x301A | 0x301D |
+        0xFF08 | 0xFF3B | 0xFF5B | 0xFF5F) { return 0.0 }
+    let g: [fonts.Glyph] = c.runs[it.run].glyphs
+    let room = c.ts[it.tx].size * 0.5
+    if c.runs[it.run].rtl || p.g.to_u64() >= g.len() { return 0.0 }
+    let x = g[p.g.to_u64()]
+    // Only one that was moved into its empty half: in some fonts brackets are narrow by nature.
+    if x.dx <= room * -0.9 && x.advance <= room * 1.1 { room } else { 0.0 }
+}
+
 /// Decide where the line that starts at `p` ends. Floats on the way take their place when they fit,
 /// which narrows `l` and `r`, or wait in `later`.
 priv fn Ctx.fill_line(
@@ -571,7 +589,7 @@ priv fn Ctx.fill_line(
         if c.st(c.open[j]).clone { kept += c.edge_l(c.open[j]) + c.edge_r(c.open[j]) }
     }
     let avail = r - l - dent - kept
-    let used: f32 = 0.0
+    let used = c.opening_room(p0, q)
     // Hanging spaces at the end of `used`.
     let trail: f32 = 0.0
     let any = false
@@ -1012,10 +1030,12 @@ priv fn Ctx.place_line(mut c: Ctx, k: Cont, q: Ifc, p0: Pos, fill: Fill, l: f32,
                     let e = leaded(ts)
                     c.grow_sub(ib.sub,e.0 - ib.shift,e.1 + ib.shift)
                 }
+                let room = if i == p0.i { c.opening_room(p0, q) } else { 0.0 }
+                x += room
                 let fr = c.t.frags.len().to_u32()
                 c.t.frags.push(Frag { box: it.box, x, y: 0.0, w, h: ts.ascent + ts.descent, run: NONE, ascent: ts.ascent, text_from: t0, text_to: t1, starts: i != p0.i || p0.g == 0, ends: i != end.i })
                 c.cuts.push(Cut { run: it.run, g0, g1 })
-                c.pieces.push(Piece { frag: fr, ib: cur, item: i, kind: .Text, asc: 0.0, desc: 0.0, shift: 0.0, edge: 0, level: it.level, before: 0.0, after: inline_advance(c.items,i,end.i,w) - w, spaces: 0 })
+                c.pieces.push(Piece { frag: fr, ib: cur, item: i, kind: .Text, asc: 0.0, desc: 0.0, shift: 0.0, edge: 0, level: it.level, before: room, after: inline_advance(c.items,i,end.i,w) - w, spaces: 0 })
                 if w > 0.0 {
                     trail = sp
                     trail_piece = c.pieces.len().to_u32() - 1

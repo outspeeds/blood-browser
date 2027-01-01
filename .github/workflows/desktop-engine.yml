@@ -74,6 +74,8 @@ jobs:
           /usr/bin/time -v apps/desktop/leave-room.sh apps/desktop/unless-check-fails.sh blood build pagehost.main --emit-ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/ir" 2> >(tee "$RUNNER_TEMP/time.txt" >&2)
           grep -E "Elapsed|Maximum resident" "$RUNNER_TEMP/time.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Link pagehost.exe
+        env: # Twice the time to link, for the builds that people get.
+          LTO: ${{ (github.ref_name == 'desktop' || github.ref_name == 'work/next' || startsWith(github.ref_name, 'work/ready')) && 'thin' || '' }}
         run: |
           JOBS=4 bash apps/desktop/build-x64.sh "$RUNNER_TEMP/ir" "$RUNNER_TEMP/pagehost.exe"
           ls -l "$RUNNER_TEMP/pagehost.exe" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -99,6 +101,34 @@ jobs:
         run: |
           ./out/pagehost.exe probe-sandbox
           if ($LASTEXITCODE -ne 0) { throw 'the lock leaks' }
+      - name: Say at once that local pages don't open
+        shell: pwsh
+        run: |
+          # The first start on a machine also makes the font index before it ends, so it only gets printed.
+          $first = Measure-Command { ./out/pagehost.exe probe http://localhost/ out/none.png 2>&1 | Out-Null }
+          "first locked start on this machine: $($first.TotalMilliseconds) ms"
+          foreach ($url in 'http://127.0.0.1:8000/', 'http://localhost:8000/', 'http://192.168.1.1/', 'http://[::1]:8000/') {
+            $took = Measure-Command { $script:said = (./out/pagehost.exe probe $url out/none.png 2>&1 | Out-String) }
+            "$url $($took.TotalMilliseconds) ms: $said"
+            if ($said -notmatch "can't open pages on your own computer" -or $took.TotalSeconds -gt 3) { throw "no clear error for $url" }
+          }
+          Remove-Item out/none.png -ErrorAction Ignore
+          # The probe rightly failed each time. That must not fail this step.
+          exit 0
+      - name: Block a listed host from inside the lock
+        shell: pwsh
+        run: |
+          $lists = "$env:LOCALAPPDATA\blood-browser\lists.bin"
+          New-Item -ItemType Directory -Force (Split-Path $lists) | Out-Null
+          Set-Content list.txt '||upload.wikimedia.org^'
+          ./out/pagehost.exe lists $lists list.txt
+          $url = 'https://en.wikipedia.org/wiki/Web_browser'
+          $open = (./out/pagehost.exe load $url 2>&1 | Out-String); $open
+          $shut = (./out/pagehost.exe load $url 1100 $lists 2>&1 | Out-String); $shut
+          if ($open -notmatch 'stopped=0 ') { throw 'something was stopped without a list' }
+          if ($shut -notmatch 'stopped=[1-9]') { throw 'the listed host was not stopped' }
+          ./out/pagehost.exe probe-sandbox
+          if ($LASTEXITCODE -ne 0) { throw 'the lock leaks with real lists' }
       - name: Open real pages
         shell: pwsh
         run: |
@@ -106,6 +136,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'example.com did not open' }
           ./out/pagehost.exe probe https://en.wikipedia.org/wiki/Web_browser out/wikipedia.png
           if ($LASTEXITCODE -ne 0) { throw 'Wikipedia did not open' }
+          # The lock refuses new executable memory, so the compiler must stay off and the page must open all the same.
+          $said = ./out/pagehost.exe --kernels probe https://example.com/ out/kernels.png 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "example.com did not open with --kernels: $said" }
+          if ($said -notmatch "kernels can't run here") { throw "the compiler ran inside the lock: $said" }
           Copy-Item LICENSE, THIRD-PARTY.md, UNICODE-LICENSE.txt, pkg/fonts/OFL.txt, pkg/avif/NOTICE, packaging/blood-notices.md out/
       - uses: actions/upload-artifact@v7
         if: always()

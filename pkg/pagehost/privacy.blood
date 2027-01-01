@@ -5,13 +5,15 @@ namespace pagehost
 /// The window's request with new switches: see `net.Shields.parse`. They hold from the next page on.
 pub const OP_SHIELDS: u32 = 30
 
-pub struct Shielding { on: bool = false, seen: Map<u64, u64> = Map.new(), asked: u32 = 0, stopped: u32 = 0 }
+pub struct Shielding { on: bool = false, seen: Map<u64, (u64, u64)> = Map.new(), next_ns: u64 = 0, asked: u32 = 0, stopped: u32 = 0 }
 
 pub fn Shielding.take(mut s: Shielding, mut p: web.Page, text: str) { p.host.protect(text); s.on = true }
 
 /// Hides ads that turned up and counts again. Returns whether the page looks different now.
 pub fn Shielding.look(mut s: Shielding, mut p: web.Page) -> bool {
-    if !s.on { return false }
+    // Each new rule means matching the page's styles again, so they come in batches.
+    if !s.on || std.perf.now_ns() < s.next_ns { return false }
+    s.next_ns = std.perf.now_ns() + 50_000_000
     if s.seen.len() > 500 { s.seen = Map.new() }
     if p.host.shield_counts() is .Some(n) { s.asked = n.0; s.stopped = n.1 }
     p.host.hide_new(mut s.seen)
@@ -21,7 +23,7 @@ pub fn Shielding.look(mut s: Shielding, mut p: web.Page) -> bool {
 pub fn Shielding.flags(s: Shielding) -> u32 { std.num.min(s.stopped, 65_535) << 16 }
 
 /// `pagehost lists OUT IN...`
-priv fn compile_lists(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+priv fn compile_lists(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, Lock } {
     let texts: Vec<str> = []
     for path in args[2..] {
         let read = try std.sys.Fs.read(path)
@@ -32,13 +34,15 @@ priv fn compile_lists(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } 
     }
     let (out, n) = net.compile_filters(texts)
     if (try std.sys.Fs.write_atomic(args[1], out.view_of())) is .Err(_) { std.sys.Stdio.eprintln("can't write ${args[1]}"); return 1 }
+    // A new file is closed to locked pages until this.
+    if std.os.target() is .Windows { let _ = Lock.share(std.bytes.of_str(args[1])) }
     std.sys.Stdio.eprintln("${n.hosts} hosts, ${n.rules} rules, ${n.hides} hidden parts, ${n.skipped} skipped, ${out.len()} bytes")
     0
 }
 
 /// `pagehost load URL [SWITCHES LISTS [OUT.png]]`: what a page asks for, how long it takes, and a picture.
 priv fn measure(move io: net.Handle, args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
-    let page = web.Page.open(move io, web.PageOptions { scripts: true, visuals: true, observe_wait: true })
+    let page = web.Page.open(move io, person())
     defer page.close()
     let s = Shielding {}
     // Without switches it only counts.
@@ -51,12 +55,14 @@ priv fn measure(move io: net.Handle, args: Vec<str>) -> u8 needs { std.sys.Stdio
     let loaded = ms(std.perf.now_ns() - t)
     // Ads often come after the page itself.
     let until = std.perf.now_ns() + 3_000_000_000
-    while std.perf.now_ns() < until { let _ = page.pump_ready(until); let _ = s.look(mut page) }
+    while std.perf.now_ns() < until { let _ = page.pump(std.num.min(until, std.perf.now_ns() + 50_000_000)); let _ = s.look(mut page) }
+    s.next_ns = 0
+    let _ = s.look(mut page)
     std.sys.Stdio.eprintln("loaded=${loaded}ms asked=${s.asked} stopped=${s.stopped} url=${page.host.doc.url} title='${page.title()}'")
     if args.len() < 5 { return 0 }
     let shot = try { page.screenshot(web.ShotOptions {})? }
     let .Ok(b) = move shot else { return 1 }
     let made = try { image.png_encode(image.Image { w: b.w, h: b.h, pixels: b.px.clone() })? }
     let .Ok(bytes) = move made else { return 1 }
-    if (try std.sys.Fs.write(args[4], bytes)) is .Err(_) { 1 } else { 0 }
+    if save_picture(args[4], bytes) { 0 } else { 1 }
 }
