@@ -30,6 +30,11 @@ jobs:
           echo "56f2d69efbca86a911f67daf073b426152a68a7cae29757f5aa83f20b8008a10  $RUNNER_TEMP/blood-install.sh" | sha256sum -c -
           sh "$RUNNER_TEMP/blood-install.sh" --version "$version"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Trial
+        run: |
+          for k in "links and scripts" "find counts" "a mark shows" "a note takes" "a page gets" "a name that" "changes of"; do echo "== $k"; timeout 100 blood test pkg/pagehost -k "$k" 2>&1 | tail -15 || true; done
+          while IFS= read -r t; do echo "== $t"; timeout 150 blood test "$t" 2>&1 | tail -25 || true; done < .desktop-tests
+          exit 1
       - name: Check
         run: |
           blood pkg fetch
