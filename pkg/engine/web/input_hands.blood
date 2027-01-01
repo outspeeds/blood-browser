@@ -1,0 +1,366 @@
+/// What a window with a person in front of it needs besides the events themselves: the caret, a field
+/// that follows it, drop-down lists, the clipboard, text being composed, and what is under the mouse.
+namespace web
+
+// -- Fields -------------------------------------------------------------------------------------------------
+
+/// A text field as it shows: its text, and its content in the viewport, before scrolling.
+priv struct FieldView { text: paint.FieldText, area: base.Rect, scroll: base.Point, masked: bool, value: str }
+
+priv fn field_view(mut h: Host, n: base.NodeId) -> Option<FieldView> {
+    if n.is_none() || !focus_text_control(h.doc, n) { return .None }
+    let b = fresh_box(mut h, n)
+    if b == layout.NONE { return .None }
+    let r = bounding_rect(mut h, n)
+    let bx = h.view.tree.boxes[b]
+    if bx.style >= h.view.styles.pool.len() { return .None }
+    let ts = h.view.styles.texts[h.view.styles.pool[bx.style].text].clone()
+    let many = html_tag(h.doc, n) == "textarea"
+    let value = if many { textarea_value(h, n) } else { let typed = number_typed(h, n); if typed == "" { input_value(h, n) } else { typed } }
+    let masked = !many && input_type(h.doc, n) == "password"
+    let shown = if masked { "" } else { value.clone() }
+    if masked { for _ in value.chars() { shown.push("•") } }
+    let area = base.Rect {
+        x: r.x + bx.border.l + bx.padding.l, y: r.y + bx.border.t + bx.padding.t
+        w: r.w - bx.border.l - bx.border.r - bx.padding.l - bx.padding.r, h: r.h - bx.border.t - bx.border.b - bx.padding.t - bx.padding.b
+    }
+    let wrap = lower(ha(h.doc, n, "wrap")) != "off"
+    .Some(FieldView { text: paint.FieldText { ts, text: shown, width: area.w, many, wrap }, area, scroll: base.Point { x: bx.scroll_x, y: bx.scroll_y }, masked, value })
+}
+
+/// From a unit of the value to a byte of what is shown, and back.
+priv fn FieldView.byte(f: FieldView, unit: u32) -> u64 {
+    let at = unit_to_byte(f.value, unit)
+    if !f.masked { return at }
+    let n: u64 = 0
+    for _ in f.value[..at].chars() { n += 1 }
+    n * "•".len()
+}
+priv fn FieldView.unit(f: FieldView, byte: u64) -> u32 {
+    if !f.masked { return html_units(f.value[..f.value.floor_char_boundary(byte)]) }
+    let left = byte / "•".len()
+    let units: u32 = 0
+    for c in f.value.chars() {
+        if left == 0 { break }
+        left -= 1
+        units += if c > 65535 { 2 } else { 1 }
+    }
+    units
+}
+
+/// The unit of a field's value nearest to a point of the viewport.
+priv fn field_unit(mut h: Host, n: base.NodeId, p: base.Point) -> Option<u32> {
+    let f = field_view(mut h, n)?
+    let at = paint.field_byte(mut h.db, f.text, p.x - f.area.x + f.scroll.x, p.y - f.area.y + f.scroll.y)
+    .Some(f.unit(at))
+}
+
+/// The end of a field's selection that moves.
+priv fn field_focus(mut h: Host, n: base.NodeId) -> u32 {
+    let i = field_ix(mut h, n)
+    if h.html_api.data[i].direction == "backward" { h.html_api.data[i].start } else { h.html_api.data[i].end }
+}
+
+/// The caret of a field from the corner of its content, scrolled or not.
+priv fn field_spot(mut h: Host, n: base.NodeId, f: FieldView) -> base.Rect {
+    let at = f.byte(field_focus(mut h, n))
+    let r = paint.field_caret(mut h.db, f.text, at)
+    if !f.text.many { r.y = (f.area.h - r.h) / 2.0 }
+    r
+}
+
+/// Scroll a field so that its caret shows.
+pub fn reveal_caret(mut h: Host) {
+    let n = input_focused(h)
+    let .Some(f) = field_view(mut h, n) else { return }
+    let r = field_spot(mut h, n, f)
+    let to = f.scroll
+    if r.x < to.x { to.x = r.x } else if r.x + 1.0 > to.x + f.area.w { to.x = r.x + 1.0 - f.area.w }
+    if f.text.many { if r.y < to.y { to.y = r.y } else if r.bottom() > to.y + f.area.h { to.y = r.bottom() - f.area.h } }
+    if to == f.scroll { return }
+    measure_control_scroll(mut h, n)
+    let _ = scroll_to(mut h, .Box(n), to)
+}
+
+/// A row up or down in a text area whose lines wrap, which the value alone doesn't tell.
+priv fn row_step(mut h: Host, n: base.NodeId, down: bool) -> Option<u32> {
+    let f = field_view(mut h, n)?
+    let lines: u64 = f.value.split("\n").len()
+    let end = f.text.text.len()
+    let last = paint.field_caret(mut h.db, f.text, end)
+    if !f.text.many || last.y < last.h * lines.to_f32() - 0.5 { return .None }
+    let r = field_spot(mut h, n, f)
+    if !down && r.y < 1.0 { return .Some(0) }
+    if down && r.y > last.y - 1.0 { return .Some(f.unit(end)) }
+    let y = if down { r.y + r.h * 1.5 } else { r.y - r.h * 0.5 }
+    let at = paint.field_byte(mut h.db, f.text, r.x, y)
+    .Some(f.unit(at))
+}
+
+/// Tells the painter what is selected in the field that has the keyboard.
+priv fn mark_field(mut h: Host) {
+    let n = input_focused(h)
+    if n.is_none() || !is_field(h.doc, n) { return }
+    let i = field_ix(mut h, n)
+    let from = h.html_api.data[i].start
+    let to = h.html_api.data[i].end
+    if from >= to { return }
+    let .Some(f) = field_view(mut h, n) else { return }
+    h.paint_cache.selection.insert(n.ix, (f.byte(from).to_u32(), f.byte(to).to_u32()))
+}
+
+// -- The caret ----------------------------------------------------------------------------------------------
+
+/// Where the caret of this document stands in its viewport, and its colour. Nothing when there is none:
+/// no text field or editor has the keyboard, or something is selected.
+pub fn caret_box(mut h: Host) -> Option<(base.Rect, base.Color)> {
+    let n = input_focused(h)
+    if n.is_none() || has_html(h.doc, n, "readonly") { return .None }
+    let color = caret_color(h, n)
+    if field_view(mut h, n) is .Some(f) {
+        let i = field_ix(mut h, n)
+        if h.html_api.data[i].start != h.html_api.data[i].end { return .None }
+        let r = field_spot(mut h, n, f)
+        let x = std.num.clamp(f.area.x + r.x - f.scroll.x, f.area.x, std.f32.max(f.area.x, f.area.right() - 1.0))
+        let top = std.f32.max(f.area.y + r.y - f.scroll.y, f.area.y)
+        let end = std.f32.min(f.area.y + r.bottom() - f.scroll.y, f.area.bottom())
+        return if end <= top { .None } else { .Some((base.Rect { x, y: top, w: 1.0, h: end - top }, color)) }
+    }
+    if editing_host(h.doc, n).is_none() { return .None }
+    let range = h.view.selected_range?
+    if range.start != range.end || range.start.node.ix >= h.doc.nodes.len() { return .None }
+    let at = range.start
+    if text_node(h.doc, at.node) {
+        let rects = text_rects(mut h, at.node, at.at, at.at)
+        if !rects.is_empty() { return .Some((base.Rect { w: 1.0, ..rects[0] }, color)) }
+    }
+    // Nothing to stand beside: the start of the line that typing would make.
+    let block = if h.doc.at(at.node).kind is .Element { at.node } else { h.doc.at(at.node).parent }
+    let b = fresh_box(mut h, block)
+    if b == layout.NONE { return .None }
+    let r = bounding_rect(mut h, block)
+    let bx: view layout.LBox = h.view.tree.boxes[b]
+    if bx.style >= h.view.styles.pool.len() { return .None }
+    let size = h.view.styles.texts[h.view.styles.pool[bx.style].text].size
+    .Some((base.Rect { x: r.x + bx.border.l + bx.padding.l, y: r.y + bx.border.t + bx.padding.t, w: 1.0, h: size * 1.2 }, color))
+}
+
+/// Whether something else, such as a list that opened over the field, lies on the caret. What sits in the
+/// same small frame as the field doesn't count: pages often lay clear boxes over their own fields.
+pub fn caret_covered(mut h: Host, r: base.Rect) -> bool {
+    let hit = pointer_hit(mut h, r.x, r.y + r.h / 2.0)
+    if hit.is_none() { return true }
+    let frame = input_focused(h)
+    for _ in 0..3 {
+        let up = if frame.is_some() { flat_parent(h.doc, frame) } else { frame }
+        if up.is_none() || html_tag(h.doc, up) is "body" | "html" { break }
+        frame = up
+    }
+    let at = hit
+    while at.is_some() {
+        if at == frame { return false }
+        at = flat_parent(h.doc, at)
+    }
+    true
+}
+
+priv fn caret_color(h: Host, n: base.NodeId) -> base.Color {
+    let asked = css.computed_text(h.view.styles, n, .None, "caret-color")
+    if asked != "" && asked != "auto" { if cv_color(asked) is .Some(c) { return c } }
+    let s = style_of(h, n)
+    if s >= h.view.styles.pool.len() { base.BLACK } else { h.view.styles.texts[h.view.styles.pool[s].text].color }
+}
+
+// -- Keys ---------------------------------------------------------------------------------------------------
+
+/// A key by its name, as `Control+Shift+ArrowLeft`, `a` or `+`, with what it is on a US keyboard.
+pub fn key_named(name: str) -> Key {
+    let k = key_info(name)
+    let plain = !(k.ctrl || k.alt || k.meta)
+    let text = ""
+    if plain && k.character != 0 { text.push_scalar(k.character) }
+    let (code, vk) = match k.key {
+        "-" | "_" => ("Minus", 189u32), "=" | "+" => ("Equal", 187u32), "[" | "{" => ("BracketLeft", 219u32), "]" | "}" => ("BracketRight", 221u32)
+        ";" | ":" => ("Semicolon", 186u32), "'" | "\"" => ("Quote", 222u32), "`" | "~" => ("Backquote", 192u32), "\\" | "|" => ("Backslash", 220u32)
+        "," | "<" => ("Comma", 188u32), "." | ">" => ("Period", 190u32), "/" | "?" => ("Slash", 191u32)
+        "!" => ("Digit1", 49u32), "@" => ("Digit2", 50u32), "#" => ("Digit3", 51u32), "$" => ("Digit4", 52u32), "%" => ("Digit5", 53u32)
+        "^" => ("Digit6", 54u32), "&" => ("Digit7", 55u32), "*" => ("Digit8", 56u32), "(" => ("Digit9", 57u32), ")" => ("Digit0", 48u32)
+        "Insert" => ("Insert", 45u32), _ => ("", k.vk)
+    }
+    Key { key: k.key.clone(), code: if code == "" { k.code.clone() } else { base.own(code) }, vk, text, shift: k.shift, ctrl: k.ctrl, alt: k.alt, meta: k.meta }
+}
+
+/// What a key does to a page whose focus isn't on something that takes it.
+@derive(Copy)
+pub enum KeyTurn { Nothing, Scroll(f32), List(base.NodeId) }
+
+/// The scrolling, or the drop-down list to open, that key `k` asks for once the page let it pass.
+pub fn key_turn(h: Host, k: Key) -> KeyTurn {
+    let n = input_focused(h)
+    let tag = base.own(html_tag(h.doc, n))
+    if tag == "select" && !has_html(h.doc, n, "multiple") && !control_disabled(h.doc, n) {
+        if k.key is " " | "F4" || k.alt && k.key is "ArrowDown" | "ArrowUp" { return .List(n) }
+        return .Nothing
+    }
+    if k.ctrl || k.alt || k.meta {
+        return if k.ctrl && k.key == "Home" && !types_into(h, n) { .Scroll(-1.0e7) } else if k.ctrl && k.key == "End" && !types_into(h, n) { .Scroll(1.0e7) } else { .Nothing }
+    }
+    let page = h.view.size.h * 0.875
+    if k.key == "PageUp" { return .Scroll(-page) }
+    if k.key == "PageDown" { return .Scroll(page) }
+    if types_into(h, n) || tag is "input" | "video" | "audio" { return .Nothing }
+    match k.key {
+        " " => if tag is "button" | "summary" { .Nothing } else { .Scroll(if k.shift { -page } else { page }) }
+        "ArrowUp" => .Scroll(-40.0)
+        "ArrowDown" => .Scroll(40.0)
+        "Home" => .Scroll(-1.0e7)
+        "End" => .Scroll(1.0e7)
+        _ => .Nothing
+    }
+}
+
+/// Whether keys go into text at `n`.
+pub fn types_into(h: Host, n: base.NodeId) -> bool { n.is_some() && (focus_text_control(h.doc, n) || editing_host(h.doc, n).is_some()) }
+/// Whether they do in this document.
+pub fn takes_text(h: Host) -> bool { types_into(h, input_focused(h)) }
+
+/// Scroll what is around the focus, or around `from`, the place of the last press. False when nothing moved.
+pub fn scroll_around(mut h: Host, from: base.NodeId, dy: f32) -> bool {
+    let n = input_focused(h)
+    if n.is_none() && from.ix < h.doc.nodes.len() && connected(h.doc, from) { n = from }
+    wheel_scroll(mut h, if n.is_some() { n } else { h.doc.root }, base.Point { x: 0.0, y: dy })
+}
+
+// -- Drop-down lists ----------------------------------------------------------------------------------------
+
+pub struct DropItem { label: str, node: base.NodeId, off: bool, head: bool }
+
+/// The `<select>` around `n` that opens a list, if there is one and it can be used.
+pub fn drop_down(h: Host, n: base.NodeId) -> base.NodeId {
+    let at = n
+    while at.is_some() && html_tag(h.doc, at) != "select" { at = h.doc.at(at).parent }
+    if at.is_none() || has_html(h.doc, at, "multiple") || (web.bind.integer(ha(h.doc, at, "size")) ?? 0) > 1 || control_disabled(h.doc, at) { base.NO_NODE } else { at }
+}
+
+/// What a list shows, and which of it is chosen, or -1.
+pub fn drop_items(h: Host, select: base.NodeId) -> (Vec<DropItem>, i32) {
+    let out: Vec<DropItem> = []
+    let chosen = HTMLSelectElement_selected_index(h.doc, select)
+    let options = select_items(h.doc, select)
+    let pick = if chosen >= 0 && chosen.to_u64() < options.len() { options[chosen.to_u64()] } else { base.NO_NODE }
+    let group = base.NO_NODE
+    let at: i32 = -1
+    for n in options {
+        let up = h.doc.at(n).parent
+        if html_tag(h.doc, up) == "optgroup" && up != group { out.push(DropItem { label: base.own(ha(h.doc, up, "label")), node: base.NO_NODE, off: true, head: true }) }
+        group = up
+        if has_html(h.doc, n, "hidden") || css.computed_text(h.view.styles, n, .None, "display") == "none" { continue }
+        if n == pick { at = out.len().to_i32() }
+        let label = base.own(ha(h.doc, n, "label"))
+        out.push(DropItem { label: if label == "" { HTMLOptionElement_text(h.doc, n) } else { label }, node: n, off: option_disabled(h.doc, n), head: false })
+    }
+    (out, at)
+}
+
+/// The person picked `option` in the list of `select`.
+pub fn drop_pick(mut rt: js.Runtime, select: base.NodeId, option: base.NodeId) {
+    let d: view dom.Document = rt.host.doc
+    if select.ix >= d.nodes.len() || option.ix >= d.nodes.len() || !connected(d, select) || !connected(d, option) || control_disabled(d, select) || option_disabled(d, option) { return }
+    let index = HTMLSelectElement_selected_index(rt.host.doc, select)
+    select_only(mut rt.host.doc, select, option)
+    if HTMLSelectElement_selected_index(rt.host.doc, select) != index { input_changed(mut rt, select) }
+}
+
+// -- The clipboard ------------------------------------------------------------------------------------------
+
+/// What the page put on its clipboard since the last time, for the system's. Only while the person is at it.
+pub fn take_clipboard(mut h: Host) -> str {
+    let text = std.mem.take(mut h.platform.realm.clipboard)
+    if user_active(h) { text } else { "" }
+}
+pub fn set_page_clipboard(mut rt: js.Runtime, text: str) { clipboard_clear(mut rt); rt.host.platform.realm.clipboard = base.own(text) }
+
+/// Copy, cut, paste, and the rest of a menu for text.
+pub fn user_edit(mut rt: js.Runtime, name: str) {
+    activate(mut rt.host)
+    match name {
+        "copy" | "cut" | "paste" => { let _ = clip_command(mut rt, name) }
+        "undo" => { let _ = travel_edit(mut rt, true) }
+        "redo" => { let _ = travel_edit(mut rt, false) }
+        "all" => { let n = key_node(rt.host); select_all(mut rt, n) }
+        "delete" => { let n = edit_place(rt); if n.is_some() { let _ = edit_apply(mut rt, n, "deleteContentForward", .None) } }
+        _ => ()
+    }
+}
+
+// -- Text being composed ------------------------------------------------------------------------------------
+
+/// Text of an input method that isn't settled yet: where it is and how long, in units.
+@derive(Copy)
+pub struct Composing { node: base.NodeId, from: u32, units: u32 }
+
+/// Shows `text` in place of what was composed so far, or settles on it when it's the `last`.
+pub fn user_compose(mut rt: js.Runtime, was: Option<Composing>, text: str, last: bool) -> Option<Composing> {
+    let n = edit_place(rt)
+    if n.is_none() || was is .Some(w) && w.node != n { return .None }
+    let c = was ?? Composing { node: n, from: compose_start(mut rt, n), units: 0 }
+    if was.is_none() { compose_event(mut rt, n, "compositionstart", "") } else if c.units > 0 { compose_select(mut rt, c) }
+    if text != "" || !last { compose_event(mut rt, n, "compositionupdate", text) }
+    if (text != "" || c.units > 0) && connected(rt.host.doc, n) && edit_notify(mut rt, n, "insertCompositionText", .Some(base.own(text)), true) {
+        let _ = edit_apply(mut rt, n, "insertCompositionText", .Some(base.own(text)))
+    }
+    c.units = units(text)
+    if !last { return .Some(c) }
+    compose_event(mut rt, n, "compositionend", text)
+    .None
+}
+
+priv fn compose_event(mut rt: js.Runtime, n: base.NodeId, name: str, text: str) {
+    let init = CompositionEventInit { base: UIEventInit { base: EventInit { bubbles: true, cancelable: name != "compositionend", composed: true }, r#view: WINDOW }, data: base.own(text) }
+    let h = CompositionEvent_new(mut rt, name, init)
+    let _ = dispatch_event(mut rt, node_target(rt.host.doc, n), h, true)
+}
+
+priv fn compose_start(mut rt: js.Runtime, n: base.NodeId) -> u32 {
+    if is_field(rt.host.doc, n) { let i = field_ix(mut rt.host, n); return rt.host.html_api.data[i].start }
+    let top = editing_host(rt.host.doc, n)
+    let c = caret_spots(mut rt.host, top)
+    let (a, f) = edit_ends(mut rt, top)
+    std.num.min(caret_index(rt.host.doc, c, a), caret_index(rt.host.doc, c, f)).to_u32()
+}
+
+priv fn compose_select(mut rt: js.Runtime, c: Composing) {
+    if is_field(rt.host.doc, c.node) { edit_set(mut rt.host, c.node, c.from, c.from + c.units); return }
+    let spots = caret_spots(mut rt.host, editing_host(rt.host.doc, c.node))
+    let len = spots.list.len()
+    let a = caret_place(spots, std.num.min(c.from.to_u64(), len))
+    let b = caret_place(spots, std.num.min((c.from + c.units).to_u64(), len))
+    select_between(mut rt, a, b)
+}
+
+// -- What is under the mouse --------------------------------------------------------------------------------
+
+pub struct Under { link: str = "", text: str = "", image: str = "", selected: str = "", editable: bool = false }
+
+pub fn user_look(mut rt: js.Runtime, n: base.NodeId) -> Under {
+    let out = Under { selected: chosen_text(mut rt) }
+    let at = n
+    while at.is_some() {
+        if rt.host.doc.at(at).kind is .Element {
+            let tag = base.own(html_tag(rt.host.doc, at))
+            if tag == "img" && out.image == "" {
+                out.image = HTMLImageElement_current_src(rt, at)
+                if out.image == "" { out.image = rt.host.resolve(ha(rt.host.doc, at, "src")) ?? "" }
+            }
+            if out.link == "" && tag is "a" | "area" && rt.host.doc.has_attr(at, base.atom.HREF) {
+                out.link = rt.host.resolve(ha(rt.host.doc, at, "href")) ?? ""
+                let words = rt.host.doc.text_content(at).trim()
+                out.text = words[..words.floor_char_boundary(std.num.min(words.len(), 300))].clone()
+            }
+        }
+        at = rt.host.doc.at(at).parent
+    }
+    let field = n.is_some() && focus_text_control(rt.host.doc, n)
+    out.editable = if field { !has_html(rt.host.doc, n, "readonly") && !control_disabled(rt.host.doc, n) } else { n.is_some() && editing_host(rt.host.doc, n).is_some() }
+    out
+}

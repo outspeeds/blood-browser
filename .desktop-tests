@@ -1,3 +1,6 @@
+pkg/engine/web/long_script_tests.blood
+pkg/engine/web/input_mouse_tests.blood
+pkg/engine/js/pressure_tests.blood
 pkg/engine/web/scroll_parts_tests.blood
 pkg/engine/web/input_cursor_tests.blood
 pkg/net
@@ -6,3 +9,5 @@ pkg/netio/policy_tests.blood
 pkg/netio/jar_tests.blood
 pkg/netio/headers_tests.blood
 pkg/engine/web/shield.blood
+pkg/raster
+pkg/paint

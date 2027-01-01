@@ -30,6 +30,12 @@ pub fn Board.forget(mut b: Board) {
 /// Anything may look different now. What the window has stays good until it is painted again.
 pub fn Board.doubt(mut b: Board) { for s in mut b.strips { s.sure = false } }
 
+/// The same for the lines `from` up to `to` of the page only.
+pub fn Board.doubt_lines(mut b: Board, from: i32, to: i32) {
+    let rows = b.rows.to_i32()
+    for s in mut b.strips { if s.at.to_i32() * rows < to && (s.at.to_i32() + 1) * rows > from { s.sure = false } }
+}
+
 /// The view is `tall` pixels high at `y` on a page of `page` pixels: keep two views either way.
 pub fn Board.place(mut b: Board, y: u32, tall: u32, page: u32) {
     let rows = std.num.max(256, (tall / 9 + 63) / 64 * 64)
@@ -138,6 +144,16 @@ test "a turn of the wheel paints a little further than it shows" {
     assert b.ahead(Span { from: 35, to: 40 }, 2) == Span { from: 35, to: 40 }
     b.place(5120, 800, 10_000)
     assert !b.down && b.ahead(Span { from: 20, to: 21 }, 2) == Span { from: 18, to: 21 }
+}
+
+test "a blinking caret asks for one strip" {
+    let b = Board {}
+    b.place(0, 800, 10_000)
+    for i in 0..4u32 { let _ = b.settle(i, 1) }
+    b.doubt_lines(300, 320)
+    assert b.near(false) is .None && b.near(true) == .Some(Span { from: 1, to: 2 })
+    b.doubt_lines(500, 520)
+    assert b.near(true) == .Some(Span { from: 1, to: 3 })
 }
 
 test "what shows comes first, then what comes next" {

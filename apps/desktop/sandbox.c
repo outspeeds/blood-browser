@@ -13,8 +13,10 @@
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
 #include <sddl.h>
+#include <aclapi.h>
 #include <bcrypt.h>
 #include <stdio.h>
+#include <wchar.h>
 #include <stdlib.h>
 
 // The headers of MinGW lack some of these.
@@ -46,7 +48,8 @@ static const DWORD64 MITIGATIONS =
 
 // The internet, but not the local network or this PC. Windows' sockets and trusted certificates are set up in
 // the registry, so they need registryRead. It also opens the user's own part: see README.md.
-static const WCHAR *CAPABILITIES[] = {L"internetClient", L"registryRead"};
+// The last is our own: it opens the font index and the filter lists, to read, and nothing else.
+static const WCHAR *CAPABILITIES[] = {L"internetClient", L"registryRead", L"pagehostShared"};
 enum { CAPABILITY_COUNT = sizeof CAPABILITIES / sizeof *CAPABILITIES };
 
 typedef BOOL(WINAPI *DeriveSids)(LPCWSTR, PSID **, DWORD *, PSID **, DWORD *);
@@ -61,6 +64,8 @@ static int failed(const char *what) {
     WriteFile(GetStdHandle(STD_ERROR_HANDLE), line, (DWORD)len, &n, NULL);
     return -1;
 }
+
+static HANDLE nothing(const char *what) { failed(what); return NULL; }
 
 static int capability(const WCHAR *name, SID_AND_ATTRIBUTES *out) {
     DeriveSids derive = (DeriveSids)(void *)base_function("DeriveCapabilitySidsFromName");
@@ -136,16 +141,25 @@ static HANDLE open_utf8(const char *path, size_t len, DWORD access, DWORD how) {
     return CreateFileW(wide, access, FILE_SHARE_READ, NULL, how, FILE_ATTRIBUTE_NORMAL, NULL);
 }
 
-// Runs this program again as `__locked args`, and waits for it. `out` is its standard output if not NULL, and
-// `list` a file it can read through pagehost_list. Returns what it returned, or -1 if nothing ran.
-int pagehost_lock(const WCHAR *args, HANDLE out, HANDLE list) {
-    WCHAR exe[1024], root[MAX_PATH], env[2 * MAX_PATH + 96];
+// The folder of the font index, without a last separator. Empty if there is none.
+static const WCHAR *index_folder(void) {
+    static WCHAR path[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", path, MAX_PATH);
+    if (!n || n > MAX_PATH - 64) path[0] = 0;
+    else wcscat(path, L"\\blood-browser\\pages");
+    return path;
+}
+
+// Starts this program again as `__locked args`. `out` is its standard output if not NULL, and `list` a file it
+// can read through pagehost_list. NULL if it couldn't be locked: then nothing ran.
+static HANDLE start_locked(const WCHAR *args, HANDLE out, HANDLE list, DWORD priority) {
+    WCHAR exe[1024], root[MAX_PATH], env[3 * MAX_PATH + 128];
     DWORD n = GetModuleFileNameW(NULL, exe, 1024);
     UINT r = GetWindowsDirectoryW(root, MAX_PATH);
-    if (!n || n >= 1024 || !r || r >= MAX_PATH) return failed("its path");
+    if (!n || n >= 1024 || !r || r >= MAX_PATH) return nothing("its path");
     size_t size = n + wcslen(args) + 32;
     WCHAR *command = malloc(size * sizeof *command);
-    if (!command) return failed("its arguments");
+    if (!command) return nothing("its arguments");
     swprintf(command, size, L"\"%ls\" __locked %ls", exe, args);
 
     HANDLE handles[4];
@@ -161,19 +175,20 @@ int pagehost_lock(const WCHAR *args, HANDLE out, HANDLE list) {
     pass(handles, &handle_count, start.StartupInfo.hStdOutput);
     pass(handles, &handle_count, start.StartupInfo.hStdError);
     pass(handles, &handle_count, list);
-    if (!handle_count) return failed("its pipes");
+    if (!handle_count) return nothing("its pipes");
 
     // Names in an environment are in alphabetical order, each ends in a zero, and so does the whole.
     size_t at = 0;
-    if (list) at += swprintf(env, 64, L"PAGEHOST_LIST=%llu", (unsigned long long)(ULONG_PTR)list) + 1;
+    if (*index_folder()) at += swprintf(env + at, MAX_PATH + 24, L"PAGEHOST_FONTS=%ls", index_folder()) + 1;
+    if (list) at += swprintf(env + at, 64, L"PAGEHOST_LIST=%llu", (unsigned long long)(ULONG_PTR)list) + 1;
     at += swprintf(env + at, MAX_PATH + 16, L"SystemRoot=%ls", root) + 1;
     at += swprintf(env + at, MAX_PATH + 16, L"windir=%ls", root) + 1;
     env[at] = 0;
 
     HANDLE token = container_token();
-    if (!token) return failed("its container");
+    if (!token) return nothing("its container");
     HANDLE job = new_job();
-    if (!job) return failed("its job");
+    if (!job) return nothing("its job");
     DWORD no_children = 1, not_all_packages = 1;
     DWORD64 mitigations[2] = {MITIGATIONS, 0};
     SIZE_T attrs_size = 0;
@@ -185,22 +200,126 @@ int pagehost_lock(const WCHAR *args, HANDLE out, HANDLE list) {
         !UpdateProcThreadAttribute(attrs, 0, ATTR_CHILDREN, &no_children, sizeof no_children, NULL, NULL) ||
         !UpdateProcThreadAttribute(attrs, 0, ATTR_MITIGATION, mitigations, sizeof mitigations, NULL, NULL) ||
         !UpdateProcThreadAttribute(attrs, 0, ATTR_HANDLES, handles, handle_count * sizeof *handles, NULL, NULL))
-        return failed("its limits");
+        return nothing("its limits");
     start.lpAttributeList = attrs;
     PROCESS_INFORMATION child;
     // No console either: Windows would have to start a program for it.
     if (!CreateProcessAsUserW(token, exe, command, NULL, NULL, TRUE,
-                              EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS, env, root,
-                              &start.StartupInfo, &child)) return failed("starting it");
+                              EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS | priority, env, root,
+                              &start.StartupInfo, &child)) return nothing("starting it");
     CloseHandle(child.hThread);
     CloseHandle(token);
+    return child.hProcess;
+}
+
+static int finish(HANDLE child) {
+    DWORD code = 1;
+    if (!child) return -1;
     // Nothing is left to do but wait, so give the memory back.
     SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
-    DWORD code = 1;
-    WaitForSingleObject(child.hProcess, INFINITE);
-    GetExitCodeProcess(child.hProcess, &code);
-    CloseHandle(child.hProcess);
+    WaitForSingleObject(child, INFINITE);
+    GetExitCodeProcess(child, &code);
+    CloseHandle(child);
     return (int)(code & 0xFF);
+}
+
+// Runs `args` locked and gives what it returned, or -1.
+int pagehost_lock(const WCHAR *args, HANDLE out, HANDLE list) { return finish(start_locked(args, out, list, 0)); }
+
+// A new file that the user can change and locked processes can read.
+static HANDLE create_index(const WCHAR *path) {
+    HANDLE own, file = INVALID_HANDLE_VALUE;
+    union { TOKEN_USER user; char room[256]; } who;
+    SID_AND_ATTRIBUTES reader;
+    WCHAR *user = NULL, *cap = NULL, rules[512];
+    SECURITY_ATTRIBUTES security = {sizeof security, NULL, FALSE};
+    DWORD n;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &own)) return file;
+    if (GetTokenInformation(own, TokenUser, &who, sizeof who, &n) && ConvertSidToStringSidW(who.user.User.Sid, &user) &&
+        capability(CAPABILITIES[CAPABILITY_COUNT - 1], &reader) && ConvertSidToStringSidW(reader.Sid, &cap)) {
+        swprintf(rules, 512, L"D:P(A;;FA;;;%ls)(A;;FA;;;SY)(A;;FR;;;%ls)", user, cap);
+        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(rules, SDDL_REVISION_1, &security.lpSecurityDescriptor, NULL))
+            // The rules only count for a new file. Nobody else can open it until it is done.
+            if (DeleteFileW(path) || GetLastError() == ERROR_FILE_NOT_FOUND)
+                file = CreateFileW(path, GENERIC_WRITE, 0, &security, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    }
+    CloseHandle(own);
+    return file;
+}
+
+// Lets locked processes read one more file, and nobody else anything more. 1 if they can now.
+static int share_file(WCHAR *path) {
+    SID_AND_ATTRIBUTES reader;
+    EXPLICIT_ACCESSW read = {0};
+    PSECURITY_DESCRIPTOR all = NULL;
+    PACL old, fresh = NULL;
+    int done = 0;
+    if (!capability(CAPABILITIES[CAPABILITY_COUNT - 1], &reader) ||
+        GetNamedSecurityInfoW(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &old, NULL, &all)) return 0;
+    for (DWORD i = 0; old && i < old->AceCount; i++) {
+        ACCESS_ALLOWED_ACE *ace;
+        if (GetAce(old, i, (void **)&ace) && ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE && EqualSid(&ace->SidStart, reader.Sid)) done = 1;
+    }
+    read.grfAccessPermissions = FILE_GENERIC_READ;
+    read.grfAccessMode = GRANT_ACCESS;
+    read.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    read.Trustee.ptstrName = (WCHAR *)reader.Sid;
+    if (!done && !SetEntriesInAclW(1, &read, old, &fresh))
+        done = !SetNamedSecurityInfoW(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, fresh, NULL);
+    LocalFree(fresh);
+    LocalFree(all);
+    return done;
+}
+
+// The same for a path in UTF-8: for the command that writes the filter lists.
+int pagehost_share(const unsigned char *path, size_t len) {
+    WCHAR wide[1024];
+    int n = len && len < 1024 ? MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)path, (int)len, wide, 1023) : 0;
+    if (n <= 0) return 0;
+    wide[n] = 0;
+    return share_file(wide);
+}
+
+// The compiled filter lists of the window, if there are any. Every start makes sure that pages can read them.
+int pagehost_share_lists(WCHAR *path, size_t room) {
+    const WCHAR *folder = index_folder();
+    if (!*folder || wcslen(folder) + 16 > room) return 0;
+    wcscpy(path, folder);
+    wcscpy(wcsrchr(path, '\\') + 1, L"lists.bin");
+    return share_file(path);
+}
+
+static ULONGLONG changed(const WCHAR *path) {
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &a)) return 0;
+    return ((ULONGLONG)a.ftLastWriteTime.dwHighDateTime << 32) | a.ftLastWriteTime.dwLowDateTime;
+}
+
+// Reading all system fonts takes a page half a second, so an index of them is kept for all pages. A locked
+// process without a page makes it, and only this starter writes the file: a page can't change what others read.
+static void keep_index(void) {
+    WCHAR fonts[MAX_PATH + 8], path[MAX_PATH + 16], fresh[MAX_PATH + 16];
+    const WCHAR *folder = index_folder();
+    FILETIME now;
+    if (!*folder || !GetWindowsDirectoryW(fonts, MAX_PATH)) return;
+    wcscat(fonts, L"\\Fonts");
+    swprintf(path, MAX_PATH + 16, L"%ls\\fonts.idx", folder);
+    swprintf(fresh, MAX_PATH + 16, L"%ls\\fonts.new", folder);
+    GetSystemTimeAsFileTime(&now);
+    ULONGLONG made = changed(path), today = ((ULONGLONG)now.dwHighDateTime << 32) | now.dwLowDateTime;
+    // An update can change a font without the folder showing it, so make it again after a week.
+    if (made > changed(fonts) && made + 7 * 864000000000ULL > today) return;
+    WCHAR parent[MAX_PATH];
+    wcscpy(parent, folder);
+    *wcsrchr(parent, '\\') = 0;
+    CreateDirectoryW(parent, NULL);
+    CreateDirectoryW(folder, NULL);
+    HANDLE file = create_index(fresh);
+    if (file == INVALID_HANDLE_VALUE) return; // another starter is at it
+    HANDLE maker = start_locked(L"index-fonts", file, NULL, BELOW_NORMAL_PRIORITY_CLASS);
+    int ok = finish(maker) == 0 && GetFileSize(file, NULL) > 0 && SetEndOfFile(file);
+    CloseHandle(file);
+    if (!ok || !MoveFileExW(fresh, path, MOVEFILE_REPLACE_EXISTING)) DeleteFileW(fresh);
 }
 
 // The same with this program's own arguments. Standard output goes to the file `out` if that isn't empty.
@@ -210,7 +329,14 @@ int pagehost_run_locked(const unsigned char *out, size_t out_len, const unsigned
         return failed("the output file");
     if (list_len && (block = open_utf8((const char *)list, list_len, GENERIC_READ, OPEN_EXISTING)) == INVALID_HANDLE_VALUE)
         return failed("the block list");
-    return pagehost_lock(arguments(), file, block);
+    WCHAR lists[MAX_PATH];
+    pagehost_share_lists(lists, MAX_PATH);
+    HANDLE page = start_locked(arguments(), file, block, 0);
+    if (file) CloseHandle(file);
+    // For a page with pipes, Windows' hidden console process would only take up memory.
+    if (page && !out_len) FreeConsole();
+    if (page) keep_index();
+    return finish(page);
 }
 
 // Whether this process is in a container. A page is never opened without one.
@@ -228,7 +354,9 @@ int pagehost_list(unsigned char *into, size_t size) {
     WCHAR text[32];
     DWORD n = GetEnvironmentVariableW(L"PAGEHOST_LIST", text, 32);
     if (!n || n >= 32) return -1;
-    HANDLE h = (HANDLE)(ULONG_PTR)wcstoull(text, NULL, 10);
+    ULONG_PTR value = 0;
+    for (DWORD i = 0; i < n; i++) value = value * 10 + (text[i] - L'0');
+    HANDLE h = (HANDLE)value;
     if (!ReadFile(h, into, size > 65536 ? 65536 : (DWORD)size, &n, NULL)) return -1;
     return (int)n;
 }
