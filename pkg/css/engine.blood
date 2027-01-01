@@ -42,9 +42,6 @@ pub struct Engine {
     priv cyclic: Map<str,Vec<str>> = Map.new()
     priv script_regs: Vec<Registration> = []
     priv index: Index
-    /// The rules of each shadow tree, by its root: a page of components has hundreds of them, and an element has to
-    /// ask only a few. Those for elements of other trees, `::slotted` and `::part`, are under `across`.
-    priv trees: Map<u32,Vec<Ref>> = Map.new()
     /// Disable when the loader already owns inline styles (including disabled sheets).
     pub discover_shadow_styles: bool = true
     priv synthetic: u64 = 0
@@ -64,7 +61,7 @@ pub struct Engine {
     /// Some rules ask containers, which ancestors are.
     priv asks_containers:bool = false
     /// What selectors ask about attributes, by name: invalidate.blood.
-    priv asked:Map<u32,Asked> = Map.new()
+    priv asked:Map<u32,str> = Map.new()
     /// Cascade layers in force, by rank, and whether the last change of sheets left their order as it was.
     priv layers:Map<str,u32> = Map.new()
     priv layers_kept:bool = false
@@ -114,12 +111,16 @@ priv const NAMELESS:u64 = 1 << 41
 priv struct Index {
     ids: Map<str, Vec<Ref>>
     classes: Map<str, Vec<Ref>>
+    /// And the rules of each shadow tree under `in_tree`: a page of components has hundreds of them, and an element has
+    /// to ask only a few. Those for elements of other trees, `::slotted` and `::part`, are under `across`.
     tags: Map<str, Vec<Ref>>
     other: Vec<Ref> = []
 }
 /// The document, where its rules are kept like those of a tree.
 priv const NO_TREE: base.NodeId = base.NO_NODE
-priv fn across(tree: base.NodeId) -> u32 { tree.ix ^ 0x80000000 }
+// No tag has such a name.
+priv fn in_tree(tree: base.NodeId) -> str { "<${tree.ix}" }
+priv fn across(tree: base.NodeId) -> str { ">${tree.ix}" }
 /// What an element must have for a rule that is in no bucket.
 priv fn named_mask(c: Compound) -> u64 {
     if c.id != "" { bit(c.id) } else if !c.classes.is_empty() { bit(c.classes[0]) }
@@ -251,7 +252,6 @@ pub fn Engine.release(mut e: Engine) {
     e.registrations.clear()
     e.script_regs.clear()
     e.index = empty_index()
-    e.trees.clear()
     e.host_stamp = 0
 }
 
@@ -502,7 +502,7 @@ priv fn index_rule(mut e: Engine, rule: Rule, origin: u8, sheet_idx: u32, rule_i
         let tree = e.sheets[sheet_idx].tree
         if tree.is_some() || r.projected && origin != 0 {
             if !r.projected { r.direct = false; r.subject = named_mask(c) }
-            e.trees.push_entry(if r.projected { across(if tree.is_some() { tree } else { NO_TREE }) } else { tree.ix }, r)
+            e.index.tags.push_entry(if r.projected { across(if tree.is_some() { tree } else { NO_TREE }) } else { in_tree(tree) }, r)
         } else if r.projected { e.index.other.push(r) }
         else if c.id != "" { index_named(mut e.index.ids, if e.quirks { to_lower(c.id) } else { c.id.clone() }, r) }
         else if !c.classes.is_empty() { index_named(mut e.index.classes, if e.quirks { to_lower(c.classes[0]) } else { c.classes[0].clone() }, r) }
@@ -517,16 +517,16 @@ priv fn index_rule(mut e: Engine, rule: Rule, origin: u8, sheet_idx: u32, rule_i
 /// What the rules of shadow trees say about `n`: those of its own tree, of the one that it is the host of, and the
 /// `::slotted` and `::part` rules that reach it. Those of the document that reach across are asked here, too.
 priv fn collect_trees(e: Engine, d: dom.Document, n: base.NodeId, tree: base.NodeId, bloom: PathFilter, subject: u64, ordinal: u32, st: Styles, mut hits: Vec<Hit>, mut left: u64, mut budget: Work) {
-    if e.trees.is_empty() { return }
+    if d.shadows == 0 { return }
     for root in [tree, d.at(n).shadow] {
         if root.is_none() || root == d.root { continue }
-        if e.trees.get_view(root.ix) is .Some(rs) { collect(e, d, n, rs.view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut budget) }
+        if e.index.tags.get_view(in_tree(root)) is .Some(rs) { collect(e, d, n, rs.view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut budget) }
     }
     let asked: Vec<base.NodeId> = []
     for root in reaching(d, n, tree) {
         if root.is_none() || asked.contains(root) { continue }
         asked.push(root)
-        if e.trees.get_view(across(if root == d.root { NO_TREE } else { root })) is .Some(rs) { collect(e, d, n, rs.view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut budget) }
+        if e.index.tags.get_view(across(if root == d.root { NO_TREE } else { root })) is .Some(rs) { collect(e, d, n, rs.view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut budget) }
     }
 }
 
@@ -535,7 +535,6 @@ priv fn reindex(mut e: Engine) {
     let features:Map<str,bool> = Map.new()
     e.prepare_ua()
     e.index = empty_index()
-    e.trees.clear()
     e.host_stamp = 0
     e.watches.clear()
     e.reads.clear()

@@ -272,7 +272,7 @@ test "the rules of a shadow tree are kept apart and reach their own tree, its ho
     let plain = e.index.other.len()
     e.set_sheets(move sheets)
     let st = e.style_all(mut d)
-    assert e.index.other.len() == plain && e.trees.len() == 61
+    assert e.index.other.len() == plain
     for i in 0..30 {
         assert computed_text(st,hosts[i],.None,"width") == "${i+1}px"
         assert computed_text(st,hosts[i],.None,"max-width") == "none"
