@@ -274,7 +274,11 @@ priv fn run_asking(config: net.Config, cmds: std.sync.Channel<net.Cmd>, events: 
             io_loop(mut left, cmds, asks, said, named)
             left.close()
         }
-        .Err(e) => refuse_all(cmds, events, .None, "$e")
+        .Err(e) => {
+            let bell: Option<net.Bell> = .None
+            refuse_all(cmds, events, bell, "$e")
+            net.drop_bell(move bell)
+        }
     }
 }
 
