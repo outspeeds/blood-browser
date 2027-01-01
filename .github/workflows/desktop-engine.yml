@@ -161,6 +161,31 @@ jobs:
         run: |
           ./out/pagehost.exe probe-sandbox
           if ($LASTEXITCODE -ne 0) { throw 'the lock leaks' }
+      - name: Say at once that local pages don't open
+        shell: pwsh
+        run: |
+          foreach ($url in 'http://127.0.0.1:8000/', 'http://localhost:8000/', 'http://192.168.1.1/', 'http://[::1]:8000/') {
+            $took = Measure-Command { $script:said = (./out/pagehost.exe probe $url out/none.png 2>&1 | Out-String) }
+            "$url $($took.TotalMilliseconds) ms: $said"
+            if ($said -notmatch "can't open pages on your own computer" -or $took.TotalSeconds -gt 3) { throw "no clear error for $url" }
+          }
+          Remove-Item out/none.png -ErrorAction Ignore
+          # The probe rightly failed each time. That must not fail this step.
+          exit 0
+      - name: Block a listed host from inside the lock
+        shell: pwsh
+        run: |
+          $lists = "$env:LOCALAPPDATA\blood-browser\lists.bin"
+          New-Item -ItemType Directory -Force (Split-Path $lists) | Out-Null
+          Set-Content list.txt '||upload.wikimedia.org^'
+          ./out/pagehost.exe lists $lists list.txt
+          $url = 'https://en.wikipedia.org/wiki/Web_browser'
+          $open = (./out/pagehost.exe load $url 2>&1 | Out-String); $open
+          $shut = (./out/pagehost.exe load $url 1100 $lists 2>&1 | Out-String); $shut
+          if ($open -notmatch 'stopped=0 ') { throw 'something was stopped without a list' }
+          if ($shut -notmatch 'stopped=[1-9]') { throw 'the listed host was not stopped' }
+          ./out/pagehost.exe probe-sandbox
+          if ($LASTEXITCODE -ne 0) { throw 'the lock leaks with real lists' }
       - name: Open real pages
         shell: pwsh
         run: |

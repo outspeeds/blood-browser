@@ -455,6 +455,19 @@ fn Scan.band(mut s: Scan, b: u32, rule: FillRule) {
     sweep_band(mut s, top, end, rule)
 }
 
+/// Passes over band `b`, for when nothing of it is wanted. Edges that go on below it stay.
+fn Scan.skip_band(mut s: Scan, b: u32) {
+    if s.starts.is_empty() { return }
+    let end = ((b + 1) * BAND).to_f32()
+    for i in s.starts[b]..s.starts[b + 1] { s.active.push(s.order[i]) }
+    let keep: u64 = 0
+    for i in 0..s.active.len() {
+        let ix = s.active[i]
+        if s.segs[ix].y1 > end { s.active[keep] = ix; keep += 1 }
+    }
+    s.active.truncate(keep)
+}
+
 @overflow(wrap)
 priv fn accumulate(mut acc: [i32], mut marks: [u64], stride: u32, words: u32, e: Seg, top: u32, end: u32) {
     let lo = min32(e.x0, e.x1)

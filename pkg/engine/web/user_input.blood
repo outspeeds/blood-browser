@@ -279,7 +279,10 @@ priv fn drop_drag(mut rt: js.Runtime) -> bool {
     true
 }
 
-pub fn user_down(mut rt: js.Runtime, n: base.NodeId, p: Pointer) {
+pub fn user_down(mut rt: js.Runtime, n: base.NodeId, p: Pointer) { let _ = user_press(mut rt, n, p) }
+
+/// A press. False when the page wants the browser to do nothing for it: no selection, no list, no menu.
+pub fn user_press(mut rt: js.Runtime, n: base.NodeId, p: Pointer) -> bool {
     if p.pen.is_some() && !rt.host.events.input.dragging { hold(mut rt, p); pointer_target(mut rt, n, p.at, false) } else { user_move(mut rt, n, p) }
     activate(mut rt.host)
     rt.host.events.input.pressed = n
@@ -287,7 +290,7 @@ pub fn user_down(mut rt: js.Runtime, n: base.NodeId, p: Pointer) {
     rt.host.events.input.may_drag = p.button == 0 && n.is_some()
     rt.host.events.input.pop_light_primary = p.button == 0 && n.is_some()
     rt.host.events.input.pop_light_down = if rt.host.events.input.pop_light_primary { pop_light_target(rt, n) } else { base.NO_NODE }
-    if n.is_none() { return }
+    if n.is_none() { return true }
     // A modal backdrop is retargeted to the dialog after hit testing. Compare
     // the original coordinates with its box before that retargeting result is
     // used, so a press on dialog content never becomes light-dismissal.
@@ -320,7 +323,7 @@ pub fn user_down(mut rt: js.Runtime, n: base.NodeId, p: Pointer) {
             } else { rt.host.events.input.press = .None }
         } else { press_select(mut rt, n, p) }
     }
-    if p.button == 2 { let _ = mouse_notify(mut rt, n, "contextmenu", 0, base.NO_NODE) }
+    if p.button == 2 { mouse_notify(mut rt, n, "contextmenu", 0, base.NO_NODE) } else { go_on }
 }
 
 /// Cancel the press without synthesizing a mouseup, click or drop.
@@ -441,7 +444,10 @@ priv fn stroke(k: Key) -> KeyStroke {
 }
 
 /// `raw`: what the key types comes on its own as `user_char`.
-pub fn user_key_down(mut rt: js.Runtime, k: Key, raw: bool = false) {
+pub fn user_key_down(mut rt: js.Runtime, k: Key, raw: bool = false) { let _ = user_key_press(mut rt, k, raw) }
+
+/// False when the page kept the key to itself.
+pub fn user_key_press(mut rt: js.Runtime, k: Key, raw: bool = false) -> bool {
     rt.host.events.input.pointer_focus = false
     let was_keyboard = rt.host.events.input.keyboard_focus
     rt.host.events.input.keyboard_focus = true
@@ -452,10 +458,11 @@ pub fn user_key_down(mut rt: js.Runtime, k: Key, raw: bool = false) {
         if rt.host.events.input.keys.contains(k.code) { s.repeat = true } else { rt.host.events.input.keys.push(k.code.clone()) }
     }
     let target = key_node(rt.host)
-    if !key_notify(mut rt, target, "keydown", s) { return }
+    if !key_notify(mut rt, target, "keydown", s) { return false }
     let now = key_node(rt.host)
-    if raw && (s.character != 0 || k.key == "Enter") { return }
+    if raw && (s.character != 0 || k.key == "Enter") { return true }
     if s.character == 0 { key_default(mut rt, now, s) } else { user_char(mut rt, k) }
+    true
 }
 
 /// Which element has to have the focus for keys sent to `n`: that one, the one its shadow root hands the focus to, or the
