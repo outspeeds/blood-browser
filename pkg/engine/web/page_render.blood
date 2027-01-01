@@ -309,6 +309,19 @@ priv fn layout_options(h:Host) -> layout.Options {
     opts
 }
 
+/// Images that haven't failed but aren't here either, as `natural_sizes` has them.
+priv fn coming_images(h: Host) -> Set<u32> {
+    let out: Set<u32> = Set.new()
+    for n in h.view.lazy { let _ = out.insert(n.ix) }
+    h.view.images.for_each { node, use =>
+        if h.images[use.ix].state is .Loading { let _ = out.insert(node) }
+    }
+    for x in h.view.undecided {
+        if h.view.images.lookup(x.0.ix).is_none() && source_of(h, x.0).is_some() { let _ = out.insert(x.0.ix) }
+    }
+    out
+}
+
 /// Natural sizes of images, frames and other replaced elements, by node.
 priv fn natural_sizes(h: Host) -> Map<u32, layout.Replaced> {
     let out: Map<u32, layout.Replaced> = Map.new()
@@ -641,6 +654,7 @@ pub fn Host.prepare_pictures(mut h: Host, clip: base.Rect) {
         }
     }
     h.pictures.density = move density
+    h.pictures.coming = coming_images(h)
     h.view.sprites.for_each { node,ix =>
         if ix < h.images.len() && h.images[ix].sprite_ok && h.images[ix].svg && h.pictures.find(h.images[ix].name()) is .Some(at) {
             shown.push((node,at))

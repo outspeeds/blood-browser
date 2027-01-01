@@ -124,6 +124,7 @@ priv fn paint_replaced(mut p: Painter, mut db: fonts.FontDb, v: View, b: u32) {
     }
     if name == base.atom.IMG || (name == base.atom.INPUT && is_type(v.doc, n, "image")) {
         // An element that never had a picture shows its alternative text, a failed one an icon too.
+        if v.images.coming.contains(n.ix) { return }
         paint_missing(mut p, mut db, v, b, area)
         return
     }
