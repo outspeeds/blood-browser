@@ -10,6 +10,9 @@ pub struct Cache {
     priv strike_bytes: u64 = 0
     /// Decoded pixels by index in `Images.items`.
     priv decoded: Map<u32, raster.Bitmap>
+    /// When each of them was last drawn, counted in renders: decoded.blood.
+    priv drawn: Map<u32, u64> = Map.new()
+    priv renders: u64 = 1
     priv pending: Map<u32,Decoded> = Map.new()
     priv vectors: Map<u32, StyledVector> = Map.new()
     priv cached_scene: Option<Scene> = .None
@@ -178,6 +181,7 @@ pub fn render_jobs(mut cache:Cache,tree:layout.Tree,doc:dom.Document,styles:css.
         paint_item(mut p, mut db, v, 0, 0)
     }
     p.cache.pending.clear()
+    shed_decoded(mut p.cache, DECODED_KEPT)
     cache = move p.cache
     if key != 0 {
         cache.scene_key = key

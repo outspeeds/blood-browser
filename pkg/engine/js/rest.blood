@@ -1,0 +1,34 @@
+/// Giving memory back while no script runs.
+namespace js
+
+/// A list with at least this much room to spare is worth copying, in bytes.
+priv const SPARE: u64 = 262_144
+
+/// Collect everything that can go. A heap that is to `sleep` also lets go of parsed scripts, which are parsed
+/// again when they're needed, and of the room it had to grow.
+pub fn Runtime.rest(mut rt: Runtime, sleep: bool) {
+    let held = rt.relax()
+    if rt.no_gc == 0 && rt.frames.is_empty() {
+        rt.kept_clear()
+        // `shed_syntax` takes 0 for "all of it".
+        if sleep { rt.shed_at = 0 }
+        rt.collect()
+        if sleep {
+            if (rt.heap.cap() - rt.heap.len()) * 8 > SPARE { rt.heap = rt.heap.clone() }
+            if rt.latin.cap() - rt.latin.len() > SPARE { rt.latin = rt.latin.clone() }
+            if (rt.wide.cap() - rt.wide.len()) * 2 > SPARE { rt.wide = rt.wide.clone() }
+        }
+    }
+    rt.restrict(held)
+}
+
+/// Hands `give` the inside of every large free run. Nothing reads it until it's been written again, so the
+/// system may take the memory behind it.
+pub fn Runtime.each_free_run(mut rt: Runtime, give: (mut [u64]) -> ()) {
+    for i in 0..rt.runs.len() {
+        let from = rt.runs[i].to_u32().to_u64()
+        let end = from + (rt.runs[i] >> 32)
+        // Two words at the start say how long it is.
+        if end - from >= 2048 { give(mut rt.heap.slice(from + 2, end)) }
+    }
+}

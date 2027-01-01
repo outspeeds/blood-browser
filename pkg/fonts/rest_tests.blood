@@ -1,0 +1,20 @@
+namespace fonts
+
+test "fonts come back as they were, and a file that changed meanwhile counts as new" {
+    let db = fix_db(FIX_SIMPLE)
+    let f = db.select(Query { families: ["Fix Sans"] }, 'A')
+    let before = db.outline(f, 2).pts.len()
+    let version = db.version
+    assert before > 0
+    db.rest({ _ => false })
+    assert db.away().is_empty() && db.outline(f, 2).pts.len() == before
+    db.rest({ p => p == "/fix.ttf" })
+    assert db.away() == ["/fix.ttf"]
+    db.add_file("/fix.ttf", fix(FIX_SIMPLE))
+    assert db.away().is_empty() && db.version == version && db.outline(f, 2).pts.len() == before
+    db.rest({ _ => true })
+    let changed = fix(FIX_SIMPLE)
+    changed.push(0)
+    db.add_file("/fix.ttf", move changed)
+    assert db.away().is_empty() && db.version != version
+}

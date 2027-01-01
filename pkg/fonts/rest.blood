@@ -1,0 +1,21 @@
+/// Installed fonts can be read again, so a resting page doesn't keep them.
+namespace fonts
+
+/// Drop the bytes of files for which `again` says that they can be read again. Everything measured and laid
+/// out stays, but nothing may ask for a glyph until `add_file` has brought back every file in `away`.
+pub fn FontDb.rest(mut db: FontDb, again: (str) -> bool) {
+    for i in 0..db.files.len() {
+        if db.files[i].web || db.files[i].data.is_empty() || !again(db.files[i].path) { continue }
+        db.files[i].size = db.files[i].data.len()
+        db.files[i].data = []
+        db.files[i].away = true
+    }
+    db.words.clear()
+}
+
+/// The files `rest` dropped that aren't back yet.
+pub fn FontDb.away(db: FontDb) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in db.files { if f.away { out.push(base.own(f.path)) } }
+    out
+}

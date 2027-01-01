@@ -1,0 +1,45 @@
+/// Which decoded pictures stay. Scrolling through a page of photos would otherwise keep every one it passed.
+namespace paint
+
+/// More than a few screens of pictures, in bytes. One screen that needs more than this still gets it.
+priv const DECODED_KEPT: u64 = 50_331_648
+
+/// Picture `ix` was drawn in this render.
+priv fn drew(mut c: Cache, ix: u32) { c.drawn.insert(ix, c.renders) }
+
+/// Drop the pictures drawn longest ago until the rest fits in `keep` bytes. What this render drew stays.
+priv fn shed_decoded(mut c: Cache, keep: u64) {
+    let total: u64 = 0
+    let old: Vec<(u64, u32)> = []
+    for ix in c.decoded.keys_view().to_vec() {
+        let size = if c.decoded.get_view(ix) is .Some(bm) { bm.px.len() } else { 0 }
+        total += size
+        let at = c.drawn.lookup(ix) ?? 0
+        if size > 0 && at < c.renders { old.push((at, ix)) }
+    }
+    c.renders += 1
+    if total <= keep { return }
+    old.sort()
+    for (_, ix) in old {
+        if total <= keep { return }
+        if move c.decoded.remove(ix) is .Some(bm) { total -= bm.px.len() }
+        let _ = c.drawn.remove(ix)
+    }
+}
+
+test "pictures drawn longest ago go first, and those on screen never" {
+    let c = Cache.new()
+    for ix in 0..4u32 {
+        c.decoded.insert(ix, raster.Bitmap { w: 5, h: 5, px: Vec.zeroed_u8(100) })
+        drew(mut c, ix)
+        shed_decoded(mut c, 1000)
+    }
+    drew(mut c, 0)
+    drew(mut c, 3)
+    shed_decoded(mut c, 250)
+    assert c.decoded.contains(0) && c.decoded.contains(3) && !c.decoded.contains(1) && !c.decoded.contains(2)
+    drew(mut c, 0)
+    drew(mut c, 3)
+    shed_decoded(mut c, 50)
+    assert c.decoded.contains(0) && c.decoded.contains(3)
+}
