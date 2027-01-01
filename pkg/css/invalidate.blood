@@ -779,7 +779,7 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
         if n.is_none() { continue }
         if kids.is_some() { if changes[i] is .Text { .. } { worded.insert(kids.ix) } else { told.insert(kids.ix) } }
         // Subjects that can't be named: nobody can be passed over where this change can be seen.
-        let deep = w.blunt || turned
+        let deep = w.blunt
         if w.blunt { plan.why |= W_UNNAMED }
         if turned { plan.why |= W_TURNED }
         plan.why |= match changes[i] { .Attr { .. } => 1, .State { .. } => 2, .Text { .. } => 4, .Children { .. } => 8 }
@@ -814,6 +814,14 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
             }
         }
         let foreign = d.root_of(here) != d.root
+        if turned {
+            // The direction that text gives an element is nothing to those outside of it, its siblings aside.
+            let auto = if foreign { base.NO_NODE } else { auto_from(d,here) }
+            if auto.is_none() { deep = true } else {
+                plan.deep.insert(auto.ix)
+                if e.escapes.child_state { plan.deep.insert(d.at(auto).parent.ix) }
+            }
+        }
         let vague = if !deep && here.is_some() && (!w.vague_down.is_empty() || !w.vague_side.is_empty()) { if foreign { d.root } else { vague_from(e,d,here,structural,w) } } else { base.NO_NODE }
         if vague.is_some() {
             plan.why |= W_UNNAMED
@@ -880,7 +888,7 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
             continue
         }
         if deep { plan.deep.insert(n.ix) }
-        if !deep && !below && changes[i] is .Attr { target,.. } && target == n {
+        if !deep && !turned && !below && changes[i] is .Attr { target,.. } && target == n {
             if !plan.alone.contains(n) { plan.alone.push(n) }
             continue
         }

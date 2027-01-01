@@ -209,8 +209,10 @@ priv fn tab(move io: net.Handle) -> u8 needs { std.sys.Stdio } fails { std.sys.I
         let y = std.bytes.load_u32_le(b.view_of(), 20).to_i32().to_f32() / scale
         let delta = std.bytes.load_u32_le(b.view_of(), 24).to_i32().to_f32()
         p.host.deadline = web.deadline_in(30_000)
+        // Releasing a key seldom changes anything. What it does change can come with the next idle turn.
+        let let_go = op == 71 && delta == 1.0
         // 0 is only time to run, 3 is the pointer moving.
-        let at_once = resize(mut p, w.to_f32() / scale, h.to_f32() / scale, scale) || !(op is 0 | 3)
+        let at_once = resize(mut p, w.to_f32() / scale, h.to_f32() / scale, scale) || !(op is 0 | 3 || let_go)
         if op is 1 | 6 | 7 | 8 { d.opened_ns = std.perf.now_ns() }
         let error = ""
         if !hand.act(mut p, op, x, y, delta.to_i32(), text) {
