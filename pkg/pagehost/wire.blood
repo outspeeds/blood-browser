@@ -1,0 +1,164 @@
+/// What the window and the engine say to each other. Everything is in little-endian words of 4 bytes.
+///
+/// The window asks with 8 words: what to do, the view's width and height in device pixels, its dots per
+/// inch, a point in the view, an amount, and the length of a text that follows.
+///
+/// The engine answers with `HEAD` words and a body: address, title and error, then a table of parts, one
+/// of wheel places and one of strips, and last the pixels of the parts and strips that are new.
+namespace pagehost
+
+pub const HEAD: u64 = 16
+pub const IDLE: u32 = 0
+pub const OPEN: u32 = 1
+pub const CLICK: u32 = 2
+pub const HOVER: u32 = 3
+/// Scrolls whatever is under the pointer by the amount, in page points.
+pub const WHEEL: u32 = 4
+pub const PRESS: u32 = 5
+pub const BACK: u32 = 6
+pub const FORWARD: u32 = 7
+pub const RELOAD: u32 = 8
+pub const TYPE: u32 = 9
+/// The window has nothing of this page left.
+pub const REDRAW: u32 = 10
+/// The window shows the page from the amount on, in device pixels.
+pub const SCROLL_TO: u32 = 20
+priv const LONGEST_TEXT: u64 = 1_048_576
+
+pub struct Request {
+    op: u32
+    w: u32
+    h: u32
+    scale: f32
+    /// Where the pointer is, in page points from the corner of the view.
+    x: f32
+    y: f32
+    amount: i32
+    text: str = ""
+}
+
+/// Takes the next whole request from the window. Nothing once it has gone, or says something senseless.
+priv fn next_request() -> Option<Request> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(head) = take(32)? else { return .None }
+    let .Some((r, n)) = request_of(head.view_of()) else { return .None }
+    let .Some(text) = take(n)? else { return .None }
+    r.text = std.bytes.Bytes.into_str(move text) ?? return .None
+    .Some(move r)
+}
+
+priv fn take(n: u64) -> Option<std.bytes.Bytes> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let got = std.bytes.Bytes.with_capacity(n)
+    loop {
+        let missing = n - got.len()
+        if missing == 0 { return .Some(move got) }
+        if std.sys.Stdio.read_in_max(mut got, missing)? == 0 { return .None }
+    }
+}
+
+/// The request without its text, and how long that is.
+pub fn request_of(head: [u8]) -> Option<(Request, u64)> {
+    let word: Vec<u32> = [std.bytes.load_u32_le(head, i * 4) for i in 0..8u64]
+    let scale = word[3].to_f32() / 96.0
+    let sane = word[1] > 0 && word[1] <= 8192 && word[2] > 0 && word[2] <= 8192 && scale >= 0.5 && scale <= 8.0 && word[7].to_u64() <= LONGEST_TEXT
+    if !sane { return .None }
+    let r = Request {
+        op: word[0], w: word[1], h: word[2], scale
+        x: word[4].cast_signed().to_f32() / scale, y: word[5].cast_signed().to_f32() / scale, amount: word[6].cast_signed()
+    }
+    .Some((move r, word[7].to_u64()))
+}
+
+/// Strip `at` of the page is in `shots[shot]`, from byte `from` up to `to`.
+pub struct Fresh { at: u32, rows: u32, shot: u64, from: u64, to: u64 }
+
+/// What an answer says about the view. All zero while there is nothing to show.
+pub struct Scene {
+    w: u32 = 0
+    h: u32 = 0
+    y: i32 = 0
+    room: i32 = 0
+    rows: u32 = 0
+    kept: Span = Span { from: 0, to: 0 }
+    /// The window has to drop its strips first.
+    fresh: bool = false
+    shots: Vec<raster.Bitmap> = []
+    strips: Vec<Fresh> = []
+}
+
+@derive(Copy)
+pub struct Flags {
+    back: bool = false
+    forward: bool = false
+    loading: bool = false
+    /// Ask again at once: there is more to paint.
+    more: bool = false
+    /// The wheel belongs to the page.
+    taken: bool = false
+    /// Drop all strips from before.
+    fresh: bool = false
+    /// The shape of the pointer, 0 for the same as before. Bits 8 to 15, in every answer.
+    cursor: u32 = 0
+    /// How many requests of this page were stopped. Bits 16 to 31.
+    stopped: u32 = 0
+}
+
+pub fn Flags.word(f: Flags) -> u32 {
+    let out: u32 = 0
+    let bit: u32 = 1
+    for on in [f.back, f.forward, f.loading, f.more, f.taken, f.fresh] { if on { out |= bit }; bit *= 2 }
+    out | (f.cursor & 255) << 8 | std.num.min(f.stopped, 65_535) << 16
+}
+
+/// Everything of an answer but the pixels. `news` tells which parts come with theirs.
+pub fn words_of(s: Scene, flags: Flags, parts: web.Parts, news: [bool], scale: f32, url: str, title: str, error: str) -> std.bytes.Bytes {
+    let body: u64 = url.len() + title.len() + error.len() + parts.parts.len() * 28 + parts.places.len() * 20 + s.strips.len() * 8
+    for i in 0..parts.parts.len() { if news[i] { body += parts.parts[i].map.px.len() } }
+    for f in s.strips { body += f.to - f.from }
+    let b = std.bytes.Bytes.with_capacity(HEAD * 4 + 4096)
+    for v in [body.to_u32(), flags.word(), s.w, s.h, s.y.cast_unsigned(), s.room.cast_unsigned(), s.rows, s.kept.from, s.kept.to, s.strips.len().to_u32(),
+        parts.parts.len().to_u32(), parts.places.len().to_u32(), url.len().to_u32(), title.len().to_u32(), error.len().to_u32(), 0] { b.push_u32_le(v) }
+    b.push_str(url)
+    b.push_str(title)
+    b.push_str(error)
+    for i in 0..parts.parts.len() {
+        let x: view web.Part = parts.parts[i]
+        for v in [x.left, x.top, x.low, x.high] { b.push_u32_le((v * scale).round().to_i32().cast_unsigned()) }
+        for v in [x.map.w, x.map.h, if news[i] { 1u32 } else { 0 }] { b.push_u32_le(v) }
+    }
+    for x in parts.places {
+        for v in [x.at.x, x.at.y, x.at.w, x.at.h] { b.push_u32_le((v * scale).round().to_i32().cast_unsigned()) }
+        b.push_u32_le(x.part)
+    }
+    for f in s.strips { b.push_u32_le(f.at); b.push_u32_le(f.rows) }
+    move b
+}
+
+/// Pixels go out as they are, without another copy.
+priv fn send(b: std.bytes.Bytes, s: Scene, parts: web.Parts, news: [bool]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(b.view_of())?
+    for i in 0..parts.parts.len() { if news[i] { std.sys.Stdio.write_out(parts.parts[i].map.px.view_of())? } }
+    for f in s.strips { std.sys.Stdio.write_out(strip_pixels(s, f))? }
+}
+
+test "a request is read in page points, and nonsense is refused" {
+    let words: Vec<u32> = [4, 800, 600, 144, 30, 45, 0xffff_ffce, 7]
+    let b = std.bytes.Bytes.new()
+    for v in words { b.push_u32_le(v) }
+    let .Some((r, n)) = request_of(b.view_of()) else { assert false; return }
+    assert r.op == 4 && r.w == 800 && r.h == 600 && r.scale == 1.5 && r.x == 20.0 && r.y == 30.0 && r.amount == -50 && n == 7
+    for bad in [(1u64, 0u32), (2, 9000), (3, 10), (7, 2_000_000)] {
+        let c = std.bytes.Bytes.new()
+        for i in 0..8u64 { c.push_u32_le(if i == bad.0 { bad.1 } else { words[i] }) }
+        assert request_of(c.view_of()) is .None
+    }
+}
+
+test "an answer says how long it is" {
+    let s = Scene { w: 2, h: 2, y: 3, room: 9, rows: 256, kept: Span { from: 1, to: 4 }, shots: [raster.Bitmap { w: 2, h: 1, px: Vec.filled<u8>(8, 1) }]
+        strips: [Fresh { at: 2, rows: 1, shot: 0, from: 0, to: 8 }] }
+    let b = words_of(s, Flags { back: true, loading: true, fresh: true, cursor: 3, stopped: 90_000 }, web.Parts { places: [web.WheelPlace { at: base.Rect { x: 1.0, y: 2.0, w: 3.0, h: 4.0 } }] }, [], 2.0, "a.b", "hi", "")
+    let word: Vec<u32> = [std.bytes.load_u32_le(b.view_of(), i * 4) for i in 0..HEAD]
+    assert word[0].to_u64() == b.len() - HEAD * 4 + 8
+    assert word[1] == 37 + 3 * 256 + 65_535 * 65_536 && word[4] == 3 && word[5] == 9 && word[9] == 1 && word[11] == 1 && word[12] == 3
+    assert std.bytes.load_u32_le(b.view_of(), 64 + 5 + 4) == 4
+}

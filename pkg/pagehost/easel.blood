@@ -1,0 +1,252 @@
+/// Decides what of the page to paint for an answer, and when. What the window lacks of the view comes
+/// first and at once, then what changed there, then what lies ahead.
+namespace pagehost
+
+pub struct Easel {
+    board: Board = Board {}
+    parts: web.Parts = web.Parts {}
+    /// Fingerprints of the parts' pictures, and which of them the window doesn't have yet.
+    prints: Vec<u64> = []
+    news: Vec<bool> = []
+    /// The page as it was last painted: its address, what `web.Page.looks` said, and where the parts were made.
+    url: str = ""
+    looks: u64 = 0
+    apart_y: f32 = 0.0
+    /// The offset and how far it can go, and the height of the page, in device pixels.
+    y: i32 = 0
+    room: i32 = 0
+    tall: u32 = 0
+    /// Something of this page was shown already.
+    ready: bool = false
+    /// The page did something since it was last looked at.
+    dirty: bool = true
+    /// There is more to paint, so the window had better ask again at once.
+    hurries: bool = false
+    opened_ns: u64 = 0
+    /// Changes of the page's own get at most a third of the time, and less while they don't show.
+    gap_ns: u64 = SHORTEST_GAP
+    next_ns: u64 = 0
+    /// A page that had nothing to show yet is looked at again then.
+    blank_ns: u64 = 0
+    far_ns: u64 = 0
+    /// When the page last did something, and from when on it has to share its time with what is out of sight.
+    worked_ns: u64 = 0
+    share_ns: u64 = 0
+    was_loading: bool = false
+    /// Where the caret is drawn on the page, if it is, and the part it's in or `web.NO_SLOT`.
+    caret: Option<base.Rect> = .None
+    caret_part: u32 = web.NO_SLOT
+}
+
+const MS: u64 = 1_000_000
+/// Short enough for a screen that shows 144 pictures a second.
+const SHORTEST_GAP: u64 = 6 * MS
+const LONGEST_GAP: u64 = 250 * MS
+/// Laying out half a page is work that has to be done again, so a page that arrives quickly is drawn once.
+const EARLY: u64 = 80 * MS
+
+/// Whether to wait with the first picture of a page whose document is still arriving. One that waits for its
+/// server has nothing better to do.
+pub fn too_early(now: u64, opened: u64, worked: u64) -> bool { now < opened + EARLY && now < worked + 6 * MS }
+
+/// When to look again at a page that had nothing to show yet: soon, so its first words don't wait their turn.
+pub fn look_again(began: u64, done: u64) -> u64 { done + std.num.max(8 * MS, done - began) }
+
+/// The gap after a picture that took `cost` and did or didn't differ from the one before it.
+pub fn next_gap(gap: u64, cost: u64, changed: bool, loading: bool) -> u64 {
+    let least = if loading { std.num.max(100 * MS, cost * 4) } else { std.num.max(SHORTEST_GAP, cost * 2) }
+    let want = if changed { least } else { std.num.max(least, gap * 2) }
+    std.num.min(want, std.num.max(LONGEST_GAP, cost * 2))
+}
+
+/// Another page: the window keeps showing the old one until there's something of the new one.
+fn Easel.begin(mut v: Easel) {
+    v.board.forget()
+    v.parts = web.Parts {}
+    v.prints.clear()
+    v.news.clear()
+    v.ready = false
+    v.dirty = true
+    v.hurries = false
+    v.next_ns = 0
+}
+
+/// Gives the page the size the window has now.
+fn Easel.fit(mut v: Easel, mut p: web.Page, r: Request) {
+    if !p.set_view(base.Size { w: r.w.to_f32() / r.scale, h: r.h.to_f32() / r.scale }, r.scale) { return }
+    v.board.forget()
+    v.prints.clear()
+    v.dirty = true
+    v.next_ns = 0
+}
+
+/// Brings the picture up to date after request `r`. `ran` says whether the page did something meanwhile.
+fn Easel.update(mut v: Easel, mut p: web.Page, mut hand: Hand, r: Request, ran: bool) -> Scene fails { web.LoadError } {
+    let now = std.perf.now_ns()
+    if r.op is OPEN | RELOAD | BACK | FORWARD { v.opened_ns = now; v.begin() }
+    if p.host.view.phase is .Requested && v.ready { v.opened_ns = now; v.begin() }
+    v.hurries = false
+    if p.host.view.phase is .Empty | .Requested | .Failed { return Scene {} }
+    let loading = p.host.view.phase is .Loading | .Interactive
+    if ran { v.worked_ns = now }
+    if loading { v.share_ns = now + 300 * MS }
+    else if v.was_loading { v.next_ns = 0 }
+    if r.op is SCROLL_TO | WHEEL { v.share_ns = now }
+    v.was_loading = loading
+    let url = p.host.doc.url.split("#")[0].clone()
+    if url != v.url { v.url = move url; v.begin() }
+    // Without its style sheets a page is a jumble, so wait a moment for them.
+    if !v.ready && loading && web.awaits_styles(p) && now < v.opened_ns + 2000 * MS { return Scene {} }
+    if !v.ready && loading && now < v.blank_ns { return Scene {} }
+    if !v.ready && p.host.view.phase is .Loading && too_early(now, v.opened_ns, v.worked_ns) { return Scene {} }
+    if r.op == REDRAW { v.board.forget(); v.prints.clear() }
+    if r.op == HOVER { v.next_ns = std.num.min(v.next_ns, now + 2 * SHORTEST_GAP) }
+    let blinks = hand.blinks()
+    if ran || r.op != IDLE || blinks { v.dirty = true }
+    let asked = !v.ready || !(r.op is IDLE | HOVER | SCROLL_TO)
+    let due = asked || blinks || now >= v.next_ns
+    let moved = (p.host.view.scroll.y * r.scale).round().to_i32() != v.y
+    let changed = false
+    let redo = false
+    if v.dirty && (due || moved || r.op == SCROLL_TO) {
+        v.dirty = !due
+        let size = p.host.view.size
+        let _ = p.screenshot_clip(web.ShotOptions { clip: .Some(base.Rect { x: p.host.view.scroll.x, y: p.host.view.scroll.y, w: size.w, h: size.h }) })?
+        let looks = p.looks()
+        changed = looks != v.looks || asked || due && (p.moves_itself() || ran && v.gap_ns < LONGEST_GAP)
+        v.looks = looks
+        v.room = (p.wheel_room() * r.scale).round().to_i32()
+        v.tall = std.f32.ceil(std.f32.max(p.host.view.tree.page.h, size.h) * r.scale - 0.01).to_u32()
+        // The page stopped a turn that should have been its own to take, so look again at who listens.
+        if r.op == SCROLL_TO && (p.host.view.scroll.y * r.scale).round().to_i32() != std.num.clamp(r.amount, 0, v.room) { changed = true }
+        if changed { v.board.doubt() }
+        let was = (v.caret, v.caret_part)
+        v.caret = hand.caret_at(mut p)
+        v.caret_part = p.part_with_focus(v.parts)
+        if was.0 != v.caret {
+            if was.1 != web.NO_SLOT || v.caret_part != web.NO_SLOT { redo = true }
+            for at in [was.0, v.caret] { if at is .Some(c) { v.board.doubt_lines((c.y * r.scale).to_i32() - 1, (c.bottom() * r.scale).to_i32() + 2) } }
+        }
+    }
+    let scroll = p.host.view.scroll.y
+    let y = (scroll * r.scale).round().to_i32()
+    let strayed = v.parts.sticks && std.f32.abs(scroll - v.apart_y) > p.host.view.size.h
+    if changed || redo || v.prints.len() != v.parts.parts.len() || strayed || y != v.y && v.parts.live {
+        v.parts = p.take_apart()?
+        v.apart_y = scroll
+        v.caret_part = p.part_with_focus(v.parts)
+        if v.caret.is_some() && v.caret_part.to_u64() < v.parts.parts.len() {
+            let x: view web.Part = v.parts.parts[v.caret_part]
+            let (left, top) = (x.left, std.num.clamp(scroll + x.top, x.low, x.high))
+            hand.draw_caret(mut p, mut v.parts.parts[v.caret_part].map, base.Rect { x: p.host.view.scroll.x + left, y: top, w: 0.0, h: 0.0 })
+        }
+        v.judge_parts()
+    }
+    v.y = y
+    let s = Scene { w: r.w, h: r.h, y, room: v.room }
+    if v.parts.whole {
+        v.board.place(0, r.h, 0)
+        v.ready = true
+    } else {
+        let first = !v.ready
+        v.board.place(std.num.max(y, 0).to_u32(), r.h, v.tall)
+        v.paint_near(mut p, mut hand, r, due, now, loading, mut s)?
+        // The window goes on showing what it had, until there's something to see or nothing more to come.
+        if first && loading && v.parts.parts.is_empty() && !s.strips.any({ f => tells(strip_pixels(s, f)) }) {
+            v.ready = false
+            v.dirty = true
+            v.blank_ns = look_again(now, std.perf.now_ns())
+            v.board.forget()
+            return Scene {}
+        }
+        // What is out of sight waits until the page has finished its own work.
+        let free = r.op == SCROLL_TO || !loading && (!ran || now >= v.share_ns)
+        if r.op is IDLE | SCROLL_TO && s.strips.is_empty() && free { v.paint_far(mut p, mut hand, r, mut s)? }
+        v.hurries = free && v.board.far(false, 1).is_some()
+        if v.board.near(true).is_some() { v.dirty = true }
+    }
+    s.rows = v.board.rows
+    s.kept = v.board.kept
+    s.fresh = v.board.fresh
+    v.board.fresh = false
+    s
+}
+
+priv fn strip_pixels(s: Scene, f: Fresh) -> [u8] from { s } {
+    let px: [u8] = s.shots[f.shot].px
+    px[f.from..f.to]
+}
+
+/// Finds out which parts look different from what the window has.
+fn Easel.judge_parts(mut v: Easel) {
+    let prints: Vec<u64> = []
+    let news: Vec<bool> = []
+    for i in 0..v.parts.parts.len() {
+        let map: view raster.Bitmap = v.parts.parts[i].map
+        let print = fingerprint(map.px) ^ map.w.to_u64()
+        // One that hasn't been sent yet stays new.
+        news.push(i >= v.prints.len() || v.prints[i] != print || i < v.news.len() && v.news[i])
+        prints.push(print)
+    }
+    v.prints = move prints
+    v.news = move news
+}
+
+/// The window has all of the last answer now.
+pub fn Easel.sent(mut v: Easel) { for i in 0..v.news.len() { v.news[i] = false } }
+
+fn Easel.paint_near(mut v: Easel, mut p: web.Page, mut hand: Hand, r: Request, due: bool, now: u64, loading: bool, mut s: Scene) fails { web.LoadError } {
+    let doubtful = due && v.board.near(true) != v.board.near(false)
+    if v.board.near(due) is .Some(span) { v.paint(mut p, mut hand, r, if r.op == SCROLL_TO { v.board.ahead(span, 2) } else { span }, mut s)? }
+    v.ready = true
+    if !doubtful { return }
+    let done = std.perf.now_ns()
+    v.gap_ns = next_gap(v.gap_ns, done - now, !s.strips.is_empty(), loading)
+    v.next_ns = done + v.gap_ns
+}
+
+/// Two strips at a time, so an answer to the user never waits long.
+fn Easel.paint_far(mut v: Easel, mut p: web.Page, mut hand: Hand, r: Request, mut s: Scene) fails { web.LoadError } {
+    if v.board.far(false, 2) is .Some(span) { v.paint(mut p, mut hand, r, span, mut s)?; return }
+    let from = std.perf.now_ns()
+    if r.op != IDLE || from < v.far_ns { return }
+    if v.board.far(true, 2) is .Some(span) { v.paint(mut p, mut hand, r, span, mut s)? }
+    let done = std.perf.now_ns()
+    v.far_ns = done + std.num.max(LONGEST_GAP, (done - from) * 8)
+}
+
+fn Easel.paint(mut v: Easel, mut p: web.Page, mut hand: Hand, r: Request, span: Span, mut s: Scene) fails { web.LoadError } {
+    let rows = v.board.rows
+    let top = span.from * rows
+    let end = std.num.min(span.to * rows, v.tall)
+    if end <= top { return }
+    let map = p.paint_flow(base.Rect { x: p.host.view.scroll.x, y: top.to_f32() / r.scale, w: p.host.view.size.w, h: (end - top).to_f32() / r.scale })?
+    if map.w != r.w { return }
+    if v.caret.is_some() && v.caret_part == web.NO_SLOT { hand.draw_caret(mut p, mut map, base.Rect { x: p.host.view.scroll.x, y: top.to_f32() / r.scale, w: 0.0, h: 0.0 }) }
+    let stride = map.w.to_u64() * 4
+    for at in span.from..span.to {
+        let first = (at - span.from) * rows
+        if first >= map.h { break }
+        let n = std.num.min(rows, map.h - first)
+        let from = first.to_u64() * stride
+        let to = from + n.to_u64() * stride
+        let px: [u8] = map.px
+        if v.board.settle(at, fingerprint(px[from..to])) { s.strips.push(Fresh { at, rows: n, shot: s.shots.len(), from, to }) }
+    }
+    if !s.strips.is_empty() { s.shots.push(move map) } else { p.host.paint_cache.reuse(move map) }
+}
+
+test "drawing rests while the picture stays the same, and comes back at once" {
+    let gap = SHORTEST_GAP
+    for _ in 0..8 { gap = next_gap(gap, 3 * MS, false, false) }
+    assert gap == LONGEST_GAP
+    assert next_gap(gap, 3 * MS, true, false) == SHORTEST_GAP
+    assert next_gap(SHORTEST_GAP, 30 * MS, true, false) == 60 * MS
+    assert next_gap(SHORTEST_GAP, 3 * MS, true, true) == 100 * MS
+}
+
+test "a page that arrives quickly is drawn once, and one that waits for its server at once" {
+    assert too_early(20 * MS, 0, 18 * MS) && !too_early(20 * MS, 0, 10 * MS) && !too_early(EARLY, 0, EARLY)
+    assert next_gap(SHORTEST_GAP, 60 * MS, true, true) == 240 * MS
+    assert look_again(0, 2 * MS) == 10 * MS && look_again(0, 20 * MS) == 40 * MS
+}

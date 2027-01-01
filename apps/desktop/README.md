@@ -3,6 +3,7 @@
 `pagehost.exe` is the engine side of an experimental desktop browser. The window is a separate program.
 
 - `pagehost serve` keeps one page alive and talks to the window over standard input and output.
+  The messages are described in `pkg/pagehost/wire.blood`.
 - `pagehost probe URL OUT.png` opens a page, saves a picture and prints how long things took.
 - `pagehost probe-sandbox` tries to get out of the lock described below. It passes when everything is refused.
 
@@ -44,4 +45,3 @@ One network process for the whole browser would close the registry and the inter
 It is done when `probe-sandbox` also refuses the registry and every connection, and pages load as fast as before.
 
 This is an unofficial fork of [Blood Browser](https://github.com/context-dot-dev/blood-browser).
-The request loop comes from [pull request 1114](https://github.com/context-dot-dev/blood-browser/pull/1114) by Viswanath129.

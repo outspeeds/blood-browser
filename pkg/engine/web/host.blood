@@ -79,6 +79,8 @@ pub struct PageOptions {
     pub settle_ms: u64 = 5000
     /// A later action or explicit wait can observe the passage of time.
     pub observe_wait: bool = false
+    /// Somebody goes on using this page, as in a browser's tab: it is never finished, and nothing waits for it.
+    pub live: bool = false
     pub replay_io: bool = false
     pub trace_turns: bool = false
     /// How long a page that shows something is given for answers, and again each time it gained in it, in ms.
