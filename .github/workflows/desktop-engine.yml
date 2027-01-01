@@ -94,6 +94,11 @@ jobs:
         with:
           name: pagehost-untested
           path: out
+      - name: Try to get out of the lock
+        shell: pwsh
+        run: |
+          ./out/pagehost.exe probe-sandbox
+          if ($LASTEXITCODE -ne 0) { throw 'the lock leaks' }
       - name: Open real pages
         shell: pwsh
         run: |
