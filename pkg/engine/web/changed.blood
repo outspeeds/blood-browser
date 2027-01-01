@@ -92,22 +92,22 @@ priv fn still_parts(mut p: Page) -> u64 {
         let top = d == p.top
         let list: [u64; 7] = [p.host.doc.version, if top { v.style_pass & 0xFFFF_FFFF } else { v.style_pass }, v.tree.version, v.images.len(),
             if top { 0 } else { float_pair(v.scroll.x, v.scroll.y) }, float_pair(v.tree.page.w, v.tree.page.h), float_pair(v.size.w, v.size.h)]
-        for x in list { all = stirred(all, x) }
+        for x in list { all = hashed_in(all, x) }
         if v.selected_range is .Some(r) && r.start != r.end {
-            all = stirred(stirred(all, (r.start.node.ix.to_u64() << 32) | r.start.at.to_u64()), (r.end.node.ix.to_u64() << 32) | r.end.at.to_u64())
+            all = hashed_in(hashed_in(all, (r.start.node.ix.to_u64() << 32) | r.start.at.to_u64()), (r.end.node.ix.to_u64() << 32) | r.end.at.to_u64())
         }
     }
     p.host.enter(back)
     let scrolls: u64 = 0
     // In no particular order.
-    p.host.cssom.scrolls.for_each { k, at => scrolls = scrolls.wrapping_add(stirred((k.0.to_u64() << 32) | k.1.to_u64(), float_pair(at.x, at.y))) }
-    for x in [scrolls, p.host.cssom.moves >> 32, p.host.pictures.items.len(), p.host.db.version] { all = stirred(all, x) }
+    p.host.cssom.scrolls.for_each { k, at => scrolls = scrolls.wrapping_add(hashed_in((k.0.to_u64() << 32) | k.1.to_u64(), float_pair(at.x, at.y))) }
+    for x in [scrolls, p.host.cssom.moves >> 32, p.host.pictures.items.len(), p.host.db.version] { all = hashed_in(all, x) }
     all
 }
 
 priv fn float_pair(a: f32, b: f32) -> u64 { (a.to_bits().to_u64() << 32) | b.to_bits().to_u64() }
 
-priv fn stirred(all: u64, x: u64) -> u64 {
+priv fn hashed_in(all: u64, x: u64) -> u64 {
     let h = (all ^ x).wrapping_mul(0x94D0_49BB_1331_11EB)
     h ^ (h >> 29)
 }
