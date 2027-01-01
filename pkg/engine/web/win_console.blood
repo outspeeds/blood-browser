@@ -59,7 +59,7 @@ priv fn preview(mut rt: js.Runtime, v: js.Value, depth: u32) -> str {
     if kind == js.CLASS_ERROR || unwrap(rt, v).cls == CLS_DOM_EXCEPTION { return rt.error_summary(v) }
     let array = kind == js.CLASS_ARRAY
     if rt.is_callable(v) { return "ƒ" }
-    if !array && kind != js.CLASS_OBJECT { return "[object Object]" }
+    if !array && kind != js.CLASS_OBJECT { return kind_name(rt, v, kind) }
     if depth > 1 { return if array { "[…]" } else { "{…}" } }
     let s = if array { "[" } else { "{" }
     let keys = rt.own_keys(v.ix()) ?? []
@@ -75,6 +75,20 @@ priv fn preview(mut rt: js.Runtime, v: js.Value, depth: u32) -> str {
     }
     s.push(if array { "]" } else { "}" })
     s
+}
+
+/// What an object that isn't an ordinary one is, without asking it.
+priv fn kind_name(rt: js.Runtime, v: js.Value, kind: u8) -> str {
+    if kind is js.CLASS_HOST | js.CLASS_HOST_EXOTIC | js.CLASS_HOST_ALL {
+        let c = unwrap(rt, v).cls
+        if c != 0 && IFACES[c].name != "" { return base.own(IFACES[c].name) }
+    }
+    match kind {
+        js.CLASS_PROMISE => "Promise", js.CLASS_MAP => "Map", js.CLASS_SET => "Set", js.CLASS_PROXY => "Proxy", js.CLASS_DATE => "Date"
+        js.CLASS_REGEXP => "RegExp", js.CLASS_WEAK_MAP => "WeakMap", js.CLASS_ARRAY_BUFFER => "ArrayBuffer", js.CLASS_TYPED_ARRAY => "TypedArray"
+        js.CLASS_GLOBAL => "Window", js.CLASS_GENERATOR => "Generator", js.CLASS_BOOLEAN | js.CLASS_NUMBER | js.CLASS_STRING => "[object]"
+        _ => "[object Object]"
+    }
 }
 
 priv fn console_format(mut rt: js.Runtime, a: js.Args, from: u32) -> str {

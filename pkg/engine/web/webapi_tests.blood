@@ -57,3 +57,18 @@ test "one endless task ends a page that somebody waits for, not one that a perso
     assert after_endless(300, 800)? == ("false", true)
     assert after_endless(0, LIVE_TASK_MS + 2000)? == ("true", false)
 }
+
+test "the console names objects that aren't ordinary ones" {
+    let p = input_page("")?
+    defer p.close()
+    let _ = p.evaluate("console.log(Promise.resolve(1), new Map, document.body, [new Set])")?
+    assert p.host.platform.output[0].text == "Promise Map HTMLBodyElement [Set]"
+}
+
+test "a script for every document runs before the page's own" {
+    let p = input_page("")?
+    defer p.close()
+    p.host.run_first("var early = typeof late")
+    let _ = p.set_content("<script>var late = early</script>", "https://events.test/")
+    assert p.evaluate("late")? == "\"undefined\""
+}
