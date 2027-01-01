@@ -60,9 +60,15 @@ jobs:
           apps/desktop/leave-room.sh blood check pagehost.main --all-errors --format=compact
       - name: Test
         run: |
-          blood test pkg/pagehost
-          if [ -f .desktop-tests ]; then
-            while IFS= read -r t; do [ -z "$t" ] || blood test "$t"; done < .desktop-tests
+          [ ! -f .desktop-tests ] || mapfile -t filters < .desktop-tests
+          failed=()
+          for t in pkg/pagehost "${filters[@]}"; do
+            t=${t%$'\r'}
+            [ -z "$t" ] || blood test "$t" < /dev/null || failed+=("$t")
+          done
+          if [ ${#failed[@]} -gt 0 ]; then
+            printf '::error::Tests failed: %s\n' "${failed[@]}"
+            exit 1
           fi
       - name: Keep the store
         if: ${{ !cancelled() && hashFiles('.blood/store-main/**') != '' }}
