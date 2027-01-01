@@ -61,6 +61,8 @@ pub fn lock(mut args: Vec<str>) -> Option<u8> needs { Lock } {
 pub fn with_io<R>(config: net.Config, body: (move net.Handle) -> R) -> R needs { std.sys.Host, std.tasks.Tasks, Lock } {
     let c = config.clone()
     c.root_line = true
+    // Windows would let such a connection hang until it times out. This says no at once, also after a redirect.
+    if std.os.target() is .Windows { c.allow_private = false }
     // Only the font index is there, to read.
     c.profile_dir = std.sys.Env.var("PAGEHOST_FONTS") ?? ""
     let asks: std.sync.Channel<net.RootAsk> = std.sync.Channel.unbounded()
@@ -79,6 +81,12 @@ pub fn with_io<R>(config: net.Config, body: (move net.Handle) -> R) -> R needs {
     asks.release()
     said.release()
     r
+}
+
+/// An error in the words the window shows.
+pub fn explain(error: str) -> str {
+    if error.contains(" is on a private network (") { return "This version can't open pages on your own computer or home network yet" }
+    error.clone()
 }
 
 /// Writes a picture to `out`. A locked process can't open files: there its standard output is the file.
@@ -122,6 +130,11 @@ pub fn block_list(path: str) -> Option<str> needs { Lock, std.sys.Fs } {
     let read = try { std.sys.Fs.read(path)? }
     if read is .Ok(list) { return .Some(std.text.from_utf8_lossy(list)) }
     .None
+}
+
+test "a private address is explained" {
+    assert explain("localhost is on a private network (127.0.0.1)").starts_with("This version can't open")
+    assert explain("no address found for a.test") == "no address found for a.test"
 }
 
 test "only the starter opens the files of a command" {
