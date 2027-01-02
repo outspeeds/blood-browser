@@ -120,3 +120,10 @@ test "a custom element's states don't make the page's styles again" {
     assert p.evaluate("s.clear(); getComputedStyle(x).color; s.size")? == "0"
     assert p.host.view.style_pass == passes
 }
+
+test "what measures a page can tell that it wasn't made ahead of time" {
+    let p = input_page("")?
+    defer p.close()
+    assert p.evaluate("'activationStart' in PerformanceNavigationTiming.prototype")? == "true"
+    assert p.evaluate("performance.getEntriesByType('navigation').every(e => e.activationStart === 0 && e.toJSON().activationStart === 0)")? == "true"
+}

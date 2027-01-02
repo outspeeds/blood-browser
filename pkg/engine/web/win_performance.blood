@@ -55,6 +55,7 @@ pub fn PerformanceEntry_to_json(mut rt: js.Runtime, this: Handle) -> js.Value {
     if kind == "navigation" {
         win_put(mut rt,o,"unloadEventStart",js.Value.num(PerformanceNavigationTiming_unload_event_start()))
         win_put(mut rt,o,"unloadEventEnd",js.Value.num(PerformanceNavigationTiming_unload_event_end()))
+        win_put(mut rt,o,"activationStart",js.Value.num(PerformanceNavigationTiming_activation_start()))
         win_put(mut rt,o,"redirectCount",js.Value.uint(PerformanceNavigationTiming_redirect_count(rt).to_u64()))
         win_text(mut rt, o, "type", "navigate")
         win_put(mut rt, o, "domInteractive", js.Value.num(PerformanceNavigationTiming_dom_interactive(rt)))
