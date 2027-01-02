@@ -66,6 +66,7 @@ priv struct Tally {
     extra: u64
     states: Vec<TallyState>
     groups: Vec<TallyGroup>
+    pictures: Map<u32, u64> = Map.new()
 }
 
 /// The bands that the page rows from `y` to `bottom` touch.
@@ -203,7 +204,10 @@ priv fn Tally.replay_ops(mut t: Tally, ops: [Draw], asides: [Aside], tree: layou
             .Label(run, _, x, y, c, _) => { t.glyphs(run, x, y, c) }
             .Picture(ix, dst, part, alpha) => {
                 let m = t.m
-                let what = if ix < images.items.len() { with_picture(61, images.items[ix]) } else { 62 }
+                // Every byte counts, but only once for a picture that is shown again and again.
+                let what: u64 = 62
+                if t.pictures.lookup(ix) is .Some(x) { what = x }
+                else if ix < images.items.len() { what = with_picture(61, images.items[ix]); t.pictures.insert(ix, what) }
                 t.put(with_matrix(chained(with_rect(with_rect(what, dst), part), two(alpha, 0.0)), m), map_rect(m, dst), false)
             }
             .Pattern(q, rule, bm, m, alpha) => {
@@ -310,26 +314,26 @@ priv fn with_numbers(all: u64, m: [f32; 20]) -> u64 {
 priv fn with_pixels(all: u64, bm: raster.Bitmap) -> u64 {
     let all = all
     all = chained(chained(all, bm.w.to_u64()), bm.h.to_u64())
-    let px = bm.px.view_of()
+    with_bytes(all, bm.px)
+}
+
+priv fn with_bytes(all: u64, px: [u8]) -> u64 {
+    let all = chained(all, px.len())
     let i: u64 = 0
-    while i + 4 <= px.len() {
-        all = chained(all, px[i].to_u64() | (px[i + 1].to_u64() << 8) | (px[i + 2].to_u64() << 16) | (px[i + 3].to_u64() << 24))
-        i += 4
+    while i + 8 <= px.len() {
+        let lo = px[i].to_u64() | (px[i + 1].to_u64() << 8) | (px[i + 2].to_u64() << 16) | (px[i + 3].to_u64() << 24)
+        let hi = px[i + 4].to_u64() | (px[i + 5].to_u64() << 8) | (px[i + 6].to_u64() << 16) | (px[i + 7].to_u64() << 24)
+        all = chained(all, lo | (hi << 32))
+        i += 8
     }
+    while i < px.len() { all = chained(all, px[i].to_u64()); i += 1 }
     all
 }
 
-/// Of a compressed file a few thousand bytes are enough: once two differ, they go on differing.
 priv fn with_picture(all: u64, pic: Picture) -> u64 {
     match pic {
         .Pixels(bm) => with_pixels(all, bm)
-        .Encoded(e) => {
-            let all = chained(chained(all, e.bytes.len()), (e.w.to_u64() << 32) | e.h.to_u64())
-            let step = e.bytes.len() / 4096 + 1
-            let i: u64 = 0
-            while i < e.bytes.len() { all = chained(all, e.bytes[i].to_u64()); i += step }
-            all
-        }
+        .Encoded(e) => with_bytes(chained(all, (e.w.to_u64() << 32) | e.h.to_u64()), e.bytes)
         _ => all
     }
 }
