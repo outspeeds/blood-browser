@@ -60,8 +60,9 @@ pub struct Engine {
     priv last_why:u32 = 0
     /// Some rules ask containers, which ancestors are.
     priv asks_containers:bool = false
-    /// What selectors ask about attributes, by name: invalidate.blood.
-    priv asked:Map<u32,str> = Map.new()
+    /// What selectors ask about attributes, by name: invalidate.blood. A list of one text, as the compiler refuses
+    /// unrelated closures over a page when this struct gets another kind of map than it has.
+    priv asked:Map<str,Vec<str>> = Map.new()
     /// Cascade layers in force, by rank, and whether the last change of sheets left their order as it was.
     priv layers:Map<str,u32> = Map.new()
     priv layers_kept:bool = false

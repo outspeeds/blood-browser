@@ -271,26 +271,27 @@ priv fn read_more(mut reads:Map<u32,Subjects>, name:u32, subjects:[u32], place:u
 /// own way, or too much to ask one by one, makes it `ANY_VALUE`.
 priv const ANY_VALUE:str = "*"
 priv const MAX_ASKED:u64 = 2000
-priv fn note_asked(mut to:Map<u32,str>, s:Selector) {
+priv fn note_asked(mut to:Map<str,Vec<str>>, s:Selector) {
     for c in s.parts {
         for a in c.attrs {
-            let i = to.ensure_default(hash_lower(a.name))
+            let i = to.ensure_default(to_lower(a.name))
             let slots = to.values_view_mut()
-            if slots[i] == ANY_VALUE { continue }
-            if a.any_ns || a.written != "" || a.val.contains("\n") || slots[i].len() + a.val.len() > MAX_ASKED { slots[i] = base.own(ANY_VALUE); continue }
+            if slots[i].is_empty() { slots[i].push("") }
+            if slots[i][0] == ANY_VALUE { continue }
+            if a.any_ns || a.written != "" || a.val.contains("\n") || slots[i][0].len() + a.val.len() > MAX_ASKED { slots[i][0] = base.own(ANY_VALUE); continue }
             let line = "\n"
             line.push(match a.op { '=' => "=", '|' => "|", '~' => "~", '^' => "^", '$' => "$", '*' => "*", _ => "?" })
             line.push(if a.fold { "i" } else { "-" })
             line.push(if a.explicit { "e" } else { "-" })
             line.push(a.val)
             line.push("\n")
-            if !slots[i].contains(line) { slots[i].push(line) }
+            if !slots[i][0].contains(line) { slots[i][0].push(line) }
         }
         for t in c.tests {
             let read:Vec<str> = []
             collect_reads(mut read,t.k)
             if t.k == kw.TARGET { read.push("id") }
-            for name in read { to.insert(hash_lower(name),base.own(ANY_VALUE)) }
+            for name in read { to.insert(to_lower(name),[base.own(ANY_VALUE)]) }
             for sub in t.sub.items { note_asked(mut to,sub) }
         }
     }
@@ -304,9 +305,9 @@ priv fn answer(line:str, v:str, html:bool) -> bool {
 /// Whether some selector gets another answer about this attribute than before it changed. `[class*=dark]` is nothing
 /// to an element that got the class `open`.
 priv fn answers_differ(e:Engine, d:dom.Document, n:base.NodeId, name:base.Atom, old:Option<str>) -> bool {
-    let .Some(all) = e.asked.get_view(hash_lower(d.atoms.text(name))) else { return false }
-    if all == ANY_VALUE { return true }
-    let asked = base.own(all)
+    let .Some(all) = e.asked.get_view(to_lower(d.atoms.text(name))) else { return false }
+    if all[0] == ANY_VALUE { return true }
+    let asked = base.own(all[0])
     let html = d.at(n).ns is .Html
     for a in asked.split("\n") {
         if a.len() < 3 { continue }
