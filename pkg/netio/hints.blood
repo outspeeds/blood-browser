@@ -75,6 +75,14 @@ pub fn Io.warm_up(mut io: Io, to: std.url.Url, top: str) {
     io.touch(g)
 }
 
+/// A page's `<link rel=preconnect>`.
+pub fn Io.connect_ask(mut io: Io, ask: [u8]) {
+    let text = header_text(ask)
+    let lines = text.split("\n")
+    if lines.len() != 2 { return }
+    if (try std.url.parse(lines[1])).ok() is .Some(to) { io.warm_up(to, lines[0]) }
+}
+
 test "a page's preconnect links, among others and in any spelling" {
     let h: Vec<net.Header> = [
         net.Header { name: "link", value: "<https://a.test>; rel=preconnect, </s.css>; rel=preload; as=style, <https://b.test/>; crossorigin; REL=\"dns-prefetch Preconnect\"" }
