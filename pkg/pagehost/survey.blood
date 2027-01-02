@@ -1,6 +1,6 @@
 /// `pagehost survey URL [SCRIPT.js]`: what went wrong in a page, for comparing with other browsers. It opens the page as
 /// the window would, scrolls a little, and prints one line for each console line, uncaught error and engine note. The
-/// value of the script is the last line. What stands before a line `//# after` in the script runs in each document
+/// value of the script is the last line, and there is a picture of the page before and after scrolling. What stands before a line `//# after` in the script runs in each document
 /// before the page's own scripts do.
 namespace pagehost
 
@@ -43,6 +43,14 @@ priv fn slow(what: str, since: u64) needs { std.sys.Stdio } {
     if spent > 1_000_000_000 { say("slow $what took ${ms(spent)}") }
 }
 
+/// What the page shows, as a PNG on a line of its own.
+priv fn picture(mut p: web.Page) needs { std.sys.Stdio } {
+    let shot = try { p.screenshot(web.ShotOptions {})? }
+    let .Ok(b) = move shot else { return }
+    let made = try { image.png_encode(image.Image { w: b.w, h: b.h, pixels: b.px.clone() })? }
+    if move made is .Ok(bytes) { say("picture ${std.enc.base64_str(bytes, .Standard)}") }
+}
+
 /// The part of a script for before the page's own, and the part for after them.
 pub fn halves(script: str) -> (str, str) {
     let mark = "//# after"
@@ -65,11 +73,13 @@ priv fn survey(move io: net.Handle, url: str, script: str) -> u8 needs { std.sys
     }
     run_for(mut p, 30_000, true)
     say("loaded ${ms(std.perf.now_ns() - t)}")
-    run_for(mut p, 3000, false)
+    run_for(mut p, 5000, false)
+    picture(mut p)
     for _ in 0..6 {
         let _ = try { p.scroll(0.0, 600.0)? }
         run_for(mut p, 400, false)
     }
+    picture(mut p)
     p.host.deadline = web.deadline_in(30_000)
     let value = ""
     if !last.is_empty() {
