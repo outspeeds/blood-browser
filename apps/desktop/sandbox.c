@@ -52,6 +52,14 @@ static const DWORD64 MITIGATIONS =
 static const WCHAR *CAPABILITIES[] = {L"internetClient", L"registryRead", L"pagehostShared"};
 enum { CAPABILITY_COUNT = sizeof CAPABILITIES / sizeof *CAPABILITIES };
 
+// With `serve --apart` the page is in one process and its network in another, and the page has neither the internet nor
+// the registry. Windows makes no container without a capability, so it gets one that opens nothing.
+static const WCHAR *PAGE_CAPABILITIES[] = {L"pagehostPage"};
+enum { PAGE_CAPABILITY_COUNT = sizeof PAGE_CAPABILITIES / sizeof *PAGE_CAPABILITIES };
+enum { WHOLE, PAGE, NETWORK };
+// The two pipes between them, by who uses which end.
+static HANDLE page_reads, page_writes, net_reads, net_writes;
+
 typedef BOOL(WINAPI *DeriveSids)(LPCWSTR, PSID **, DWORD *, PSID **, DWORD *);
 typedef BOOL(WINAPI *ContainerToken)(HANDLE, SECURITY_CAPABILITIES *, HANDLE *);
 
@@ -102,12 +110,12 @@ static HANDLE new_job(void) {
 
 // The user's token without its privileges, which matters when the browser runs as administrator, in a new container.
 // Making the token here and not through a profile takes 1 ms instead of 50 or more.
-static HANDLE container_token(void) {
+static HANDLE container_token(const WCHAR **names, DWORD count) {
     HANDLE own, plain, out;
     SID_AND_ATTRIBUTES caps[CAPABILITY_COUNT];
-    SECURITY_CAPABILITIES security = {new_package(), caps, CAPABILITY_COUNT, 0};
+    SECURITY_CAPABILITIES security = {new_package(), caps, count, 0};
     ContainerToken make = (ContainerToken)(void *)base_function("CreateAppContainerToken");
-    for (int i = 0; i < CAPABILITY_COUNT; i++) if (!capability(CAPABILITIES[i], &caps[i])) return NULL;
+    for (DWORD i = 0; i < count; i++) if (!capability(names[i], &caps[i])) return NULL;
     if (!make || !security.AppContainerSid ||
         !OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY, &own) ||
         !CreateRestrictedToken(own, DISABLE_MAX_PRIVILEGE, 0, NULL, 0, NULL, 0, NULL, &plain) ||
@@ -165,8 +173,8 @@ static int has_index(void) {
 
 // Starts this program again as `__locked args`. `out` is its standard output if not NULL, and `list` a file it
 // can read through pagehost_list. NULL if it couldn't be locked: then nothing ran.
-static HANDLE start_locked(const WCHAR *args, HANDLE out, HANDLE list, DWORD priority, int index_coming) {
-    WCHAR exe[1024], root[MAX_PATH], env[3 * MAX_PATH + 160];
+static HANDLE start_locked(const WCHAR *args, HANDLE out, HANDLE list, DWORD priority, int index_coming, int role) {
+    WCHAR exe[1024], root[MAX_PATH], env[3 * MAX_PATH + 224];
     DWORD n = GetModuleFileNameW(NULL, exe, 1024);
     UINT r = GetWindowsDirectoryW(root, MAX_PATH);
     if (!n || n >= 1024 || !r || r >= MAX_PATH) return nothing("its path");
@@ -175,7 +183,7 @@ static HANDLE start_locked(const WCHAR *args, HANDLE out, HANDLE list, DWORD pri
     if (!command) return nothing("its arguments");
     swprintf(command, size, L"\"%ls\" __locked %ls", exe, args);
 
-    HANDLE handles[4];
+    HANDLE handles[6];
     DWORD handle_count = 0;
     STARTUPINFOEXW start = {0};
     start.StartupInfo.cb = sizeof start;
@@ -184,22 +192,25 @@ static HANDLE start_locked(const WCHAR *args, HANDLE out, HANDLE list, DWORD pri
     start.StartupInfo.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
     start.StartupInfo.hStdError = GetStdHandle(STD_ERROR_HANDLE);
     if (out) start.StartupInfo.hStdOutput = out;
+    if (role == NETWORK) { start.StartupInfo.hStdInput = net_reads; start.StartupInfo.hStdOutput = net_writes; }
     pass(handles, &handle_count, start.StartupInfo.hStdInput);
     pass(handles, &handle_count, start.StartupInfo.hStdOutput);
     pass(handles, &handle_count, start.StartupInfo.hStdError);
     pass(handles, &handle_count, list);
+    if (role == PAGE) { pass(handles, &handle_count, page_reads); pass(handles, &handle_count, page_writes); }
     if (!handle_count) return nothing("its pipes");
 
     // Names in an environment are in alphabetical order, each ends in a zero, and so does the whole.
     size_t at = 0;
-    if (*index_folder()) at += swprintf(env + at, MAX_PATH + 24, L"PAGEHOST_FONTS=%ls", index_folder()) + 1;
+    if (*index_folder() && role != PAGE) at += swprintf(env + at, MAX_PATH + 24, L"PAGEHOST_FONTS=%ls", index_folder()) + 1;
     if (index_coming) at += swprintf(env + at, 32, L"PAGEHOST_FONTS_SOON=1") + 1;
     if (list) at += swprintf(env + at, 64, L"PAGEHOST_LIST=%llu", (unsigned long long)(ULONG_PTR)list) + 1;
+    if (role == PAGE) at += swprintf(env + at, 64, L"PAGEHOST_NET=%llu %llu", (unsigned long long)(ULONG_PTR)page_reads, (unsigned long long)(ULONG_PTR)page_writes) + 1;
     at += swprintf(env + at, MAX_PATH + 16, L"SystemRoot=%ls", root) + 1;
     at += swprintf(env + at, MAX_PATH + 16, L"windir=%ls", root) + 1;
     env[at] = 0;
 
-    HANDLE token = container_token();
+    HANDLE token = role == PAGE ? container_token(PAGE_CAPABILITIES, PAGE_CAPABILITY_COUNT) : container_token(CAPABILITIES, CAPABILITY_COUNT);
     if (!token) return nothing("its container");
     HANDLE job = new_job();
     if (!job) return nothing("its job");
@@ -238,7 +249,7 @@ static int finish(HANDLE child) {
 }
 
 // Runs `args` locked and gives what it returned, or -1.
-int pagehost_lock(const WCHAR *args, HANDLE out, HANDLE list) { return finish(start_locked(args, out, list, 0, 0)); }
+int pagehost_lock(const WCHAR *args, HANDLE out, HANDLE list) { return finish(start_locked(args, out, list, 0, 0, WHOLE)); }
 
 // A new file that the user can change and locked processes can read.
 static HANDLE create_index(const WCHAR *path) {
@@ -324,7 +335,7 @@ static void keep_index(int in_a_hurry) {
     CreateDirectoryW(folder, NULL);
     HANDLE file = create_index(fresh);
     if (file == INVALID_HANDLE_VALUE) return; // another starter is at it
-    HANDLE maker = start_locked(L"index-fonts", file, NULL, in_a_hurry ? 0 : BELOW_NORMAL_PRIORITY_CLASS, 0);
+    HANDLE maker = start_locked(L"index-fonts", file, NULL, in_a_hurry ? 0 : BELOW_NORMAL_PRIORITY_CLASS, 0, WHOLE);
     int ok = finish(maker) == 0 && GetFileSize(file, NULL) > 0 && SetEndOfFile(file);
     CloseHandle(file);
     if (!ok || !MoveFileExW(fresh, path, MOVEFILE_REPLACE_EXISTING)) DeleteFileW(fresh);
@@ -341,12 +352,69 @@ int pagehost_run_locked(const unsigned char *out, size_t out_len, const unsigned
     pagehost_share_lists(lists, MAX_PATH);
     // A first page waits for the index that is made next to it, and doesn't read all fonts as well.
     int first = *index_folder() && !has_index();
-    HANDLE page = start_locked(arguments(), file, block, 0, first);
+    HANDLE page = start_locked(arguments(), file, block, 0, first, WHOLE);
     if (file) CloseHandle(file);
     // For a page with pipes, Windows' hidden console process would only take up memory.
     if (page && !out_len) FreeConsole();
     if (page) keep_index(first);
     return finish(page);
+}
+
+// A page without any network, and next to it the process that has one: `network`. They only share two pipes. Both are
+// locked, each in a container of its own, and both end with this starter.
+int pagehost_run_apart(void) {
+    WCHAR lists[MAX_PATH];
+    pagehost_share_lists(lists, MAX_PATH);
+    int first = *index_folder() && !has_index();
+    if (!CreatePipe(&page_reads, &net_writes, NULL, 1 << 16) || !CreatePipe(&net_reads, &page_writes, NULL, 1 << 16)) return failed("its network's pipes");
+    HANDLE network = start_locked(L"network", NULL, NULL, 0, first, NETWORK);
+    HANDLE page = network ? start_locked(arguments(), NULL, NULL, 0, 0, PAGE) : NULL;
+    // Each side has to notice when the other is gone.
+    CloseHandle(page_reads);
+    CloseHandle(page_writes);
+    CloseHandle(net_reads);
+    CloseHandle(net_writes);
+    if (network) CloseHandle(network);
+    if (page) { FreeConsole(); keep_index(first); }
+    return finish(page);
+}
+
+// The page's end of them. Both wait until something happens, and may be used by one thread each.
+static HANDLE net_end(int which) {
+    static HANDLE ends[2];
+    if (!ends[0]) {
+        WCHAR text[64];
+        unsigned long long reads, writes;
+        DWORD n = GetEnvironmentVariableW(L"PAGEHOST_NET", text, 64);
+        if (!n || n >= 64 || swscanf(text, L"%llu %llu", &reads, &writes) != 2) return NULL;
+        ends[1] = (HANDLE)(ULONG_PTR)writes;
+        ends[0] = (HANDLE)(ULONG_PTR)reads;
+    }
+    return ends[which];
+}
+
+// Whether this page has its network elsewhere. Called once before the two threads start.
+int pagehost_is_apart(void) { return net_end(0) != NULL; }
+
+// Fills all of `into`. 0 once the network is gone.
+int pagehost_net_read(unsigned char *into, size_t size) {
+    HANDLE h = net_end(0);
+    for (size_t at = 0; at < size;) {
+        DWORD n, want = size - at > 1 << 20 ? 1 << 20 : (DWORD)(size - at);
+        if (!h || !ReadFile(h, into + at, want, &n, NULL) || !n) return 0;
+        at += n;
+    }
+    return 1;
+}
+
+int pagehost_net_write(const unsigned char *from, size_t size) {
+    HANDLE h = net_end(1);
+    for (size_t at = 0; at < size;) {
+        DWORD n, want = size - at > 1 << 20 ? 1 << 20 : (DWORD)(size - at);
+        if (!h || !WriteFile(h, from + at, want, &n, NULL) || !n) return 0;
+        at += n;
+    }
+    return 1;
 }
 
 // What the first page on a PC would otherwise wait for: the index, and Windows' check of a new program.
