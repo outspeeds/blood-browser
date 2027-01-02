@@ -4,14 +4,15 @@
 /// its node. From any node of a tree a script reaches all the others. So a tree lives, wrappers and
 /// all, when it's the document's, when one of its wrappers was reached, or when something the page
 /// does holds one of its nodes. The wrappers of other trees go, with their listeners. Their nodes stay
-/// in the arena: numbers of nodes are never used again.
+/// in the arena, emptied between tasks (dom_removed.blood): numbers of nodes are never used again.
 ///
 /// The collector calls `mark_trees` until it finds nothing new, then `drop_wrappers`.
 namespace web
 
 /// `known` holds the root of every node asked about and of those above it, `NO_SLOT` for the others: climbing from
 /// each node of a deep tree again took a second for 20,000 levels.
-pub struct Alive { roots: Set<u32> = Set.new(), known: Vec<u32> = [] }
+/// `swept`: no collection runs, and every object that is there counts as reached.
+pub struct Alive { roots: Set<u32> = Set.new(), known: Vec<u32> = [], swept: bool = false }
 
 /// The root of a node's tree, out of shadow trees and templates into their hosts'.
 pub fn Alive.root(mut a: Alive, d: dom.Document, n: base.NodeId) -> u32 {
@@ -45,12 +46,12 @@ priv fn Alive.pin(mut a: Alive, d: dom.Document, n: base.NodeId) {
 /// Pin the nodes of every platform object in arena `f` that was reached.
 priv fn pin_arena<T>(mut a: Alive, rt: js.Runtime, s: Arena<T>, f: (mut Alive, dom.Document, T) -> () from { f }) {
     for i in 0..s.at.len() {
-        if s.cls[i] != 0 && s.obj[i] != NO_OBJ && rt.reached(s.obj[i]) { f(mut a, rt.host.doc, s.at[i]) }
+        if s.cls[i] != 0 && s.obj[i] != NO_OBJ && (a.swept || rt.reached(s.obj[i])) { f(mut a, rt.host.doc, s.at[i]) }
     }
 }
 
-priv fn pinned(rt: js.Runtime) -> Alive {
-    let a = Alive {}
+priv fn pinned(rt: js.Runtime, swept: bool = false) -> Alive {
+    let a = Alive { swept }
     let h: view Host = rt.host
     let d: view dom.Document = h.doc
     a.pin(d, d.root)

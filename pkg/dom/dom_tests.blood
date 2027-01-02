@@ -106,3 +106,18 @@ test "direct selected attribute changes update only clean HTML options" {
     d.set_attr(o, base.atom.SELECTED, "")
     assert d.at(o).flags & F_CHECKED == 0
 }
+
+test "an emptied node keeps its place, and no one finds it by its old id" {
+    let d = Document.new()
+    let a = d.create_element("div")
+    let b = d.create_element("p")
+    let t = d.create_text("text")
+    d.append(a, b)
+    d.append(b, t)
+    for n in [a, b] { d.set_attr(n, base.atom.ID, "same"); d.set_attr(n, base.atom.CLASS, "x y") }
+    let before = d.version
+    for n in [a, t] { d.empty_node(n) }
+    assert d.version == before && d.at(a).attrs.is_empty() && d.at(a).classes.is_empty() && d.at(t).text == ""
+    assert d.at(a).first == b && d.at(t).parent == b && d.at(a).name == base.atom.DIV
+    assert d.at(b).attrs.len() == 2 && !d.has_duplicate_id(d.at(b).id)
+}

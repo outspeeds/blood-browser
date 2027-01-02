@@ -53,3 +53,38 @@ test "wrappers: each node's root is found once, whatever the order, through shad
         assert a.root(d, n) == d.root_of(n).ix
     }
 }
+
+test "removed nodes give back what they hold, unless something can still show it" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    install_bindings(mut rt, false)
+    let html = rt.host.doc.create_element("html")
+    let body = rt.host.doc.create_element("body")
+    let root = rt.host.doc.root
+    rt.host.doc.append(root, html)
+    rt.host.doc.append(html, body)
+    let _ = in_world(mut rt, "", """
+        var kept, range = document.createRange();
+        (() => {
+            const make = name => { const d = document.createElement('div'); d.id = name; d.className = 'c ' + name; d.innerHTML = '<p title=x>text</p>'; document.body.append(d); return d };
+            make('gone').remove();
+            const a = make('a'); kept = a.firstChild; a.remove();
+            const b = make('b'); range.selectNode(b.firstChild); document.body.append(b.cloneNode()); b.remove(); range.selectNodeContents(b);
+            make('stays');
+        })(); 1
+        """)
+    rt.collect()
+    rt.collect()
+    rt.host.doc.changes.clear()
+    empty_removed(mut rt)
+    let full: Vec<str> = []
+    let bare: u64 = 0
+    for i in 0..rt.host.doc.nodes.len() {
+        let n = base.NodeId { ix: i.to_u32() }
+        if !(rt.host.doc.at(n).kind is .Element) { continue }
+        if rt.host.doc.at(n).id != base.NO_ATOM { full.push(base.own(rt.host.doc.atoms.text(rt.host.doc.at(n).id))) }
+        if rt.host.doc.is_element(n, base.atom.DIV) && rt.host.doc.at(n).attrs.is_empty() { bare += 1 }
+    }
+    assert std.text.join(full, ",") == "a,b,b,stays" && bare == 1
+    assert in_world(mut rt, "", "[kept.title, kept.textContent, kept.parentNode.id, range.startContainer.className, document.getElementById('gone'), document.getElementById('stays').textContent].join()") == "x,text,a,c b,,text"
+}
