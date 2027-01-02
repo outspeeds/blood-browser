@@ -1,0 +1,96 @@
+/// Servers a page is about to need, told by its own server: `Link: <https://cdn.example>; rel=preconnect`, with the
+/// page or ahead of it in an early answer (103). The connection is made right away, so the first request to that
+/// server doesn't wait for it. Nothing is asked of it until the page does.
+namespace net
+
+/// At one time.
+priv const MOST_HINTS: u64 = 6
+
+/// The addresses with `rel` among their relations in all `Link` headers.
+pub fn links_of(headers: Vec<net.Header>, rel: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for h in headers {
+        if h.name != "link" { continue }
+        let text: view str = h.value
+        let at: u64 = 0
+        while (try text.find_from("<", at)) is .Ok(open) {
+            let .Ok(close) = try text.find_from(">", open) else { break }
+            // What belongs to this address ends at a comma outside quotes.
+            let end = close + 1
+            let quoted = false
+            while end < text.len() {
+                let c = text.byte(end)
+                if c == '"' { quoted = !quoted }
+                if c == ',' && !quoted { break }
+                end += 1
+            }
+            if says_rel(net.own(text[close + 1..end]), rel) { out.push(net.own(text[open + 1..close])) }
+            at = end
+        }
+    }
+    out
+}
+
+priv fn says_rel(params: str, rel: str) -> bool {
+    for part in params.split(";") {
+        let p = net.lower(part.trim())
+        if !p.starts_with("rel") { continue }
+        let .Ok(eq) = try p.find("=") else { continue }
+        if p[..eq].trim() != "rel" { continue }
+        let value = net.own(p[eq + 1..]).replace("\"", "")
+        for word in value.split_whitespace() { if word == rel { return true } }
+        return false
+    }
+    false
+}
+
+/// Connects to the servers that the answer to job `j` names, as far as the page may use them. Only for the page
+/// itself: a file within it has no say.
+pub fn Io.heed_hints(mut io: Io, j: u32, status: u16, headers: Vec<net.Header>) {
+    let ji = j.to_u64()
+    if !(io.jobs[ji].req.dest is .Document) || !(status == 103 || status >= 200 && status < 300) { return }
+    let from = io.jobs[ji].url.clone()
+    for link in links_of(headers, "preconnect") {
+        if (try from.resolve(link)).ok() is .Some(to) { io.warm_up(to, from.text) }
+    }
+}
+
+/// Connects to the server of `to` for the page at `top`, unless it is known already or the page may not ask it.
+pub fn Io.warm_up(mut io: Io, to: std.url.Url, top: str) {
+    // Over HTTPS, and on its usual port, so a hint can't be used to knock on other doors.
+    if to.scheme != "https" || to.host.is_empty() || to.port is .Some(_) || !top.starts_with("https://") { return }
+    let host = to.host.clone()
+    if !origin_allowed(io.config, to) || io.blocked.has(bare_host(host)) || request_blocked(io.config, host, "GET", .Other) { return }
+    if io.stops(to, top, kind_of(.Other)) { return }
+    let key = "https://$host:443"
+    if io.group_of.get_cloned(key) is .Some(_) { return }
+    // A server may send any number of early answers.
+    let n: u64 = 0
+    for i in 0..io.groups.len() { if io.groups[i].hinted && !io.groups[i].conns.is_empty() || io.groups[i].warm { n += 1 } }
+    if n >= MOST_HINTS { return }
+    let g = io.groups.len().to_u32()
+    let direct = via_for(io.config, host, 443, true, true) == .Direct
+    io.groups.push(Group { key: key.clone(), host: move host, port: 443, secure: true, direct, warm: true, hinted: true })
+    io.group_of.insert(move key, g)
+    io.touch(g)
+}
+
+/// A page's `<link rel=preconnect>`.
+pub fn Io.connect_ask(mut io: Io, ask: [u8]) {
+    let text = header_text(ask)
+    let lines = text.split("\n")
+    if lines.len() != 2 { return }
+    if (try std.url.parse(lines[1])).ok() is .Some(to) { io.warm_up(to, lines[0]) }
+}
+
+test "a page's preconnect links, among others and in any spelling" {
+    let h: Vec<net.Header> = [
+        net.Header { name: "link", value: "<https://a.test>; rel=preconnect, </s.css>; rel=preload; as=style, <https://b.test/>; crossorigin; REL=\"dns-prefetch Preconnect\"" }
+        net.Header { name: "link", value: "<https://c.test/?a=1,2>; title=\"x, <https://no.test>; rel=preconnect\"; rel=preconnect" }
+        net.Header { name: "x-link", value: "<https://d.test>; rel=preconnect" }
+    ]
+    assert links_of(h, "preconnect") == ["https://a.test", "https://b.test/", "https://c.test/?a=1,2"]
+    assert links_of(h, "preload") == ["/s.css"]
+    assert links_of([net.Header { name: "link", value: "<https://a.test; rel=preconnect" }], "preconnect").is_empty()
+    assert links_of([net.Header { name: "link", value: "<https://a.test>; rel=preconnected; norel=preconnect" }], "preconnect").is_empty()
+}

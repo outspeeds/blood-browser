@@ -235,6 +235,20 @@ priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>, line: Line) -> u8
             send(words_of(Scene {}, Flags {}, none, [], r.scale, daily.address(p), said, ""), Scene {}, none, [])?
             continue
         }
+        if r.op == RENEW {
+            if renew(mut p) {
+                easel = Easel {}
+                hand = Hand {}
+                shield = Shielding {}
+                daily = Daily.start(mut p)
+                p.host.tools.hear(line.asks.sink())
+            }
+            let none = web.Parts {}
+            let blank = words_of(Scene {}, Flags {}, none, [], r.scale, daily.address(p), p.title(), "")
+            line.keep(blank)
+            send(blank, Scene {}, none, [])?
+            continue
+        }
         easel.fit(mut p, r)
         let why = ""
         if r.op is CLICK | PRESS { p.user_gesture() }

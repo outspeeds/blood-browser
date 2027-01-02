@@ -27,8 +27,10 @@ priv const H2_FIRST_WINDOW: u32 = 65_535
 
 /// What came of a server's frames.
 pub enum H2Event {
-    /// The head of an answer; interim (1xx) ones are passed over.
+    /// The head of an answer; interim (1xx) ones but the next are passed over.
     Head { stream: u32, status: u16, headers: Vec<net.Header>, end: bool }
+    /// What the server says ahead of its answer (103).
+    Early { stream: u32, headers: Vec<net.Header> }
     Data { stream: u32, bytes: Vec<u8>, end: bool }
     /// The answer is complete, without more bytes.
     End { stream: u32 }
@@ -440,6 +442,7 @@ priv fn H2.head(mut h: H2, mut out: std.bytes.Bytes) -> Option<H2Event> fails { 
     let .Some(code) = status else { return h.broken(id, H2_PROTOCOL, "the answer has no status", mut out)? }
     if code >= 100 && code < 200 {
         if block.end || code == 101 { return h.broken(id, H2_PROTOCOL, "an interim answer ended the stream", mut out)? }
+        if code == 103 { return .Some(.Early { stream: id, headers: move headers }) }
         return .None
     }
     h.idle = 0

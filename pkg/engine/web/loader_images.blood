@@ -238,11 +238,14 @@ priv fn rule_code(rule: str) -> u32 { if rule.is_empty() { 0 } else { rule.len()
 /// How often `load` follows when a script gives an image the picture it has. `onload="this.src=this.src"` goes on for ever in Chrome.
 priv const MOST_REPEATS: u32 = 100
 
+/// The first pictures of a page are most likely in view. The others don't compete with them for the connection.
+priv const FIRST_PICTURES: u64 = 8
+
 /// `again`: a script asked for it just now, so `load` or `error` follows even if it's the picture it had.
 priv fn show_image(mut h: Host, n: base.NodeId, url: str, density: f32, again: bool = false) {
     let abs = if url.is_empty() { Option<str>.None } else { h.resolve(url) }
     if abs is .Some(u) {
-        let priority = fetch_priority(h.doc, n, .Auto)
+        let priority = fetch_priority(h.doc, n, if h.images.len() < FIRST_PICTURES { .Auto } else { .Low })
         let shared = !h.doc.has_attr(n, base.atom.CROSSORIGIN) || u.starts_with("data:") || u.starts_with("blob:")
         let rule = referrer_rule(h.doc, n)
         let ix = if shared { want_picture(mut h, u, priority, .NoCors, .Include, "", "", rule) } else {

@@ -89,6 +89,9 @@ priv struct Group {
     paused: bool = false
     root_pending: bool = false
     root_attempts: Vec<[u8; 32]> = []
+    /// Connect before anything is asked of it, as a hint said, and that one did: hints.blood.
+    warm: bool = false
+    hinted: bool = false
 }
 
 /// `tx` holds what a TCP connection has still to send from `tx_at` on, and `rx` part of an answer.
@@ -640,7 +643,7 @@ priv fn Io.command(mut io: Io, move c: net.Cmd)
             }
         }
         .LoadCache { id, name } => { let bytes = if name.starts_with(SHIELD_ASK) { io.shield_ask(name) } else { load_profile(io.config, name) }; io.emit(.Done { id, bytes: move bytes }) }
-        .SaveCache { name, bytes } => save_profile(io.config, name, bytes)
+        .SaveCache { name, bytes } => if name == CONNECT_ASK { io.connect_ask(bytes) } else { save_profile(io.config, name, bytes) }
         .ListFonts(id) => io.request_fonts(id, io.now + 2_000_000_000)
         .FinishFonts(id) => {
             if io.font_owner == id.raw { io.release_fonts() }

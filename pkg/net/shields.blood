@@ -24,6 +24,9 @@ pub struct Shields {
 
 /// Starts a `Cmd.LoadCache` name that asks about protection.
 pub const SHIELD_ASK: str = "shield:"
+/// `Cmd.SaveCache` with this name keeps nothing: its bytes are the top page's address, a line break, and a server it
+/// is about to need. See `Io.warm_up`.
+pub const CONNECT_ASK: str = "connect:"
 
 pub const PAGE_ON: u8 = 1
 pub const PAGE_NO_SCRIPTS: u8 = 2

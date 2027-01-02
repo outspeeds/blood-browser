@@ -57,11 +57,21 @@ priv fn fetch_mode(m: net.Mode, d: net.Dest) -> str {
     match m { .Navigate => "navigate", .SameOrigin => "same-origin", .NoCors => "no-cors", .Cors => "cors" }
 }
 
-priv fn priority_for(d: net.Dest) -> str {
+/// What the server should send first when several answers share a connection, in Chrome's words. Nothing means 3.
+priv fn priority_for(d: net.Dest, p: net.Priority = .Auto) -> str {
     match d {
-        .Document | .Frame => "u=0, i", .Style => "u=0", .Script => "u=1", .Font => "u=1"
-        .Image => "u=2, i", .Fetch | .Xhr => "u=1, i", _ => ""
+        .Document | .Frame => "u=0, i"
+        .Style => if p is .Low { "" } else { "u=0" }
+        .Script | .Font => if p is .Low { "" } else { "u=1" }
+        .Image => if p is .High { "u=1, i" } else if p is .Low { "i" } else { "u=2, i" }
+        .Fetch | .Xhr => if p is .Low { "i" } else { "u=1, i" }
+        _ => ""
     }
+}
+
+test "what a page can wait for doesn't compete with what it shows first" {
+    assert priority_for(.Script) == "u=1" && priority_for(.Script, .Low).is_empty() && priority_for(.Document, .Low) == "u=0, i"
+    assert priority_for(.Image, .High) == "u=1, i" && priority_for(.Image) == "u=2, i" && priority_for(.Image, .Low) == "i"
 }
 
 priv fn has_header(h: Vec<net.Header>, name: str) -> bool {
@@ -137,7 +147,7 @@ pub fn request_headers(i: HeaderInput) -> Vec<net.Header> {
     if i.config.shields.at(if i.page is .Some(p) { p.host.clone() } else { i.url.host.clone() }).on { mine.push(net.Header { name: "sec-gpc", value: "1" }) }
     if !i.cookie.is_empty() { mine.push(net.Header { name: "cookie", value: net.own(i.cookie) }) }
     if i.h2 {
-        let p = priority_for(i.req.dest)
+        let p = priority_for(i.req.dest, i.req.priority)
         if !p.is_empty() { mine.push(net.Header { name: "priority", value: p }) }
     }
     let handled: Set<str> = Set.new()

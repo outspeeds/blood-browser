@@ -8,7 +8,33 @@ pub shareable extern service Pipe {
 }
 
 /// What every page needs, asked for before there is an address.
-pub fn prepare(mut p: web.Page) { p.host.start_fonts() }
+pub fn prepare(mut p: web.Page) {
+    p.host.start_fonts()
+    p.host.script_cache.enabled = true
+}
+
+/// The tab is closed and the window keeps its process for the next visit to the same site: an empty page takes the
+/// place of this one. Open connections, the files of the HTTP cache and read scripts stay. Everything a page or its
+/// reader left behind goes: documents, history, cookies, storage, what was typed.
+pub const RENEW: u32 = 57
+
+pub fn renew(mut p: web.Page) -> bool {
+    let dummy = net.Handle.offline() ?? return false
+    let io = std.mem.replace(mut p.host.io, move dummy)
+    // The I/O thread drops all requests, and events still on their way have numbers that the new page never gave.
+    io.send(.ParkPage(1))
+    io.tap = net.Tap {}
+    io.seed = std.crypto.hmac_sha256(io.seed, std.bytes.of_str("another page"))
+    let next = web.Page.open(move io, person())
+    let port = std.mem.replace(mut p.host.jit, .None)
+    if move port is .Some(old) { next.host.attach_jit(.Some(jsjit.Port.renew(move old))) }
+    std.mem.swap(mut p, mut next)
+    let scripts = js.ScriptCache.new()
+    next.release_reusing(mut scripts).close()
+    std.mem.swap(mut p.host.script_cache, mut scripts)
+    prepare(mut p)
+    true
+}
 
 /// Goes on with a page that is loading, or with getting ready for one, until the window asks for something. Says
 /// whether the page did anything.
@@ -96,4 +122,14 @@ test "letters tell, a plain page and a few blocks don't" {
     assert tells(px)
     px[0] = 255
     assert !tells(px)
+}
+
+test "a renewed page has nothing of the one before" {
+    let p = web.Page.open(net.Handle.offline()?, person())
+    defer p.close()
+    prepare(mut p)
+    p.host.doc.url = "https://a.test/"
+    let was = p.host.io.seed
+    assert renew(mut p)
+    assert p.host.doc.url != "https://a.test/" && p.host.io.seed != was && p.host.script_cache.enabled
 }

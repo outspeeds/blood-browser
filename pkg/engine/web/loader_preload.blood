@@ -214,6 +214,14 @@ priv fn preload_link(mut h: Host, n: base.NodeId) {
         if h.view.spec.entries.len() > old { h.view.spec.entries[old].owner = n }
         return
     }
+    if has_word(rel, "preconnect") && h.view.parent == NO_SLOT && !h.view.opaque_origin {
+        let href = base.own(attr_or_empty(h.doc, n, base.atom.HREF))
+        if !href.is_empty() && media_ok(h, attr_or_empty(h.doc, n, base.atom.MEDIA)) && h.resolve(href) is .Some(url) {
+            let ask: Vec<u8> = []
+            ask.push_bytes("${h.doc.url}\n$url")
+            h.io.send(.SaveCache { name: base.own(net.CONNECT_ASK), bytes: move ask })
+        }
+    }
     let module = has_word(rel, "modulepreload")
     if !module && !has_word(rel, "preload") {
         // A hint for a page that a single capture never visits. Downloading it would be a waste, but scripts chain such

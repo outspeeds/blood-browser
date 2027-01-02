@@ -37,6 +37,7 @@ priv fn told(mut p: Pair, bytes: [u8]) -> str {
                     for x in headers { s.push(" ${x.name}=${x.value}") }
                     s.push(if end { " end;" } else { ";" })
                 }
+                .Early { headers, .. } => { s.push("early"); for x in headers { s.push(" ${x.name}=${x.value}") }; s.push(";") }
                 .Data { bytes: b, end, .. } => s.push("${header_text(b)}${if end { " end" } else { "" }};")
                 .End { .. } => s.push("end;")
                 .Reset { code, .. } => s.push("reset $code;")
@@ -99,11 +100,11 @@ test "frames in pieces, padding, interim answers, continuations and trailers" {
     h2_frame(mut b, 0xfa, 0, 1, "unknown")
     h2_frame(mut b, 1, 5, 1, block([(":status", "200"), ("content-length", "7")]))
     let whole = joined(1)
-    assert told(mut whole, b) == "1: 200 x-a=b;hello;end;"
+    assert told(mut whole, b) == "early link=x;1: 200 x-a=b;hello;end;"
     let slow = joined(1)
     let s = ""
     for i in 0..b.len() { s.push(told(mut slow, b.view_range(i, i + 1))) }
-    assert s == "1: 200 x-a=b;hello;end;"
+    assert s == "early link=x;1: 200 x-a=b;hello;end;"
 }
 
 test "a server that breaks the connection's rules loses it" {

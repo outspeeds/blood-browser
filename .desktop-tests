@@ -56,3 +56,8 @@ pkg/engine/web/observe_frame_tests.blood
 pkg/app/page_rest_tests.blood
 pkg/fonts/rest_tests.blood
 pkg/base/mapped.blood
+pkg/netio/hints.blood
+pkg/netio/headers.blood
+pkg/netio/h2_tests.blood
+pkg/netio/cache_fetch_tests.blood
+pkg/pagehost/load.blood
