@@ -558,8 +558,9 @@ priv fn sweep_documents(mut p: Page) {
     let held: u64 = 0
     for i in 0..retired.len() {
         let d = retired[retired.len() - 1 - i]
-        held += weight_of(p, d)
-        if i > 0 && (i >= KEEP_RETIRED || held > KEEP_BYTES) { hollow(mut p, d) }
+        // The last one stays whatever it holds. Pages take clean functions from small frames, so those stay too.
+        let w = if i == 0 { 0u64 } else { weight_of(p, d) }
+        if i >= KEEP_RETIRED || held + w > KEEP_BYTES { hollow(mut p, d) } else { held += w }
     }
     // This looks at every document there ever was, so with very many it waits for more new ones.
     p.host.sweep_at = if deferred { 0 } else { p.host.documents() + 1 + p.host.documents() / 64 }
