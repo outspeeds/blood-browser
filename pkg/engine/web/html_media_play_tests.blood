@@ -1,0 +1,153 @@
+namespace web
+
+/// Six pictures of 40 ms, 320 by 180, and as much sound. Good enough for the file reader, not for a decoder.
+priv const TINY: str = "000000106674797069736f6d00000000000002786d6f6f760000001c6d766864000000000000000000000000000003e8000000f0000001487472616b00000018746b686400000000000000000000000000000001000001286d646961000000206d646864000000000000000000000000000003e8000000f000000000000001006d696e66000000f87374626c0000007c7374736400000000000000010000006c61766331000000000000000000000000000000000000000000000000014000b4000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000016617663430164001effe100026701010001680000001873747473000000000000000100000006000000280000001c737473630000000000000001000000010000000600000001000000147374737a000000000000000600000006000000147374636f0000000000000001000002900000001873747373000000000000000200000001000000040000010c7472616b00000018746b686400000000000000000000000000000002000000ec6d646961000000206d6468640000000000000000000000000000bb8000002d0000000000000000c46d696e66000000bc7374626c00000058737473640000000000000001000000486d703461000000000000000000000000000000000002001000000000bb800000000000246573647300000000031600010004114015000000000000000000000005021190000000187374747300000000000000010000000c000003c00000001c737473630000000000000001000000010000000c00000001000000147374737a00000000000000020000000c000000147374636f0000000000000001000002b4000000446d6461740000000265000000000265010000000265020000000265030000000265040000000265052100210121022103210421052106210721082109210a210b"
+
+priv const WATCH: str = """
+<script>const seen = [];
+for (const k of ['loadstart','durationchange','loadedmetadata','loadeddata','canplay','canplaythrough','play','playing','pause','waiting','seeking','seeked','ended','error','ratechange','volumechange','emptied'])
+    document.addEventListener(k, e => seen.push(k), true);
+</script>
+"""
+priv const STARTER: str = """
+<script>const v = document.querySelector('video, audio'); let said = ''; function start() { v.play().then(() => said = 'ok', e => said = e.name) }</script>
+"""
+
+priv fn media_page(markup: str) -> Page fails { std.sys.IoError } {
+    let p = Page.open(net.Handle.offline()?, PageOptions { visuals: true, scripts: true, width: 800.0, height: 600.0 })
+    p.media_on()
+    let _ = p.set_content("<!doctype html>$WATCH$markup$STARTER", "https://example.test/")
+    p
+}
+
+/// Runs a script, and then the events that wait.
+priv fn act(mut p: Page, source: str) -> str fails { ScriptError } {
+    let out = p.evaluate(source)?
+    for _ in 0..3 { let _ = script_tasks(mut p) }
+    out
+}
+
+/// The request that is out, and the first and last byte it wants.
+priv fn pending_piece(mut p: Page) -> Option<(u64, u64, u64)> {
+    let s = studio(mut p.host)
+    let out: Option<(u64, u64, u64)> = .None
+    for m in s.players { if m.fetch is .Some(w) { out = .Some((m.request, w.0, w.1)) } }
+    put_studio(p.host, move s)
+    out
+}
+
+/// Answers what the players ask for, like a server that gives pieces, and lets the page work.
+priv fn feed(mut p: Page) fails { ScriptError } {
+    let file = media.from_hex(TINY)
+    let size = file.len()
+    for _ in 0..6 {
+        let _ = p.media_turn()
+        let id: u64 = 0
+        let piece: (u64, u64) = (0, 0)
+        if pending_piece(mut p) is .Some(x) { id = x.0; piece = (x.1, x.2) }
+        if id != 0 {
+            let to = std.num.min(piece.1 + 1, size)
+            let raw = net.ReqId { raw: id }
+            p.host.on_event(.Head { id: raw, head: net.Head { url: "https://example.test/v.mp4", status: 206, status_text: "", protocol: "h2", redirected: false,
+                headers: [net.Header { name: "content-range", value: "bytes ${piece.0}-${to - 1}/$size" }] } })
+            p.host.on_event(.Done { id: raw, bytes: file[piece.0..to].to_vec() })
+        }
+        let _ = act(mut p, "0")?
+    }
+}
+
+/// What the decoder process would say.
+priv fn say_state(mut p: Page, serial: u32, time: i64, flags: u32) fails { ScriptError } {
+    let b: Vec<u8> = []
+    b.push_u32_le(time.to_u32())
+    for v in [0u32, 0, 0, flags, 5, 1, 0] { b.push_u32_le(v) }
+    let out: Vec<u8> = []
+    media.say(mut out, media.M_STATE, 0, serial, b)
+    p.media_hear(out)
+    let _ = act(mut p, "0")?
+}
+
+priv fn kinds(b: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for s in media.heard(b) { if !(out.len() > 0 && out[out.len() - 1] == s.kind) { out.push(s.kind) } }
+    out
+}
+
+test "a video loads, plays, ends and starts again" {
+    let p = media_page("<body style='margin:0'><video src=/v.mp4></video>")?
+    defer p.close()
+    feed(mut p)?
+    assert act(mut p, "seen.join()")? == "\"loadstart,durationchange,loadedmetadata,loadeddata,canplay,canplaythrough\""
+    assert act(mut p, "[v.duration, v.videoWidth, v.videoHeight, v.readyState, v.paused, v.buffered.length, v.buffered.end(0), v.seekable.end(0), v.offsetWidth]")? == "[0.24,320,180,4,true,1,0.24,0.24,320]"
+    // Everything of it went to the decoder for its first picture, and nothing plays.
+    let sent = kinds(p.media_takes())
+    assert sent[0] == media.M_OPEN && sent.contains(media.M_VIDEO) && sent.contains(media.M_AUDIO) && sent.contains(media.M_END) && !sent.contains(media.M_PLAY)
+    say_state(mut p, 0, 0, 8)?
+    // With its picture there, the page leaves a hole for it.
+    let places = p.media_turn()
+    assert places.len() == 1 && places[0].picture && places[0].at == base.Rect { x: 0.0, y: 0.0, w: 320.0, h: 180.0 } && places[0].paused
+    let shot = p.screenshot(ShotOptions {})?
+    assert shot.px[3] == 0 && shot.px[(200 * 800 + 400) * 4 + 3] == 255
+    p.host.user_gesture()
+    let _ = act(mut p, "seen.length = 0; start()")?
+    assert kinds(p.media_takes()).contains(media.M_PLAY)
+    say_state(mut p, 0, 40_000, 1)?
+    assert act(mut p, "[said, v.paused, v.currentTime >= 0.04, seen.join()]")? == "[\"ok\",false,true,\"play,playing\"]"
+    say_state(mut p, 0, 240_000, 4)?
+    assert act(mut p, "[v.ended, v.paused, v.currentTime, seen.join()]")? == "[true,true,0.24,\"play,playing,pause,ended\"]"
+    let _ = act(mut p, "v.loop = true; start()")?
+    assert kinds(p.media_takes()).contains(media.M_SEEK)
+    // What belongs to the time before the jump doesn't count any more.
+    say_state(mut p, 0, 240_000, 4)?
+    assert act(mut p, "[v.ended, v.paused, v.seeking, v.currentTime]")? == "[false,false,true,0]"
+    say_state(mut p, 1, 0, 9)?
+    assert act(mut p, "[v.seeking, said]")? == "[false,\"ok\"]"
+    let _ = act(mut p, "v.remove()")?
+    let _ = p.media_turn()
+    assert act(mut p, "v.paused")? == "true"
+}
+
+test "sound waits for the user, and a silent video may start by itself" {
+    for (attrs, plays) in [("autoplay", false), ("autoplay muted", true), ("autoplay playsinline muted loop", true), ("", false)] {
+        let p = media_page("<video $attrs src=/v.mp4></video>")?
+        defer p.close()
+        feed(mut p)?
+        assert act(mut p, "v.paused")? == if plays { "false" } else { "true" }
+        if plays { continue }
+        let _ = act(mut p, "start()")?
+        assert act(mut p, "said")? == "\"NotAllowedError\""
+        p.host.user_gesture()
+        feed(mut p)?
+        assert act(mut p, "v.paused")? == if attrs == "autoplay" { "false" } else { "true" }
+    }
+}
+
+test "the first source that can be played is taken, and a broken file is an error" {
+    let p = media_page("<video><source src=/a.webm type='video/webm; codecs=vp9'><source src=/v.mp4 type='video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"'></video>")?
+    defer p.close()
+    feed(mut p)?
+    assert act(mut p, "[v.currentSrc, v.readyState, v.canPlayType('video/webm'), v.canPlayType('video/mp4'), v.canPlayType('video/mp4; codecs=\"avc1.42E01E\"'), v.canPlayType('video/mp4; codecs=\"av01.0.05M.08\"')]")? ==
+        "[\"https://example.test/v.mp4\",4,\"\",\"maybe\",\"probably\",\"\"]"
+    let _ = act(mut p, "v.innerHTML = ''; v.src = '/gone.mp4'; start()")?
+    let id = net.ReqId { raw: match pending_piece(mut p) { .Some(x) => x.0, .None => 0 } }
+    p.host.on_event(.Done { id, bytes: [1, 2, 3] })
+    let _ = act(mut p, "0")?
+    assert act(mut p, "[v.networkState, v.error.code, v.paused]")? == "[3,4,false]" || act(mut p, "[v.networkState, v.error.code]")? == "[3,4]"
+}
+
+test "pausing breaks off a play that hasn't begun, and nothing is asked for with preload=none" {
+    let p = media_page("<video preload=none src=/v.mp4></video>")?
+    defer p.close()
+    let _ = p.media_turn()
+    assert pending_piece(mut p).is_none()
+    p.host.user_gesture()
+    let _ = act(mut p, "start()")?
+    assert pending_piece(mut p).is_some()
+    let _ = act(mut p, "v.pause()")?
+    assert act(mut p, "[said, v.paused]")? == "[\"AbortError\",true]"
+}
+
+test "pieces of files" {
+    assert media_piece(206, "bytes 10-19/200", 10) == .Some((10, 200)) && media_piece(206, "bytes 0-9/*", 10) == .Some((0, 0))
+    assert media_piece(200, "", 30) == .Some((0, 30)) && media_piece(404, "", 9) == .None && media_piece(206, "", 9) == .None
+}

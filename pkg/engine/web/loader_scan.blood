@@ -128,6 +128,7 @@ pub fn Host.attr_changed(mut h: Host, n: base.NodeId, name: base.Atom) {
             name == base.atom.REFERRERPOLICY || name == base.atom.LOADING { image_changed(mut h, n, name) }
         return
     }
+    if name == base.atom.SRC && (tag == base.atom.VIDEO || tag == base.atom.AUDIO || tag == base.atom.SOURCE) && h.doc.nodes[n.ix].ns is .Html { media_found(mut h, n, true) }
     if !attached { return }
     if h.doc.at(n).ns is .Svg { timing_attribute(mut h, n, name) }
     if name == base.atom.HREF && tag == base.atom.BASE && h.doc.at(n).ns is .Html && h.doc.root_of(n) == h.doc.root {
@@ -233,6 +234,7 @@ priv fn discover(mut h: Host, n: base.NodeId) {
         _ => return
     }
     if tag == base.atom.DIALOG && h.doc.has_attr(n, base.atom.OPEN) { dialog_connected(mut h, n) }
+    if (tag == base.atom.VIDEO || tag == base.atom.AUDIO || tag == base.atom.SOURCE) && connected(h.doc, n) { media_found(mut h, n, false) }
     if tag == base.atom.IMG || tag == base.atom.INPUT || tag == base.atom.VIDEO {
         if h.o.visuals && connected(h.doc, n) {
             // The scan also comes past what scripts made: `decide_images` has seen to that, or will.

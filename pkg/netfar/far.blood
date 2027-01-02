@@ -1,0 +1,265 @@
+/// A page without a network of its own. `near_page` gives it a handle like any other, and passes its commands through
+/// a pipe to `beside_network`, which runs in the process that has the internet.
+///
+/// That process believes nothing that comes through the pipe: a message that makes no sense ends both.
+namespace netfar
+
+/// The first message, from the network: the date, whether it is offline, and random bytes for the page.
+pub fn first_words(h: net.Handle) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(41)
+    let ms = h.now_ms().to_bits()
+    b.push_u32_le((ms & 0xffff_ffff).to_u32())
+    b.push_u32_le((ms >> 32).to_u32())
+    b.push_byte(if h.offline { 1 } else { 0 })
+    b.push_bytes(h.seed)
+    move b
+}
+
+const FIRST: u64 = 41
+
+/// What the network says, until it is gone. Then the page's channel closes, as when a thread of its own ends.
+fn hear(read: (mut [u8]) -> bool, to: std.sync.Sink<net.Event>) {
+    hear_all(read, to)
+    std.sync.Sink.close(to)
+}
+
+fn hear_all(read: (mut [u8]) -> bool, to: std.sync.Sink<net.Event>) {
+    let head: Vec<u8> = Vec.filled(4, 0)
+    loop {
+        if !read(mut head.view_of_mut()) { return }
+        let n = net.line_length(head.view_of()) ?? return
+        let all: Vec<u8> = Vec.filled(n, 0)
+        if !read(mut all.view_of_mut()) { return }
+        let e = net.take_event(all.view_of()) ?? return
+        if to.send(move e) is .Err(_) { return }
+    }
+}
+
+/// Adds a command. One that is too long gets its answer here, so nobody waits for it.
+fn put_or_say(mut b: std.bytes.Bytes, c: net.Cmd, to: std.sync.Sink<net.Event>) {
+    if net.put_cmd(mut b, c) { return }
+    match c {
+        .Start { id, .. } | .Upload { id, .. } => { let _ = to.send(too_long(id)) }
+        .WsSend { id, .. } => {
+            let _ = to.send(.WsClosed { id, code: 1009, reason: "", clean: false })
+            let _ = net.put_cmd(mut b, .WsClose { id, code: 1009, reason: "" })
+        }
+        _ => {}
+    }
+}
+
+fn too_long(id: net.ReqId) -> net.Event { .Failed { id, kind: .TooLarge, message: "more than a page can send or take at once" } }
+
+/// What the page asks, until it is done.
+fn ask(cmds: std.sync.Channel<net.Cmd>, write: ([u8]) -> bool, to: std.sync.Sink<net.Event>) {
+    let b = std.bytes.Bytes.new()
+    while move (try cmds.recv()) is .Ok(c) {
+        b.clear()
+        let over = c is .Quit
+        put_or_say(mut b, c, to)
+        // Small ones go together.
+        while !over && b.len() < 65_536 {
+            let .Ok(more) = move cmds.try_recv() else { break }
+            over = more is .Quit
+            put_or_say(mut b, more, to)
+        }
+        if !write(b.view_of()) || over { return }
+    }
+}
+
+/// Runs `body` with a handle whose network is at the other end of `read` and `write`. Nothing if it isn't there.
+pub fn near_page<R>(read: (mut [u8]) -> bool, write: ([u8]) -> bool, body: (move net.Handle) -> R) -> Option<R> needs { std.tasks.Tasks } {
+    let first: Vec<u8> = Vec.filled(FIRST, 0)
+    if !read(mut first.view_of_mut()) { return .None }
+    let seed: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { seed[i] = first[9 + i] }
+    let b = net.Boot.far(first[8] != 0, std.f64.from_bits(std.bytes.load_u64_le(first.view_of(), 0)), seed)
+    let cmds: std.sync.Channel<net.Cmd> = std.sync.Channel.unbounded()
+    let evs: std.sync.Channel<net.Event> = std.sync.Channel.unbounded()
+    let to = evs.sink()
+    let tx = cmds.sink()
+    let r = scope {
+        let hearing = fork { hear(read, to) }
+        let asking = fork { ask(cmds, write, to) }
+        let r = body(net.Handle.make(move tx, move evs, move b))
+        std.sync.Channel.close(cmds)
+        std.tasks.Task.join_ok(move asking)
+        // The network ends after the last command, and its end of the pipe with it.
+        std.tasks.Task.join_ok(move hearing)
+        r
+    }
+    to.release()
+    cmds.release()
+    .Some(r)
+}
+
+/// Adds an event, or that it was too long.
+fn put_or_fail(mut b: std.bytes.Bytes, e: net.Event, fonts: std.sync.Sink<str>) {
+    // Before the page hears of them, so that its first question for one is known.
+    if e is .Fonts { files, .. } { for f in files { let _ = fonts.send(f.path.clone()) } }
+    if net.put_event(mut b, e) { return }
+    match e {
+        .Data { id, .. } | .Done { id, .. } | .Head { id, .. } => { let _ = net.put_event(mut b, too_long(id)) }
+        .WsMessage { id, .. } => { let _ = net.put_event(mut b, .WsClosed { id, code: 1009, reason: "", clean: false }) }
+        _ => {}
+    }
+}
+
+/// Passes on what the network says to the page.
+fn tell(rx: std.sync.Channel<net.Event>, write: ([u8]) -> bool, fonts: std.sync.Sink<str>) {
+    let b = std.bytes.Bytes.new()
+    while move (try rx.recv()) is .Ok(e) {
+        b.clear()
+        put_or_fail(mut b, e, fonts)
+        while b.len() < 65_536 {
+            let .Ok(more) = move rx.try_recv() else { break }
+            put_or_fail(mut b, more, fonts)
+        }
+        if b.len() > 0 && !write(b.view_of()) { return }
+    }
+}
+
+/// The answer to a command that the network process must not carry out. A page reads the fonts it was told of and no
+/// other file, as this process can open some that the page's can't.
+fn refused(c: net.Cmd, known: Map<str, bool>) -> Option<net.Event> {
+    match c {
+        .ReadFile { id, path, .. } => if known.contains(path) { .None } else { .Some(.Failed { id, kind: .NotFound, message: "no such font" }) }
+        // Without an answer that fits, the page asks for a new list.
+        .CheckFonts { id, files, watch } => if files.all({ f => known.contains(f.path) }) && watch.all({ f => known.contains(f.path) }) { .None } else { .Some(.Fonts { id, files: [] }) }
+        _ => .None
+    }
+}
+
+/// Serves the page at the other end with the network behind `h`, until the page is gone or says something senseless.
+pub fn beside_network(move h: net.Handle, read: (mut [u8]) -> bool, write: ([u8]) -> bool) needs { std.tasks.Tasks } {
+    let there = write(first_words(h).view_of())
+    let (tx, rx, waker) = net.Handle.ends(move h)
+    let fonts: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let found = fonts.sink()
+    let back = rx.sink()
+    let known: Map<str, bool> = Map.new()
+    scope {
+        let telling = fork { tell(rx, write, found) }
+        let head: Vec<u8> = Vec.filled(4, 0)
+        while there && read(mut head.view_of_mut()) {
+            let n = net.line_length(head.view_of()) ?? break
+            let all: Vec<u8> = Vec.filled(n, 0)
+            if !read(mut all.view_of_mut()) { break }
+            let c = net.take_cmd(all.view_of()) ?? break
+            if c is .Quit { break }
+            while move fonts.try_recv() is .Ok(path) { known.insert(move path, true) }
+            if refused(c, known) is .Some(no) { let _ = back.send(move no); continue }
+            let _ = tx.send(move c)
+            if waker is .Some(w) { w.wake() }
+        }
+        let _ = tx.send(.Quit)
+        if waker is .Some(w) { w.wake() }
+        std.sync.Channel.close(rx)
+        std.tasks.Task.join_ok(move telling)
+    }
+    tx.release()
+    back.release()
+    rx.release()
+    found.release()
+    fonts.release()
+    if move waker is .Some(w) { w.release() }
+}
+
+// ---- Both ends in one process, with channels for pipes
+
+priv fn reader(from: std.sync.Channel<u8>, mut into: [u8]) -> bool {
+    for i in 0..into.len() {
+        let .Ok(x) = move (try from.recv()) else { return false }
+        into[i] = x
+    }
+    true
+}
+priv fn writer(to: std.sync.Sink<u8>, data: [u8]) -> bool {
+    for x in data { if to.send(x) is .Err(_) { return false } }
+    true
+}
+
+/// A network that answers every address with its own text, and everything else with nothing.
+priv fn echo(cmds: std.sync.Channel<net.Cmd>, to: std.sync.Sink<net.Event>) {
+    while move (try cmds.recv()) is .Ok(c) {
+        match c {
+            .Start { id, req } => {
+                let _ = to.send(.Head { id, head: net.Head { status: 200, status_text: "OK", url: req.url.clone(), redirected: false, headers: [], protocol: "h2" } })
+                let _ = to.send(.Done { id, bytes: std.bytes.of_str(req.url) })
+            }
+            .ListFonts(id) => { let _ = to.send(.Fonts { id, files: [net.FontFile { path: "a.ttf", size: 1, mtime: 0 }] }) }
+            .ReadFile { id, path, .. } => { let _ = to.send(.Done { id, bytes: std.bytes.of_str(path) }) }
+            .Quit => return
+            _ => {}
+        }
+    }
+}
+
+test "a page talks to a network in another process as to its own" {
+    provide { std.tasks.PoolTasks } {
+        let up: std.sync.Channel<u8> = std.sync.Channel.unbounded()
+        let down: std.sync.Channel<u8> = std.sync.Channel.unbounded()
+        let ups = up.sink()
+        let downs = down.sink()
+        let cmds: std.sync.Channel<net.Cmd> = std.sync.Channel.unbounded()
+        let evs: std.sync.Channel<net.Event> = std.sync.Channel.unbounded()
+        let out = evs.sink()
+        let seed: [u8; 32] = [7u8; 32]
+        let h = net.Handle.make(cmds.sink(), move evs, net.Boot.far(false, 1000.0, seed))
+        scope {
+            let far = fork { echo(cmds, out) }
+            let page = fork { near_page({ mut b => reader(down, mut b) }, { b => writer(ups, b) }, { move io =>
+                let fine = io.seed == seed && !io.offline && io.now_ms() >= 1000.0
+                for n in 0..50u64 {
+                    let id = io.start(net.Request { url: "https://a.test/$n" })
+                    let head = io.next(5_000_000_000)
+                    let done = io.next(5_000_000_000)
+                    fine = fine && head is .Some(.Head { id: a, .. }) && a == id
+                    fine = fine && done is .Some(.Done { id: b, bytes }) && b == id && bytes == std.bytes.of_str("https://a.test/$n")
+                }
+                // It may read a font of the list, and nothing else.
+                io.send(.ReadFile { id: net.ReqId { raw: 900 }, path: "a.ttf" })
+                fine = fine && io.next(5_000_000_000) is .Some(.Failed { id, .. }) && id.raw == 900
+                io.send(.ListFonts(net.ReqId { raw: 901 }))
+                fine = fine && io.next(5_000_000_000) is .Some(.Fonts { .. })
+                io.send(.ReadFile { id: net.ReqId { raw: 902 }, path: "a.ttf" })
+                fine = fine && io.next(5_000_000_000) is .Some(.Done { id, .. }) && id.raw == 902
+                io.send(.ReadFile { id: net.ReqId { raw: 903 }, path: "C:\\secret.txt" })
+                fine = fine && io.next(5_000_000_000) is .Some(.Failed { id, .. }) && id.raw == 903
+                io.close()
+                fine
+            }) }
+            beside_network(move h, { mut b => reader(up, mut b) }, { b => writer(downs, b) })
+            std.sync.Channel.close(down)
+            assert std.tasks.Task.join_ok(move page) == .Some(true)
+            std.tasks.Task.join_ok(move far)
+        }
+        out.release()
+        cmds.release()
+        ups.release()
+        downs.release()
+        up.release()
+        down.release()
+    }
+}
+
+test "a page notices at once that its network is gone" {
+    provide { std.tasks.PoolTasks } {
+        let down: std.sync.Channel<u8> = std.sync.Channel.unbounded()
+        let downs = down.sink()
+        for _ in 0..FIRST { let _ = downs.send(0) }
+        std.sync.Channel.close(down)
+        let t = std.perf.now_ns()
+        let got = near_page({ mut b => reader(down, mut b) }, { _ => true }, { move io =>
+            let _ = io.start(net.Request { url: "https://a.test/" })
+            let nothing = io.next(20_000_000_000) is .None
+            io.close()
+            nothing
+        })
+        assert got == .Some(true) && std.perf.now_ns() - t < 5_000_000_000
+        // And there is no page at all without its first words.
+        assert near_page({ _ => false }, { _ => true }, { move io => io.close(); 1u8 }) is .None
+        downs.release()
+        down.release()
+    }
+}

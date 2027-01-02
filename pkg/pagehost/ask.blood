@@ -106,6 +106,14 @@ priv fn attend(asks: std.sync.Channel<Vec<u8>>, still: std.sync.Channel<Vec<u8>>
         while !gone {
             let got = try next_request()
             let .Ok(.Some(r)) = move got else { gone = true; break }
+            if r.op == MEDIA {
+                // No video while the page waits for an answer.
+                let empty = std.bytes.Bytes.with_capacity(HEAD * 4 + 4)
+                empty.push_u32_le(4)
+                for _ in 0..HEAD { empty.push_u32_le(0) }
+                if (try std.sys.Stdio.write_out(empty.view_of())) is .Err(_) { gone = true }
+                continue
+            }
             if r.op == ANSWER {
                 if (try std.json.decode<Answered>(r.text)) is .Ok(a) && a.id == id {
                     let yes = a.yes

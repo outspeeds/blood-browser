@@ -437,6 +437,11 @@ pub fn Boot.make(move waker: std.sys.Waker, epoch_ms: f64, epoch_ns: u64, seed: 
     Boot { offline: false, waker: .Some(move waker), epoch_ms, epoch_ns, seed }
 }
 
+/// For a handle whose network is in another process: there is nothing here to wake.
+pub fn Boot.far(offline: bool, epoch_ms: f64, seed: [u8; 32]) -> Boot {
+    Boot { offline, waker: .None, epoch_ms, epoch_ns: std.perf.now_ns(), seed }
+}
+
 pub fn Boot.release(move b: Boot) {
     let Boot { waker, .. } = move b
     if move waker is .Some(w) { w.release() }
@@ -517,6 +522,12 @@ pub fn Handle.close(move h: Handle) {
     tx.release()
     rx.release()
     if move waker is .Some(w) { w.release() }
+}
+
+/// The ends of a handle, for who passes its commands on from another process. All three must be released.
+pub fn Handle.ends(move h: Handle) -> (std.sync.Sink<Cmd>, std.sync.Channel<Event>, Option<std.sys.Waker>) {
+    let Handle { tx, rx, waker, .. } = move h
+    (move tx, move rx, move waker)
 }
 
 pub fn Boot.disabled(ms: f64, seed: [u8; 32]) -> Boot {

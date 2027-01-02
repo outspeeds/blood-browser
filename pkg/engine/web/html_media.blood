@@ -1,4 +1,5 @@
-/// Explicit load() can read PCM WAV metadata. No decoder or playback is available.
+/// Media elements: what scripts see of them. html_media_play.blood plays them. Without a decoder process, explicit
+/// load() can read PCM WAV metadata and nothing plays.
 namespace web
 
 pub struct TimeRanges {}
@@ -18,6 +19,7 @@ pub fn HTMLMediaElement_current_src(mut rt: js.Runtime, this: base.NodeId) -> st
 }
 pub fn HTMLMediaElement_ready_state(mut rt: js.Runtime, this: base.NodeId) -> u16 {
     let i = media_ix(mut rt.host, this)
+    if media_on(rt.host) { return media_now(mut rt.host, this).3 }
     if rt.host.html_api.media[i].duration.is_finite() { 1 } else { 0 }
 }
 pub fn HTMLMediaElement_network_state(rt: js.Runtime, this: base.NodeId) -> u16 { media_network_state(rt.host, this) }
@@ -26,32 +28,29 @@ priv fn media_network_state(h: Host, this: base.NodeId) -> u16 {
     0
 }
 pub fn HTMLMediaElement_error(mut rt: js.Runtime, this: base.NodeId) -> Handle {
-    if media_network_state(rt.host, this) == 3 { add_media_error(mut rt, MediaError {}) } else { NO_HANDLE }
+    let code = media_fault(mut rt.host, this)
+    if code == 0 { return NO_HANDLE }
+    let made = add_media_error(mut rt, MediaError {})
+    note_fault(mut rt.host, made, code)
+    made
 }
-pub fn MediaError_code() -> u16 { 4 }
 pub fn MediaError_message() -> str { "No supported media decoder" }
-pub fn HTMLMediaElement_seeking() -> bool { false }
-pub fn HTMLMediaElement_ended() -> bool { false }
-pub fn HTMLMediaElement_paused() -> bool { true }
 pub fn HTMLMediaElement_duration(mut rt: js.Runtime, this: base.NodeId) -> f64 {
     let i = media_ix(mut rt.host, this)
     rt.host.html_api.media[i].duration
 }
-pub fn HTMLMediaElement_pause() {}
-pub fn HTMLMediaElement_play(mut rt: js.Runtime) -> js.Value fails { js.Throw } { fail html_error(mut rt, "NotSupportedError") }
 pub fn HTMLMediaElement_load(mut rt: js.Runtime, this: base.NodeId) {
+    if media_on(rt.host) {
+        let i = media_ix(mut rt.host, this)
+        let s = studio(mut rt.host)
+        media_start(mut s, mut rt.host, i)
+        put_studio(rt.host, move s)
+        return
+    }
     HTMLMediaElement_set_current_time(mut rt, this, 0.0)
     media_request(mut rt.host, this)
 }
-pub fn HTMLVideoElement_video_width() -> u32 { 0 }
-pub fn HTMLVideoElement_video_height() -> u32 { 0 }
-pub fn HTMLMediaElement_buffered(mut rt: js.Runtime) -> Handle { add_time_ranges(mut rt, TimeRanges {}) }
 pub fn HTMLMediaElement_played(mut rt: js.Runtime) -> Handle { add_time_ranges(mut rt, TimeRanges {}) }
-pub fn HTMLMediaElement_seekable(mut rt: js.Runtime) -> Handle { add_time_ranges(mut rt, TimeRanges {}) }
-pub fn TimeRanges_length() -> u32 { 0 }
-pub fn TimeRanges_start(mut rt: js.Runtime, i: u32) -> f64 fails { js.Throw } { let _ = i; fail html_error(mut rt, "IndexSizeError") }
-pub fn TimeRanges_end(mut rt: js.Runtime, i: u32) -> f64 fails { js.Throw } { let _ = i; fail html_error(mut rt, "IndexSizeError") }
-
 pub struct HtmlMedia {
     pub volume: f64 = 1.0
     pub muted: bool = false
@@ -88,6 +87,7 @@ pub fn HTMLMediaElement_set_volume(mut rt: js.Runtime, this: base.NodeId, value:
     let i = media_ix(mut rt.host, this)
     if rt.host.html_api.media[i].volume != value {
         rt.host.html_api.media[i].volume = value
+        media_tuned(mut rt.host, i, .None)
         let _ = html_event(mut rt, this, "volumechange", false, false)
     }
 }
@@ -99,25 +99,21 @@ pub fn HTMLMediaElement_set_muted(mut rt: js.Runtime, this: base.NodeId, v: bool
     let i = media_ix(mut rt.host, this)
     if rt.host.html_api.media[i].muted != v {
         rt.host.html_api.media[i].muted = v
+        media_tuned(mut rt.host, i, .None)
         let _ = html_event(mut rt, this, "volumechange", false, false)
     }
 }
 pub fn HTMLMediaElement_fast_seek(mut rt: js.Runtime, this: base.NodeId, time: f64) { HTMLMediaElement_set_current_time(mut rt, this, time) }
-pub fn HTMLMediaElement_current_time(mut rt: js.Runtime, this: base.NodeId) -> f64 {
-    let i = media_ix(mut rt.host, this)
-    rt.host.html_api.media[i].time
-}
-pub fn HTMLMediaElement_set_current_time(mut rt: js.Runtime, this: base.NodeId, value: f64) {
-    let i = media_ix(mut rt.host, this)
-    rt.host.html_api.media[i].time = value
-}
 pub fn HTMLMediaElement_playback_rate(mut rt: js.Runtime, this: base.NodeId) -> f64 {
     let i = media_ix(mut rt.host, this)
     rt.host.html_api.media[i].rate
 }
 pub fn HTMLMediaElement_set_playback_rate(mut rt: js.Runtime, this: base.NodeId, value: f64) {
     let i = media_ix(mut rt.host, this)
+    if rt.host.html_api.media[i].rate == value { return }
+    let at = HTMLMediaElement_current_time(mut rt, this)
     rt.host.html_api.media[i].rate = value
+    media_tuned(mut rt.host, i, .Some(at))
 }
 pub fn HTMLMediaElement_default_playback_rate(mut rt: js.Runtime, this: base.NodeId) -> f64 {
     let i = media_ix(mut rt.host, this)
@@ -155,13 +151,11 @@ pub fn HTMLMediaElement_get_start_date(mut rt: js.Runtime) -> js.Value {
 }
 
 pub struct VideoPlaybackQuality { pub created: f64 = 0.0 }
-pub fn HTMLVideoElement_get_video_playback_quality(mut rt: js.Runtime) -> Handle {
+pub fn HTMLVideoElement_get_video_playback_quality(mut rt: js.Runtime, this: base.NodeId) -> Handle {
     let created = Performance_now(rt)
     add_video_playback_quality(mut rt, VideoPlaybackQuality { created })
 }
 pub fn VideoPlaybackQuality_creation_time(rt: js.Runtime, this: Handle) -> f64 { rt.host.slots.video_playback_quality.at[this.ix].created }
-pub fn VideoPlaybackQuality_dropped_video_frames() -> u32 { 0 }
-pub fn VideoPlaybackQuality_total_video_frames() -> u32 { 0 }
 pub fn VideoPlaybackQuality_corrupted_video_frames() -> u32 { 0 }
 
 pub struct TextTrack {

@@ -1,0 +1,130 @@
+/// Messages between a page and its decoder process: see `apps/desktop/media.h`.
+namespace media
+
+pub const M_OPEN: u8 = 1
+pub const M_VIDEO: u8 = 2
+pub const M_AUDIO: u8 = 3
+pub const M_END: u8 = 4
+pub const M_SEEK: u8 = 5
+pub const M_PLAY: u8 = 6
+pub const M_PAUSE: u8 = 7
+pub const M_GAIN: u8 = 8
+pub const M_RATE: u8 = 9
+pub const M_CLOSE: u8 = 10
+pub const M_CODECS: u8 = 40
+pub const M_STATE: u8 = 41
+pub const M_SIZE: u8 = 42
+pub const M_FAILED: u8 = 43
+/// The user pressed one of our own controls, `extra` which. From the window, with a number of four bytes.
+pub const M_PRESSED: u8 = 44
+
+pub fn say(mut out: Vec<u8>, kind: u8, player: u32, extra: u32, body: [u8]) {
+    out.push_u32_le(body.len().to_u32())
+    out.push(kind)
+    out.push(player.to_u8())
+    out.push_u16_le(extra.to_u16())
+    out.push_bytes(body)
+}
+
+priv fn push_i64(mut b: Vec<u8>, v: i64) {
+    let u = v.cast_unsigned()
+    b.push_u32_le((u & 0xffffffff).to_u32())
+    b.push_u32_le((u >> 32).to_u32())
+}
+
+pub fn say_time(mut out: Vec<u8>, kind: u8, player: u32, extra: u32, t: i64) {
+    let b: Vec<u8> = []
+    push_i64(mut b, t)
+    say(mut out, kind, player, extra, b)
+}
+
+pub fn say_number(mut out: Vec<u8>, kind: u8, player: u32, extra: u32, v: f32) {
+    let b: Vec<u8> = []
+    b.push_u32_le(v.to_bits())
+    say(mut out, kind, player, extra, b)
+}
+
+pub fn say_open(mut out: Vec<u8>, player: u32, lanes: Vec<Lane>) {
+    let words: [u32; 9] = [0; 9]
+    let b: Vec<u8> = []
+    let tails: Vec<u8> = []
+    for pass in 0..2 {
+        for l in lanes {
+            let t: view Track = l.track
+            if t.codec.is_picture() != (pass == 0) { continue }
+            let tag = std.bytes.load_u32_le(std.bytes.of_str(t.codec.tag()), 0)
+            if pass == 0 { words[0] = tag; words[1] = t.w; words[2] = t.h; words[3] = t.setup.len().to_u32() }
+            else { words[4] = tag; words[5] = t.rate; words[6] = t.channels; words[7] = t.bits; words[8] = t.setup.len().to_u32() }
+            tails.push_bytes(t.setup)
+        }
+    }
+    for w in words { b.push_u32_le(w) }
+    b.push_bytes(tails)
+    say(mut out, M_OPEN, player, 0, b)
+}
+
+pub fn say_unit(mut out: Vec<u8>, player: u32, picture: bool, u: Unit) {
+    out.push_u32_le(u.data.len().to_u32() + 16)
+    out.push(if picture { M_VIDEO } else { M_AUDIO })
+    out.push(player.to_u8())
+    out.push_u16_le(if u.key { 1 } else { 0 })
+    push_i64(mut out, u.pts)
+    out.push_u32_le(u.length)
+    out.push_u32_le(0)
+    out.push_bytes(u.data)
+}
+
+/// What came back.
+pub struct Said { pub kind: u8, pub player: u32, pub extra: u32, pub body: Vec<u8> }
+
+pub fn heard(b: [u8]) -> Vec<Said> {
+    let out: Vec<Said> = []
+    let at: u64 = 0
+    while at + 8 <= b.len() {
+        let n = std.bytes.load_u32_le(b, at).to_u64()
+        if n > b.len() - at - 8 { break }
+        out.push(Said { kind: b[at + 4], player: b[at + 5].to_u32(), extra: std.bytes.load_u16_le(b, at + 6).to_u32(), body: b[at + 8..at + 8 + n].to_vec() })
+        at += 8 + n
+    }
+    out
+}
+
+@derive(Copy, Eq, Show)
+pub struct State { pub time: i64, pub playing: bool, pub waiting: bool, pub ended: bool, pub seeked: bool, pub shown: u32, pub dropped: u32 }
+
+pub fn state_of(b: [u8]) -> Option<State> {
+    if b.len() < 32 { return .None }
+    let flags = std.bytes.load_u32_le(b, 16)
+    .Some(State {
+        time: std.bytes.load_u64_le(b, 0).cast_signed(), playing: flags & 1 != 0, waiting: flags & 2 != 0, ended: flags & 4 != 0, seeked: flags & 8 != 0
+        shown: std.bytes.load_u32_le(b, 20), dropped: std.bytes.load_u32_le(b, 24)
+    })
+}
+
+/// Bytes as text, for the window's requests, which carry only text.
+pub fn from_hex(s: str) -> Vec<u8> {
+    let b: [u8] = s
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < b.len() {
+        let a = hex_digit(b[i]) ?? return []
+        let c = hex_digit(b[i + 1]) ?? return []
+        out.push(a * 16 + c)
+        i += 2
+    }
+    out
+}
+priv fn hex_digit(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { .Some(c - '0') } else if c >= 'a' && c <= 'f' { .Some(c - 'a' + 10) } else { .None }
+}
+
+test "messages are read back" {
+    let b: Vec<u8> = []
+    say_time(mut b, M_SEEK, 3, 7, -5)
+    say_unit(mut b, 3, true, Unit { pts: 1, dts: 1, length: 2, key: true, data: [9] })
+    let got = heard(b)
+    assert got.len() == 2 && got[0].kind == M_SEEK && got[0].player == 3 && got[0].extra == 7 && got[0].body.len() == 8
+    assert std.bytes.load_u64_le(got[0].body, 0).cast_signed() == -5
+    assert got[1].extra == 1 && got[1].body.len() == 17 && got[1].body[16] == 9
+    assert heard(b[..20]).len() == 1 && from_hex("0aff") == [10, 255] && from_hex("0g") == []
+}

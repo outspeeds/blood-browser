@@ -256,7 +256,7 @@ priv fn script_tasks(mut p: Page) -> bool {
             if p.host.view.scripts.opens != opened { break }
             // A durationchange handler can start a different load before loadedmetadata.
             if ix >= p.host.html_api.media.len() || p.host.html_api.media[ix].generation != generation { continue }
-            fire(mut p, kind, n)
+            if !settle_plays(mut p, ix, kind) { fire(mut p, kind, n) }
             changed = true
         }
         let finished = std.mem.take(mut p.host.view.scripts.resources)

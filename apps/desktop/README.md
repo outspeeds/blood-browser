@@ -32,19 +32,28 @@ and in the local network don't open for the same reason, and the page says so at
 
 Certificates that Windows hasn't downloaded yet are asked for on a thread of the same process.
 
-## Next: the network in a process of its own
+## The network in a process of its own
 
-One network process for the whole browser would close the registry and the internet to pages:
+`pagehost serve --apart` is the first step, and off unless the window asks for it. The starter then starts two locked
+processes, each in a container and a job of its own:
 
-1. It runs in the same kind of lock, with `internetClient` and `registryRead`. Pages then get no capabilities.
-2. The window starts it and gives each page process one pair of pipes to it. The page's site is fixed by the
-   window when the pipe is made, never by what the page says.
-3. The messages are `net.Cmd` and `net.Event`, which already separate the page from its I/O thread. They get a
-   binary form with a length limit, and the network process checks every field.
-4. Cookies, the cache, CORS, private addresses and block lists are decided there. Connections, certificates and
-   the cache are then shared by all pages, which saves memory and handshakes.
-5. Fonts come from there as read-only shared memory, so page processes need no files at all.
+- **The page** has no internet, no registry, no font index and no filter lists. Its only capability opens nothing.
+- **The network** (`network`) has what a page process has today. It never runs a script or takes a page apart.
 
-It is done when `probe-sandbox` also refuses the registry and every connection, and pages load as fast as before.
+They share two pipes and nothing else. Over them go `net.Cmd` and `net.Event` as bytes (`pkg/net/line.blood`), passed on by
+a thread for each direction (`pkg/netfar`). The network believes nothing it reads: every length is checked before memory
+is taken for it, and a message that makes no sense ends both. What only tools and the user may ask isn't on the pipe:
+files of their choice (the network reads only fonts it listed itself), other proxies, bad certificates, the whole cookie jar. `sandbox_apart_test.c` shows what is refused.
+
+What a taken-over page can still do there: load any address, and name any site as the one that asks. So next:
+
+1. **One site per pipe.** The window names the site before the first address. The starter hears that request first and
+   tells the network over a third pipe that the page has no end of. It counts once. The network then decides by that
+   site, not by what a request says, about cookies, CORS and cross-site state.
+2. **Redirects stay in the network.** Today each one of a page goes back to the page's process, which asks for the next.
+   When a page leaves its site, the network tells the window, which starts new processes.
+3. **Cookies stay there**, those that scripts may not read above all. The keeper hands them to the network, not to the
+   page, and the page's commands to load, clear and list whole cookies leave the pipe. Until then it can put in any.
+4. **One network for all pages**, which shares connections and the cache and saves a process for each tab.
 
 This is an unofficial fork of [Blood Browser](https://github.com/context-dot-dev/blood-browser).

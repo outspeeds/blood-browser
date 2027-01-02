@@ -1,0 +1,261 @@
+/// Pieces of MP4 that a page hands in one after the other: fragments, as Media Source Extensions use them.
+namespace media
+
+/// One `SourceBuffer`.
+pub struct Stream {
+    pub lanes: Vec<Lane> = []
+    /// Something that isn't a stream of this kind came.
+    pub broken: bool = false
+    /// The first piece came, which says what the tracks are. `fresh` until somebody took notice.
+    pub known: bool = false
+    pub fresh: bool = false
+    pub length: i64 = 0
+    /// Added to all times, in microseconds.
+    pub offset: i64 = 0
+    /// Only what lies between these is kept.
+    pub from: i64 = 0
+    pub until: i64 = std.i64.MAX
+    priv after: Option<i64> = .None
+    priv ids: Vec<u32> = []
+    priv usual: Vec<Usual> = []
+    priv held: Vec<u8> = []
+    /// Bytes still to be passed over, of a box that is of no use.
+    priv skip: u64 = 0
+    /// What the last moof box lists, by place in `held`, how many of those were taken, and where that box ends. 0: no
+    /// moof waits for its samples.
+    priv plan: Vec<Spot> = []
+    priv owner: Vec<u64> = []
+    priv taken: u64 = 0
+    priv listed: u64 = 0
+}
+
+priv const TRAF: u64 = 0x74726166
+/// A piece of more than this isn't for a browser.
+priv const LARGEST_PIECE: u64 = 134_217_728
+
+pub fn Stream.new() -> Stream { Stream {} }
+pub fn Stream.bytes(s: Stream) -> u64 { let n = s.held.len(); for l in s.lanes { n += l.bytes }; n }
+
+/// The next piece begins at `end`, whatever its own times are.
+pub fn Stream.follow(mut s: Stream, end: i64) { s.after = .Some(end) }
+
+/// Forgets a piece that has come only in part.
+pub fn Stream.reset(mut s: Stream) { s.held = []; s.skip = 0; s.plan.clear(); s.owner.clear(); s.listed = 0 }
+
+/// Takes the next bytes, and puts the samples that are whole into the lanes, also those of a fragment that isn't whole yet.
+pub fn Stream.append(mut s: Stream, bytes: [u8]) {
+    if s.broken { return }
+    let b = bytes
+    if s.skip > 0 {
+        let n = std.num.min(s.skip, b.len())
+        s.skip -= n
+        b = b[n..]
+    }
+    s.held.push_bytes(b)
+    // A moof stays, because samples count from where it begins.
+    let at = s.listed
+    let moof: Option<u64> = if s.listed > 0 { .Some(0) } else { .None }
+    while !s.broken {
+        if s.held.len() - at < 8 { break }
+        let .Some(x) = box_at(s.held, at) else { if s.held.len() - at >= 16 { s.broken = true }; break }
+        if !known_box(x.kind) { s.broken = true; break }
+        let whole = x.to <= s.held.len()
+        if x.kind == MOOV {
+            if x.to - at > LARGEST_INDEX { s.broken = true; break }
+            if !whole { break }
+            s.begin(at)
+        } else if x.kind == MOOF {
+            if x.to - at > LARGEST_INDEX { s.broken = true; break }
+            // The samples lie behind it, so both stay until they are here.
+            if !whole { break }
+            if !s.known { s.broken = true; break }
+            s.plan.clear()
+            s.owner.clear()
+            s.read_moof(x, at)
+            s.make_room()
+            moof = .Some(at)
+            at = x.to
+            s.listed = at
+            continue
+        } else if x.kind == MDAT && moof is .Some(from) {
+            if x.to - at > LARGEST_PIECE { s.broken = true; break }
+            s.take(std.num.min(x.to, s.held.len()))
+            if !whole { break }
+            moof = .None
+            s.listed = 0
+            let _ = from
+        } else if !whole {
+            s.skip = x.to - s.held.len()
+            at = s.held.len()
+            break
+        }
+        at = x.to
+    }
+    let keep = moof ?? at
+    if keep == 0 { return }
+    s.held = s.held[std.num.min(keep, s.held.len())..].to_vec()
+    if s.listed > 0 {
+        s.listed -= keep
+        for i in 0..s.plan.len() { s.plan[i].at = s.plan[i].at.saturating_sub(keep) }
+    }
+}
+
+priv fn known_box(kind: u64) -> bool {
+    // ftyp, styp, moov, moof, mdat, sidx, free, skip, emsg, prft, mfra, ssix, uuid, pdin, meta
+    kind is FTYP | 0x73747970 | MOOV | MOOF | MDAT | 0x73696478 | 0x66726565 | 0x736b6970 | 0x656d7367 | 0x70726674 | 0x6d667261 | 0x73736978 | 0x75756964 | 0x7064696e | 0x6d657461
+}
+
+fn Stream.begin(mut s: Stream, at: u64) {
+    let .Some(m) = movie_of(s.held, at) else { s.broken = true; return }
+    let lanes: Vec<Lane> = []
+    let ids: Vec<u32> = []
+    for t in m.tracks {
+        if t.codec is .Unknown || lanes.any({ l => l.track.codec.is_picture() == t.codec.is_picture() }) { continue }
+        ids.push(t.id)
+        lanes.push(Lane { track: t.clone() })
+    }
+    if lanes.is_empty() { s.broken = true; return }
+    // Another quality of the same: what is here stays.
+    for l in mut lanes { for o in mut s.lanes { if o.track.codec.is_picture() == l.track.codec.is_picture() { l.units = std.mem.take(mut o.units); l.bytes = o.bytes } } }
+    s.lanes = move lanes
+    s.ids = move ids
+    s.usual = m.usual.clone()
+    if m.length > 0 { s.length = m.length }
+    s.known = true
+    s.fresh = true
+}
+
+/// Lists the samples that a `moof` box, which began at `start`, describes.
+fn Stream.read_moof(mut s: Stream, moof: Box, start: u64) {
+    let plan: Vec<Spot> = []
+    let owner: Vec<u64> = []
+    // Samples of a track without a place of their own follow those of the one before.
+    let next = moof.to
+    for traf in boxes(s.held, moof.from, moof.to) {
+        if traf.kind != TRAF { continue }
+        let .Some(h) = find(s.held, traf, 0x74666864) else { continue }
+        let b: [u8] = s.held
+        let flags = be(b, h.from, 4) & 0xffffff
+        let id = be(b, h.from + 4, 4).to_u32()
+        let usual = Usual {}
+        for u in s.usual { if u.track == id { usual = u } }
+        let at = h.from + 8
+        let base = if flags & 1 != 0 { at += 8; be(b, at - 8, 8) } else if flags & 0x20000 != 0 || plan.is_empty() { start } else { next }
+        // An offset in the whole file means nothing here, where it can't be known.
+        if flags & 1 != 0 { base = start }
+        if flags & 2 != 0 { at += 4 }
+        if flags & 8 != 0 { usual.length = be(b, at, 4); at += 4 }
+        if flags & 16 != 0 { usual.size = be(b, at, 4); at += 4 }
+        if flags & 32 != 0 { usual.flags = be(b, at, 4); at += 4 }
+        let ix: Option<u64> = .None
+        for i in 0..s.ids.len() { if s.ids[i] == id { ix = .Some(i) } }
+        let time: u64 = 0
+        if find(b, traf, 0x74666474) is .Some(t) { time = be(b, t.from + 4, if be(b, t.from, 1) == 1 { 8 } else { 4 }) }
+        else if ix is .Some(i) { time = s.lanes[i].next }
+        if time > std.u64.MAX / 8 { return }
+        let track = if ix is .Some(i) { s.lanes[i].track.clone() } else { Track {} }
+        let place = base
+        for run in boxes(b, traf.from, traf.to) {
+            if run.kind != 0x7472756e { continue }
+            let f = be(b, run.from, 4)
+            let n = be(b, run.from + 4, 4)
+            let q = run.from + 8
+            if f & 1 != 0 { place = (base.to_i64() + be(b, q, 4).to_u32().cast_signed().to_i64()).cast_unsigned(); q += 4 }
+            let first: Option<u64> = .Some(be(b, q, 4))
+            if f & 4 != 0 { q += 4 } else { first = .None }
+            let each = (f >> 8 & 1) * 4 + (f >> 9 & 1) * 4 + (f >> 10 & 1) * 4 + (f >> 11 & 1) * 4
+            if n > 100_000 || q > run.to || n * each > run.to - q { return }
+            for k in 0..n {
+                let length = usual.length
+                let size = usual.size
+                let marks = if k == 0 && first is .Some(v) { v } else { usual.flags }
+                let shift: i64 = 0
+                if f & 0x100 != 0 { length = be(b, q, 4); q += 4 }
+                if f & 0x200 != 0 { size = be(b, q, 4); q += 4 }
+                if f & 0x400 != 0 { marks = be(b, q, 4); q += 4 }
+                if f & 0x800 != 0 { shift = be(b, q, 4).to_u32().cast_signed().to_i64(); q += 4 }
+                if ix is .Some(i) {
+                    let dts = time.to_i64() - track.start
+                    // Bit 16: it needs others.
+                    let key = !track.codec.is_picture() || marks & 0x10000 == 0
+                    plan.push(Spot { at: place, size, pts: micro(dts + shift, track.scale), dts: micro(dts, track.scale), length: micro(length.to_i64(), track.scale).to_u32(), key })
+                    owner.push(i)
+                }
+                if place > std.u64.MAX / 4 || time > std.u64.MAX / 4 { return }
+                place += size
+                time += length
+            }
+        }
+        next = place
+        if ix is .Some(i) { s.lanes[i].next = time }
+    }
+    s.plan = move plan
+    s.owner = move owner
+}
+
+/// Before the first sample of a fragment: what it is going to replace goes.
+fn Stream.make_room(mut s: Stream) {
+    s.taken = 0
+    if s.after is .Some(t) && !s.plan.is_empty() {
+        let first = s.plan[0].pts
+        for x in s.plan { first = std.num.min(first, x.pts) }
+        s.offset = t - first
+        s.after = .None
+    }
+    for i in 0..s.lanes.len() {
+        let from = std.i64.MAX
+        let to = std.i64.MIN
+        for k in 0..s.plan.len() {
+            if s.owner[k] != i { continue }
+            let pts = s.plan[k].pts + s.offset
+            if pts < s.from || pts + s.plan[k].length.to_i64() > s.until { continue }
+            from = std.num.min(from, pts)
+            to = std.num.max(to, pts + s.plan[k].length.to_i64())
+        }
+        if from < to && s.lanes[i].units.any({ u => u.pts >= from }) { s.lanes[i].forget(from, to) }
+    }
+}
+
+/// Takes the samples of the plan that end before `end` out of `held`, in their order.
+fn Stream.take(mut s: Stream, end: u64) {
+    while s.taken < s.plan.len() {
+        let x = s.plan[s.taken]
+        let i = s.owner[s.taken]
+        if x.at > end || x.size > end - x.at { return }
+        s.taken += 1
+        let pts = x.pts + s.offset
+        // Outside the window. Pictures after one that is left out need it, so they wait for the next whole one.
+        if pts < s.from || pts + x.length.to_i64() > s.until { s.lanes[i].cut = true; continue }
+        if s.lanes[i].cut && !x.key { continue }
+        s.lanes[i].cut = false
+        let nal = s.lanes[i].track.nal
+        let raw = s.held[x.at..x.at + x.size]
+        let none: Vec<u8> = []
+        let data = if nal > 0 { with_marks(raw, nal, if x.key { s.lanes[i].track.lead } else { none }) } else { raw.to_vec() }
+        s.lanes[i].put(Unit { pts, dts: x.dts + s.offset, length: x.length, key: x.key, data })
+    }
+}
+
+/// Puts a sample in its place, which is mostly the end.
+pub fn Lane.put(mut l: Lane, move u: Unit) {
+    l.bytes += u.data.len()
+    let n = l.units.len()
+    if n == 0 || l.units[n - 1].dts < u.dts { l.units.push(move u); return }
+    let late: Vec<Unit> = [move u]
+    while l.units.len() > 0 && l.units[l.units.len() - 1].dts >= late[0].dts {
+        if move (try l.units.pop()) is .Ok(x) { late.push(move x) }
+    }
+    // They came off from behind.
+    l.units.push(late.remove(0) catch { _ => return })
+    while late.len() > 0 { if move (try late.pop()) is .Ok(x) { l.units.push(move x) } }
+}
+
+/// Takes out what is shown from `from` up to `to`, and what can't be decoded without it.
+pub fn Lane.forget(mut l: Lane, from: i64, to: i64) {
+    let all = std.mem.take(mut l.units)
+    let broken = false
+    for u in move all {
+        if u.pts >= from && u.pts < to { broken = true } else if u.key { broken = false }
+        if broken { l.bytes -= u.data.len() } else { l.units.push(move u) }
+    }
+}

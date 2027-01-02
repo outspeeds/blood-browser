@@ -6,13 +6,20 @@
 #undef main
 #include <stdlib.h>
 
-static void page(HANDLE shared, HANDLE ask, HANDLE answer) {
+static void page(HANDLE shared, HANDLE want, HANDLE ask, HANDLE answer, HANDLE gone) {
     uint32_t add = op(0, 0, 1);
     PROCESS_MITIGATION_DYNAMIC_CODE_POLICY policy = {0};
     assert(GetProcessMitigationPolicy(GetCurrentProcess(), ProcessDynamicCodePolicy, &policy, sizeof policy));
     assert(policy.ProhibitDynamicCode && !policy.AllowThreadOptOut);
     assert(!bb_kernel_permitted() && !bb_kernel_build(&add, 1, 0));
-    assert(bb_kernel_connect(shared, ask, answer) && !bb_kernel_connect(shared, ask, answer));
+    assert(bb_kernel_connect(shared, want, ask, answer, gone) && !bb_kernel_connect(shared, want, ask, answer, gone));
+    // Nothing starts before the first kernel, and nobody waits for it then.
+    assert(bb_kernel_permitted() && !bb_kernel_coming() && WaitForSingleObject(want, 0) == WAIT_TIMEOUT);
+    assert(!bb_kernel_build(&add, 1, 0) && bb_kernel_coming());
+    void *first = NULL;
+    for (int i = 0; i < 2000 && !(first = bb_kernel_build(&add, 1, 0)); ++i) { assert(bb_kernel_coming()); Sleep(1); }
+    assert(first && !bb_kernel_coming());
+    bb_kernel_free(first);
     assert(!kernels());
     // The page of code can't be written to while it can run, nor can the process make its own.
     void *p = bb_kernel_build(&add, 1, 0);
@@ -60,19 +67,25 @@ static void page(HANDLE shared, HANDLE ask, HANDLE answer) {
     // No more than a fixed number for one page, so that it can't fill the PC's memory.
     for (int i = 0; i < MAKER_LIMIT && (p = bb_kernel_build(&add, 1, 0)); ++i) bb_kernel_free(p);
     assert(!bb_kernel_build(&add, 1, 0));
+    // Without the maker there are no more kernels, and no waiting.
+    SetEvent(gone);
+    ULONGLONG began = GetTickCount64();
+    assert(!bb_kernel_build(&add, 1, 0) && !bb_kernel_permitted() && !bb_kernel_coming() && GetTickCount64() - began < 500);
 }
 
 int main(int argc, char **argv) {
-    if (argc == 4) {
-        page((HANDLE)_strtoui64(argv[1], NULL, 10), (HANDLE)_strtoui64(argv[2], NULL, 10), (HANDLE)_strtoui64(argv[3], NULL, 10));
+    if (argc == 6) {
+        page((HANDLE)_strtoui64(argv[1], NULL, 10), (HANDLE)_strtoui64(argv[2], NULL, 10), (HANDLE)_strtoui64(argv[3], NULL, 10),
+             (HANDLE)_strtoui64(argv[4], NULL, 10), (HANDLE)_strtoui64(argv[5], NULL, 10));
         return 7;
     }
     SECURITY_ATTRIBUTES inherit = { sizeof inherit, NULL, TRUE };
     HANDLE shared = CreateFileMappingW(INVALID_HANDLE_VALUE, &inherit, PAGE_READWRITE, 0, 4096, NULL);
     HANDLE ask = CreateEventW(&inherit, FALSE, FALSE, NULL), answer = CreateEventW(&inherit, FALSE, FALSE, NULL);
-    char self[MAX_PATH], line[MAX_PATH + 80];
+    HANDLE want = CreateEventW(&inherit, FALSE, FALSE, NULL), gone = CreateEventW(&inherit, TRUE, FALSE, NULL);
+    char self[MAX_PATH], line[MAX_PATH + 128];
     GetModuleFileNameA(NULL, self, sizeof self);
-    sprintf(line, "\"%s\" %llu %llu %llu", self, (uint64_t)shared, (uint64_t)ask, (uint64_t)answer);
+    sprintf(line, "\"%s\" %llu %llu %llu %llu %llu", self, (uint64_t)shared, (uint64_t)want, (uint64_t)ask, (uint64_t)answer, (uint64_t)gone);
     SIZE_T size = 0;
     InitializeProcThreadAttributeList(NULL, 1, 0, &size);
     STARTUPINFOEXA start = { .StartupInfo.cb = sizeof start, .lpAttributeList = malloc(size) };
@@ -87,6 +100,7 @@ int main(int argc, char **argv) {
     CloseHandle(child.hProcess);
     HANDLE page_process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, child.dwProcessId);
     DWORD code = 0;
+    assert(!WaitForSingleObject(want, 10000));
     assert(bb_kernel_serve(few, shared, ask, answer) && GetExitCodeProcess(page_process, &code));
     assert(code == 7);
     puts("kernels made by another process passed");

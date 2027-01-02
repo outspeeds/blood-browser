@@ -7,15 +7,24 @@ namespace pagehost
 
 pub shareable extern service Windows {
     fn go_first() -> i32 = "pagehost_go_first";
+    fn start_media(how: i32) -> i32 = "pagehost_media_start";
+    fn media_locked() -> i32 = "pagehost_media_locked";
+    fn run_media(how: i32) -> i32 = "pagehost_media";
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, Windows, Lock, Pipe, Keeping, jsjit.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Windows, Lock, Far, Pipe, Keeping, jsjit.Native } {
         let args = std.os.args()
         let kernels = kernel_mode(mut args)
         if lock(mut args) is .Some(code) { return code }
         // It writes the user's files, so it isn't locked, and never opens a page.
         if args.len() == 2 && args[0] == "keep" { return keep(args[1]) ?? 1 }
+        if args.len() > 0 && args[0] is "media" | "__media" && std.os.target() is .Windows {
+            let how = if args.len() < 2 { 0i32 } else { match args[1] { "codecs" => 1, "silent" => 2, _ => 0 } }
+            if args[0] == "media" { return Windows.start_media(how).to_u8() }
+            // Never with the user's rights.
+            return if Windows.media_locked() == 1 { Windows.run_media(how).to_u8() } else { 2 }
+        }
         // A sixth of a page's memory limit: see `PAGE_ANSWERS` in pkg/netio.
         let config = net.Config { allow_file: false, windows_roots: std.os.target() is .Windows, max_body: 268_435_456 }
         if args.len() == 3 && args[0] == "serve" && args[1] == "--block" {
@@ -24,8 +33,10 @@ pub fn main() -> u8 {
                 .None => { std.sys.Stdio.eprintln("can't read the block list"); return 2 }
             }
         }
+        if args.len() == 1 && args[0] == "network" { return serve_network(config) }
         if args.len() > 0 && args[0] == "serve" {
             if std.os.target() is .Windows { let _ = Windows.go_first() }
+            if is_apart() { return with_far({ move io => with_kernels(kernels, move io, { move io, mut port => attended(move io, mut port) ?? 1 }) }) }
             return with_io(config, { move io => with_kernels(kernels, move io, { move io, mut port => attended(move io, mut port) ?? 1 }) })
         }
         if args.len() == 1 && args[0] == "index-fonts" { return with_io(config, { move io => index_fonts(move io) }) }
@@ -52,7 +63,7 @@ pub fn main() -> u8 {
             }
             return with_io(config, { move io => survey(move io, url, script) })
         }
-        std.sys.Stdio.eprintln("usage: pagehost [--kernels] serve [--block FILE] | pagehost probe URL OUT.png | pagehost trace URL | pagehost survey URL [SCRIPT.js] | pagehost keep FOLDER | pagehost probe-sandbox")
+        std.sys.Stdio.eprintln("usage: pagehost [--kernels] serve [--block FILE | --apart] | pagehost probe URL OUT.png | pagehost trace URL | pagehost survey URL [SCRIPT.js] | pagehost keep FOLDER | pagehost probe-sandbox")
         2
     }
 }
@@ -175,6 +186,9 @@ priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>, line: Line) -> u8
     let hand = Hand {}
     let shield = Shielding {}
     let daily = Daily.start(mut p)
+    let players = Players {}
+    // Before the page's own scripts ask what can be played.
+    p.media_on()
     p.host.tools.hear(line.asks.sink())
     loop {
         line.rest()
@@ -184,6 +198,12 @@ priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>, line: Line) -> u8
             shield.take(mut p, r.text)
             let none = web.Parts {}
             send(words_of(Scene {}, Flags {}, none, [], r.scale, daily.address(p), p.title(), ""), Scene {}, none, [])?
+            continue
+        }
+        if r.op == MEDIA {
+            p.media_hear(media.from_hex(r.text))
+            easel.dirty = true
+            std.sys.Stdio.write_out(players.answer(mut p, r.scale).view_of())?
             continue
         }
         p.host.deadline = web.deadline_in(30_000)
@@ -215,6 +235,7 @@ priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>, line: Line) -> u8
             }
         }
         daily.listen(mut p, ran)
+        players.turn(mut p)
         // A question came and the person went elsewhere instead: that is answered, and not this.
         if line.skips() { easel.board.forget(); easel.prints.clear(); continue }
         why = explain(why)
@@ -228,7 +249,7 @@ priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>, line: Line) -> u8
         let flags = Flags {
             back: at > 0, forward: at + 1 < entries.len(), loading: p.host.view.phase is .Requested | .Loading | .Interactive || p.host.going().is_some()
             more: easel.hurries || daily.hurries() || daily.waits(p), taken: easel.parts.taken || easel.parts.whole, fresh: scene.fresh
-            cursor: hand.shape(mut p, r.op != IDLE || scene.w > 0) >> 8, stopped: shield.stopped
+            cursor: hand.shape(mut p, r.op != IDLE || scene.w > 0) >> 8, stopped: shield.stopped, asks: players.asks
         }
         line.keep(words_of(Scene { w: scene.w, h: scene.h, y: scene.y, room: scene.room, rows: scene.rows, kept: scene.kept }, Flags { more: false, fresh: false, ..flags }, easel.parts, Vec.filled<bool>(easel.parts.parts.len(), false), r.scale, address, p.title(), ""))
         if scene.w == 0 {

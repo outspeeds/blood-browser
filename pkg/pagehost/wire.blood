@@ -98,6 +98,8 @@ pub struct Flags {
     taken: bool = false
     /// Drop all strips from before.
     fresh: bool = false
+    /// Something waits for op 80: media.blood.
+    asks: bool = false
     /// The shape of the pointer, 0 for the same as before. Bits 8 to 15, in every answer.
     cursor: u32 = 0
     /// How many requests of this page were stopped. Bits 16 to 31.
@@ -108,7 +110,7 @@ pub fn Flags.word(f: Flags) -> u32 {
     let out: u32 = 0
     let bit: u32 = 1
     for on in [f.back, f.forward, f.loading, f.more, f.taken, f.fresh] { if on { out |= bit }; bit *= 2 }
-    out | (f.cursor & 255) << 8 | std.num.min(f.stopped, 65_535) << 16
+    out | (if f.asks { ASKS } else { 0 }) | (f.cursor & 255) << 8 | std.num.min(f.stopped, 65_535) << 16
 }
 
 /// Everything of an answer but the pixels. `news` tells which parts come with theirs.

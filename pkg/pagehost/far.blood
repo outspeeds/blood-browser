@@ -1,0 +1,58 @@
+/// `serve --apart`: the page's process has neither the internet nor the registry, and a second locked process,
+/// `network`, does its loading. See `pagehost_run_apart` in apps/desktop/sandbox.c and pkg/netfar.
+namespace pagehost
+
+/// The starter's switch. Only the window gives it, and a page's process can't leave its container whatever it says.
+pub const APART: str = "--apart"
+
+pub shareable extern service Far {
+    @target(os: "windows")
+    fn run() -> i32 = "pagehost_run_apart";
+    @target(os: "windows")
+    fn there() -> i32 = "pagehost_is_apart";
+    @target(os: "windows")
+    fn read(mut into: [u8]) -> i32 = "pagehost_net_read";
+    @target(os: "windows")
+    fn write(from: [u8]) -> i32 = "pagehost_net_write";
+}
+
+pub fn wants_apart(args: Vec<str>) -> bool { args.len() == 2 && args[0] == "serve" && args[1] == APART }
+
+/// Starts both processes and waits for the page's. Elsewhere than on Windows there is no such thing.
+pub fn run_apart() -> u8 needs { Far } {
+    if std.os.target() is .Windows { let code = Far.run(); return if code < 0 { 3 } else { code.to_u8() } }
+    3
+}
+
+/// Whether this process has its network elsewhere.
+pub fn is_apart() -> bool needs { Far } { if std.os.target() is .Windows { Far.there() == 1 } else { false } }
+
+priv fn far_read(mut into: [u8]) -> bool needs { Far } { if std.os.target() is .Windows { Far.read(mut into) == 1 } else { false } }
+priv fn far_write(from: [u8]) -> bool needs { Far } { if std.os.target() is .Windows { Far.write(from) == 1 } else { false } }
+
+/// Runs a page that has its network elsewhere.
+pub fn with_far(body: (move net.Handle) -> u8) -> u8 needs { Far, std.tasks.Tasks } {
+    netfar.near_page({ mut b => far_read(mut b) }, { b => far_write(b) }, { move io => body(move io) }) ?? 3
+}
+
+priv fn page_says(mut into: [u8]) -> bool needs { std.sys.Stdio } {
+    let all = std.bytes.Bytes.with_capacity(into.len())
+    while all.len() < into.len() {
+        let n = (try std.sys.Stdio.read_in_max(mut all, into.len() - all.len())).ok() ?? 0
+        if n == 0 { return false }
+    }
+    for i in 0..into.len() { into[i] = all.view_of()[i] }
+    true
+}
+
+/// The `network` process: its page is at the other end of standard input and output.
+pub fn serve_network(config: net.Config) -> u8 needs { std.sys.Host, std.tasks.Tasks, Lock } {
+    with_io(config, { move io =>
+        netfar.beside_network(move io, { mut b => page_says(mut b) }, { b => (try std.sys.Stdio.write_out(b)) is .Ok(_) })
+        0u8
+    })
+}
+
+test "only the exact words set a page apart" {
+    assert wants_apart(["serve", APART]) && !wants_apart(["serve"]) && !wants_apart([APART, "serve"]) && !wants_apart(["probe", APART]) && !wants_apart(["serve", APART, "x"])
+}

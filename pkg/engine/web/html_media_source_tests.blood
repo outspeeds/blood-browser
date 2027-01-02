@@ -1,0 +1,69 @@
+namespace web
+
+/// What a page hands over: the head of a file with one track of pictures, 320 by 180, and two pieces of 0.12 seconds each.
+priv const HEAD_PIECE: str = "000000106674797069736f6d00000000000001646d6f6f760000001c6d766864000000000000000000000000000003e800000000000001187472616b00000018746b686400000000000000000000000000000001000000f86d646961000000206d646864000000000000000000000000000003e80000000000000000000000d06d696e66000000c87374626c0000007c7374736400000000000000010000006c61766331000000000000000000000000000000000000000000000000014000b4000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000016617663430164001effe100026701010001680000001073747473000000000000000000000010737473630000000000000000000000147374737a000000000000000000000000000000107374636f0000000000000000000000286d7665780000002074726578000000000000000100000001000000280000000600000000"
+priv const PIECE_A: str = "0000006c6d6f6f66000000106d6668640000000000000001000000547472616600000018746668640002002800000001000000280001000000000010746664740000000000000000000000247472756e000002050000000300000074000000000000000600000006000000060000001a6d646174000000026500000000026501000000026502"
+priv const PIECE_B: str = "0000006c6d6f6f66000000106d6668640000000000000002000000547472616600000018746668640002002800000001000000280001000000000010746664740000000000000078000000247472756e000002050000000300000074000000000000000600000006000000060000001a6d646174000000026500000000026501000000026502"
+
+priv fn source_page() -> Page fails { std.sys.IoError } {
+    media_page("""
+<body style='margin:0'><video></video><script>
+const hex = s => new Uint8Array(s.match(/../g).map(x => parseInt(x, 16)));
+const ms = new MediaSource(), log = [];
+let sb;
+for (const k of ['sourceopen', 'sourceended']) ms.addEventListener(k, () => log.push(k));
+function begin(type) { sb = ms.addSourceBuffer(type); for (const k of ['updatestart', 'update', 'updateend', 'error']) sb.addEventListener(k, () => log.push(k + sb.updating)) }
+function fails(f) { try { f(); return 'no' } catch (e) { return e.name } }
+const TYPE = 'video/mp4; codecs="avc1.64001e"';
+</script>
+""")?
+}
+
+priv fn hand_over(mut p: Page, piece: str) fails { ScriptError } {
+    let _ = act(mut p, "sb.appendBuffer(hex('$piece'))")?
+    let _ = p.media_turn()
+    let _ = act(mut p, "0")?
+}
+
+test "a page hands over a video in pieces" {
+    let p = source_page()?
+    defer p.close()
+    assert act(mut p, "[MediaSource.isTypeSupported(TYPE), MediaSource.isTypeSupported('video/mp4'), MediaSource.isTypeSupported('video/webm; codecs=\"vp9\"')]")? == "[true,false,false]"
+    assert act(mut p, "[ms.readyState, isNaN(ms.duration), ms.sourceBuffers.length, fails(() => ms.addSourceBuffer(TYPE))]")? == "[\"closed\",true,0,\"InvalidStateError\"]"
+    let _ = act(mut p, "v.src = URL.createObjectURL(ms); 0")?
+    let _ = act(mut p, "0")?
+    assert act(mut p, "[ms.readyState, log.join()]")? == "[\"open\",\"sourceopen\"]"
+    let _ = act(mut p, "begin(TYPE); 0")?
+    assert act(mut p, "[ms.sourceBuffers.length, ms.sourceBuffers[0] === sb, sb.buffered.length, fails(() => ms.addSourceBuffer('video/none'))]")? == "[1,true,0,\"NotSupportedError\"]"
+    hand_over(mut p, HEAD_PIECE)?
+    assert act(mut p, "[log.slice(1).join(), v.readyState, v.duration === Infinity, v.videoWidth]")? == "[\"updatestarttrue,updatefalse,updateendfalse\",1,true,320]"
+    hand_over(mut p, PIECE_A)?
+    hand_over(mut p, PIECE_B)?
+    assert act(mut p, "[sb.buffered.length, sb.buffered.start(0), sb.buffered.end(0), v.buffered.end(0), v.readyState]")? == "[1,0,0.24,0.24,3]"
+    let _ = act(mut p, "ms.endOfStream(); 0")?
+    let _ = act(mut p, "0")?
+    assert act(mut p, "[ms.readyState, v.duration, v.readyState, log[log.length - 1]]")? == "[\"ended\",0.24,4,\"sourceended\"]"
+    let _ = p.media_turn()
+    let sent = kinds(p.media_takes())
+    assert sent.contains(media.M_OPEN) && sent.contains(media.M_VIDEO) && sent.contains(media.M_END)
+}
+
+test "a page takes back what it handed over, and moves pieces in time" {
+    let p = source_page()?
+    defer p.close()
+    let _ = act(mut p, "v.src = URL.createObjectURL(ms); 0")?
+    let _ = act(mut p, "0")?
+    let _ = act(mut p, "begin(TYPE); 0")?
+    hand_over(mut p, HEAD_PIECE)?
+    let _ = act(mut p, "sb.timestampOffset = 10; 0")?
+    hand_over(mut p, PIECE_A)?
+    assert act(mut p, "[sb.timestampOffset, sb.buffered.start(0), sb.buffered.end(0)]")? == "[10,10,10.12]"
+    assert act(mut p, "sb.remove(0, 20); [sb.updating, fails(() => sb.remove(0, 1)), sb.buffered.length]")? == "[true,\"InvalidStateError\",0]"
+    let _ = act(mut p, "0")?
+    assert act(mut p, "[sb.updating, fails(() => { sb.appendWindowStart = -1 }), fails(() => sb.remove(3, 2))]")? == "[false,\"TypeError\",\"TypeError\"]"
+    // Another address, and the source is closed.
+    let _ = act(mut p, "v.removeAttribute('src'); v.load(); 0")?
+    let _ = act(mut p, "0")?
+    assert act(mut p, "seen.includes('emptied')")? == "true"
+    assert act(mut p, "[ms.readyState, ms.sourceBuffers.length, fails(() => sb.appendBuffer(new Uint8Array(4)))]")? == "[\"closed\",0,\"InvalidStateError\"]"
+}

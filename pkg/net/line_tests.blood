@@ -1,0 +1,120 @@
+namespace net
+
+priv fn a_request() -> Request {
+    let r = Request { url: "https://a.test/ü?q=1", method: "POST", dest: .Document, mode: .Navigate, credentials: .SameOrigin, redirect: .Manual, cache: .NoStore, priority: .High }
+    r.chain = Chain { secure_context: true, form_submission: true, hops: 3, rel: .Cross, tainted: true, end_ns: 0xffff_ffff_ffff_fff0 }
+    r.headers = [Header { name: "accept", value: "*/*" }, Header { name: "x", value: "" }]
+    r.byte_fields = [Header { name: "X", value: "é" }]
+    r.above = ["https://b.test/", ""]
+    r.referrer = "https://b.test/"
+    r.form_action = "[]"
+    r.timeout_ms = 1 << 40
+    r.stream = true
+    r.inspect = true
+    r.csp_redirect = .Some(CspRedirectPolicy { own: CspOrigin { scheme: "https", host: "a.test", port: "443" }, sources: [["'self'", "https:"], []] })
+    r.body = [0, 255, 7]
+    move r
+}
+
+priv fn a_cookie(expires: Option<i64>) -> Cookie { Cookie { partition: "https://t.test", name: "a", value: "b=c", domain: "a.test", path: "/x", same_site: "Lax", host_only: true, http_only: true, expires } }
+priv fn a_font() -> FontFile { FontFile { path: "C:\\Windows\\Fonts\\a.ttf", size: 1 << 33, mtime: -5, dev: 1, ino: 2, ctime: 3 } }
+
+priv fn commands() -> Vec<Cmd> {
+    let id = ReqId { raw: LOCAL_ID + 5 }
+    [
+        .Start { id, req: a_request() }, .Upload { id, bytes: [1, 2], last: true }, .Cancel(id)
+        .Cookie { id, url: "https://a.test/", set: "a=b", top: "https://t.test/", above: ["https://m.test/"] }, .WatchCookies, .CookieChanges(id)
+        .LoadCookies([a_cookie(.Some(-9)), a_cookie(.None)]), .ListFonts(id), .FinishFonts(id)
+        .ReadFile { id, path: "C:\\Windows\\Fonts\\a.ttf", sample: .Some(FileSample { size: 9, head: 4, tail: 2 }) }, .ReadFile { id, path: "b" }
+        .LoadCache { id, name: "fonts.idx" }, .WsOpen { inspect: true, id, url: "wss://a.test/", protocols: ["p", "q"], origin: "https://a.test" }
+        .WsSend { id, text: true, bytes: [104, 105] }, .WsClose { id, code: 1000, reason: "bye" }, .CheckFonts { id, files: [a_font()], watch: [] }, .ClearCookies, .Quit
+    ]
+}
+
+priv fn events() -> Vec<Event> {
+    let id = ReqId { raw: 7 }
+    [
+        .Head { id, head: Head { navigation_referrer: .Some(""), status: 302, status_text: "Found", url: "https://a.test/", redirected: true, headers: [Header { name: "location", value: "/b" }], protocol: "h2", corp_blocked: true, cookies: true, hop: [a_request()] } }
+        .Data { id, bytes: [1, 2, 3] }, .Done { id, bytes: [] }
+        .Failed { id, kind: .NotFound, message: "gone", sent: [Header { name: "a", value: "b" }], cookies: true, blocked_url: "x" }
+        .Cookies { id, text: "a=b; c=d" }, .CookieList { id, cookies: [a_cookie(.Some(5))] }, .CookieBatch([a_cookie(.None)])
+        .Fonts { id, files: [a_font(), a_font()], watch: [a_font()], hit: true, index: [9] }, .UploadReady(id)
+        .FormViolation { id, doc: 2, page: 1 << 50, policy: "p", origin: "o", report: true }, .WsOpened { id, protocol: "p" }
+        .WsMessage { id, text: false, bytes: [0] }, .WsClosed { id, code: 1006, reason: "", clean: false }
+    ]
+}
+
+priv fn cmd_line(c: Cmd) -> std.bytes.Bytes { let b = std.bytes.Bytes.new(); assert put_cmd(mut b, c); move b }
+priv fn event_line(e: Event) -> std.bytes.Bytes { let b = std.bytes.Bytes.new(); assert put_event(mut b, e); move b }
+
+test "every message arrives as it left" {
+    let kinds: Vec<u8> = []
+    for c in commands() {
+        let b = cmd_line(c)
+        assert line_length(b.view_range(0, 4)) == .Some(b.len() - 4)
+        kinds.push(b.view_of()[4])
+        let .Some(got) = take_cmd(b.view_range(4, b.len())) else { assert false; return }
+        // Only the page's wish to watch a socket stays behind.
+        assert cmd_line(got).view_of() == b.view_of()
+    }
+    for k in 1..18u8 { assert kinds.contains(k) }
+    kinds.clear()
+    for e in events() {
+        let b = event_line(e)
+        kinds.push(b.view_of()[4])
+        let .Some(got) = take_event(b.view_range(4, b.len())) else { assert false; return }
+        assert event_line(got).view_of() == b.view_of()
+    }
+    for k in 1..14u8 { assert kinds.contains(k) }
+}
+
+test "the fields of a request stay in their places" {
+    let b = cmd_line(.Start { id: ReqId { raw: 1 }, req: a_request() })
+    let .Some(.Start { id, req: r }) = take_cmd(b.view_range(4, b.len())) else { assert false; return }
+    assert id.raw == 1 && r.url == "https://a.test/ü?q=1" && r.method == "POST" && r.referrer == "https://b.test/" && r.referer_source == "about:client" && r.form_action == "[]" && r.top == ""
+    assert r.dest == .Document && r.mode == .Navigate && r.credentials == .SameOrigin && r.redirect == .Manual && r.cache == .NoStore && r.priority == .High
+    assert r.chain.secure_context && r.chain.form_submission && !r.chain.dropped_body && r.chain.hops == 3 && r.chain.rel == .Cross && r.chain.tainted && !r.chain.cors && r.chain.end_ns == 0xffff_ffff_ffff_fff0
+    assert r.headers[1].name == "x" && r.byte_fields[0].value == "é" && r.above.len() == 2 && r.timeout_ms == 1 << 40 && r.stream && r.inspect && !r.from_css && !r.force_preflight && !r.non_replayable
+    assert r.worker_policy is .None && r.object_policy is .None && r.body == [0, 255, 7]
+    if r.csp_redirect is .Some(p) { assert p.own.port == "443" && p.sources.len() == 2 && p.sources[0][1] == "https:" } else { assert false }
+    let c = event_line(.CookieBatch([a_cookie(.Some(77))]))
+    let .Some(.CookieBatch(got)) = take_event(c.view_range(4, c.len())) else { assert false; return }
+    assert got == [a_cookie(.Some(77))]
+}
+
+test "nothing that is cut, longer or changed stops the reader" {
+    let lines: Vec<(bool, std.bytes.Bytes)> = []
+    for c in commands() { lines.push((true, cmd_line(c))) }
+    for e in events() { lines.push((false, event_line(e))) }
+    for (cmd, b) in lines {
+        for n in 4..b.len() { assert if cmd { take_cmd(b.view_range(4, n)) is .None } else { take_event(b.view_range(4, n)) is .None } }
+        let more = b.clone()
+        more.push_byte(0)
+        assert if cmd { take_cmd(more.view_range(4, more.len())) is .None } else { take_event(more.view_range(4, more.len())) is .None }
+        // Any byte can be anything. It must be read or refused, without a stop and without much memory.
+        for i in 4..b.len() {
+            for v in [0u8, 1, 127, 128, 255] {
+                let odd: Vec<u8> = []
+                odd.push_bytes(b.view_of())
+                odd[i] = v
+                let _ = take_cmd(odd[4..])
+                let _ = take_event(odd[4..])
+            }
+        }
+    }
+}
+
+test "a page can't send what only tools and the user may" {
+    let b = std.bytes.Bytes.new()
+    let no: Vec<Cmd> = [
+        .ReadUpload { id: NO_ID, path: "C:\\a" }, .IgnoreCertificateErrors(true), .ProxyLogin { user: "a", password: "b" }, .SetHeaders([]), .RestoreHttp(""), .SnapshotHttp(NO_ID)
+        .PutCookies([]), .AllCookies(NO_ID), .ClearHttp, .SaveCache { name: "fonts.idx", bytes: [] }, .ParkPage(1), .BeginPage { id: NO_ID, previous: 0, config: Config {} }
+    ]
+    for c in no { assert !put_cmd(mut b, c) && b.len() == 0 }
+    for k in [0u8, 18, 99, 255] { assert take_cmd([k, 0, 0, 0, 0, 0, 0, 0, 0]) is .None }
+    assert take_cmd([3, 1, 0, 0, 0, 0, 0, 0, 0]) is .Some(.Cancel(_)) && take_cmd([]) is .None
+}
+
+test "a length is checked before anybody waits for it" {
+    assert line_length([9, 0, 0, 0]) == .Some(9) && line_length([8, 0, 0, 0]) is .None && line_length([255, 255, 255, 255]) is .None && line_length([9, 0]) is .None
+}

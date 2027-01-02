@@ -1918,7 +1918,7 @@ static void *make_kernel(const uint32_t *ops, size_t count, uint32_t mode) {
 // Code for a process that may not make any (docs/JS-JIT.md, "Under the lock"). A page asks another process, the
 // maker, through shared memory: the operations of a kernel, no address and no machine code. The maker takes a copy,
 // runs the same checks as ever, and maps the page into the asker, to read and run. The asker gets no handle to that
-// memory, so it can't write to it. Nothing connects the two yet; without bb_kernel_connect this is never used.
+// memory, so it can't write to it. `apps/desktop/sandbox.c` connects the two, only with --native-js.
 enum { MAKER_OPS = 80, MAKER_LIMIT = 1024, MAKER_WAIT_MS = 2000 };
 typedef struct {
     uint32_t mode, count, ops[MAKER_OPS]; // from the page
@@ -1928,27 +1928,40 @@ typedef struct {
 
 static struct {
     volatile MakerNote *note;
-    void *ask, *answer;
-    int lost;
+    void *want, *ask, *either[2]; // `gone` and `answer`
+    enum { ASLEEP, COMING, HERE, LOST } state;
 } maker;
 
-// In the page. The handles are a mapping of at least sizeof(MakerNote) bytes and two events that reset themselves.
-int32_t bb_kernel_connect(void *shared, void *ask, void *answer) {
-    if (maker.note || !shared || !ask || !answer) return 0;
+// In the page. `shared` is a mapping of at least sizeof(MakerNote) bytes, the others are events. `want` starts the
+// maker, which says with `answer` that it is there. `gone` is set for good when it ended or never came.
+int32_t bb_kernel_connect(void *shared, void *want, void *ask, void *answer, void *gone) {
+    if (maker.note || !shared || !want || !ask || !answer || !gone) return 0;
     maker.note = MapViewOfFile(shared, 2 | 4, 0, 0, sizeof(MakerNote));
+    maker.want = want;
     maker.ask = ask;
-    maker.answer = answer;
+    maker.either[0] = gone;
+    maker.either[1] = answer;
     return maker.note != NULL;
 }
 
+// The first kernel starts the maker and doesn't wait for it. Until it is there the interpreter goes on.
+static int maker_here(void) {
+    if (maker.state == ASLEEP) maker.state = SetEvent(maker.want) ? COMING : LOST;
+    if (maker.state == COMING) {
+        unsigned long what = WaitForMultipleObjects(2, maker.either, 0, 0);
+        if (what != 258 /* WAIT_TIMEOUT */) maker.state = what == 1 ? HERE : LOST;
+    }
+    return maker.state == HERE;
+}
+
 static void *ask_maker(const uint32_t *ops, size_t count, uint32_t mode) {
-    if (maker.lost || !ops || !count || count > MAKER_OPS) return NULL;
+    if (!maker_here() || !ops || !count || count > MAKER_OPS) return NULL;
     maker.note->mode = mode;
     maker.note->count = (uint32_t)count;
     for (size_t i = 0; i < count; ++i) maker.note->ops[i] = ops[i];
     maker.note->address = 0;
     // An answer that comes too late would be taken for the next one, so never ask again.
-    if (!SetEvent(maker.ask) || WaitForSingleObject(maker.answer, MAKER_WAIT_MS)) { maker.lost = 1; return NULL; }
+    if (!SetEvent(maker.ask) || WaitForMultipleObjects(2, maker.either, 0, MAKER_WAIT_MS) != 1) { maker.state = LOST; return NULL; }
     uint8_t *p = (uint8_t *)maker.note->address;
     if (p && maker.note->framed && !RtlAddFunctionTable(p + UNWIND, 1, (uint64_t)p)) { UnmapViewOfFile(p); return NULL; }
     return p;
@@ -1986,6 +1999,7 @@ int32_t bb_kernel_serve(void *page, void *shared, void *ask, void *answer) {
     if (!note || !map) return 0;
     void *const either[2] = { page, ask };
     unsigned made = 0;
+    if (!SetEvent(answer)) return 0;
     while (WaitForMultipleObjects(2, either, 0, (unsigned long)-1) == 1) {
         uint32_t ops[MAKER_OPS], count = note->count, mode = note->mode;
         uint64_t address = 0;
@@ -2013,17 +2027,21 @@ void *bb_kernel_build(const uint32_t *ops, size_t count, uint32_t mode) {
     return make_kernel(ops, count, mode);
 }
 
+// Whether a kernel was refused only because the maker is still starting.
+int32_t bb_kernel_coming(void) {
+#ifdef _WIN64
+    return maker.state == COMING;
+#else
+    return 0;
+#endif
+}
+
 // Fail closed before reserving a worker. Probe only the same private
 // W -> RX transition used below. There is no code and nothing is run.
 int32_t bb_kernel_permitted(void) {
     if (!bb_kernel_supported()) return 0;
 #ifdef _WIN64
-    if (maker.note) { // the smallest kernel there is, to see that one arrives
-        const uint32_t add = 1 << 16;
-        void *kernel = ask_maker(&add, 1, 0);
-        bb_kernel_free(kernel);
-        return kernel != NULL;
-    }
+    if (maker.note) return maker.state != LOST; // without starting it: most pages never have a hot loop
 #endif
     void *p = mmap(NULL, PAGE, PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (p == MAP_FAILED) return 0;
@@ -2049,6 +2067,7 @@ void bb_kernel_free(void *p) {
 #else
 int32_t bb_kernel_supported(void) { return 0; }
 int32_t bb_kernel_permitted(void) { return 0; }
+int32_t bb_kernel_coming(void) { return 0; }
 void *bb_kernel_build(const uint32_t *ops, size_t count, uint32_t mode) { return NULL; }
 int32_t bb_kernel_run(void *p, uint64_t *data, size_t size, uint32_t n, uint32_t offset) { return 0; }
 void bb_kernel_free(void *p) { }

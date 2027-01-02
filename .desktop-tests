@@ -2,6 +2,10 @@ pkg/engine/web/long_script_tests.blood
 pkg/engine/web/input_mouse_tests.blood
 pkg/engine/js/pressure_tests.blood
 pkg/engine/web/scroll_parts_tests.blood
+pkg/media
+pkg/engine/web/html_media_play_tests.blood
+pkg/engine/web/html_media_types_tests.blood
+pkg/engine/web/html_media_source_tests.blood
 pkg/engine/web/kept_tests.blood
 pkg/engine/web/win_popup_tests.blood
 pkg/paint/marks.blood
