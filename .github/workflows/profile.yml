@@ -1,14 +1,17 @@
 # What a build gains that is optimized for what the engine does on our training pages (apps/desktop/profile.sh),
 # on top of link-time optimization.
+# The engine measured is an earlier one, the last that opens the local pages of the comparison: locked ones refuse.
 # Publishes nothing.
 name: Profile-guided build
 on:
   workflow_dispatch:
   push:
     branches: [work/jit]
-    paths: ['.github/workflows/profile.yml', 'apps/desktop/profile.sh']
+    paths: ['.github/workflows/profile.yml', 'apps/desktop/profile.sh', 'apps/desktop/train.mjs']
 permissions:
   contents: read
+env:
+  ENGINE: 23a4d717c76a6e2f506cafa10bab72942271c8bd
 concurrency:
   group: profile-${{ github.ref }}
   cancel-in-progress: true
@@ -20,6 +23,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Take the engine to measure
+        run: |
+          git fetch -q --depth 1 origin "$ENGINE"
+          git rm -rq pkg
+          git checkout -q "$ENGINE" -- pkg workspace.blood
       - name: Install the pinned Blood and a linker for Windows
         run: |
           sudo apt-get update -qq
@@ -40,8 +48,6 @@ jobs:
           time apps/desktop/leave-room.sh blood build pagehost.main --emit-ir -o "$RUNNER_TEMP/ir"
       - name: Watch it on the training pages
         run: |
-          python3 bench/js/run.py --fetch --no-build -n 1 > /dev/null 2>&1 || true # for the pinned scripts
-          ls bench/js/fixtures
           time apps/desktop/profile.sh "$RUNNER_TEMP/ir" out/engine.profdata
           llvm-profdata-18 show --topn=30 out/engine.profdata
           llvm-profdata-18 show --all-functions out/engine.profdata | sed -n 's/^  \(blood.*\):$/\1/p' | sort > out/names.txt
@@ -62,6 +68,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Take the engine to measure
+        run: |
+          git fetch -q --depth 1 origin "$ENGINE"
+          git rm -rq pkg
+          git checkout -q "$ENGINE" -- pkg workspace.blood
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: profile
@@ -120,3 +131,23 @@ jobs:
           python bench/js/run.py --no-build -n 3 > cold-new.tsv || true
           cat cold-old.tsv cold-new.tsv
           python bench/js/tiergap/solo.py --bench out/jsbench.exe --old out/lto.exe --out tiergap.json
+  pages:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: 1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pagehost-profile
+          path: out
+      - run: |
+          BB_LAB="$PWD/lab" node tests/corpus/generate.mjs | head -1
+          python apps/desktop/compare-builds.py out/pagehost.exe out/pagehost-profile.exe lab/corpus/gen

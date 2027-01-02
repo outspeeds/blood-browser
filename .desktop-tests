@@ -30,3 +30,6 @@ pkg/paint/decoded.blood
 pkg/engine/web/css_sheets_perf_tests.blood
 pkg/engine/web/sheet_sync_tests.blood
 pkg/engine/web/shield_tests.blood
+pkg/engine/js/pack.blood
+pkg/engine/js/string_tests.blood
+pkg/engine/web/worker_tests.blood
