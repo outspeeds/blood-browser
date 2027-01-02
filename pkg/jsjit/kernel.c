@@ -2037,6 +2037,7 @@ int32_t bb_kernel_run(void *p, uint64_t *data, size_t size, uint32_t n, uint32_t
     return ((int32_t (__attribute__((sysv_abi)) *)(uint64_t *, uint64_t *, uint32_t))p)(data, data + HEADER + offset, n);
 }
 
+// Only the thread that runs kernels may free one: nothing here waits for a kernel that is still running.
 void bb_kernel_free(void *p) {
     if (!p) return;
 #ifdef _WIN64

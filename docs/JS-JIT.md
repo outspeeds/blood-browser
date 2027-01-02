@@ -244,8 +244,9 @@ with checks for undefined behavior; they found one read outside an array, now fi
 - A mistake in the compiler, which reads what a taken-over page wrote. It is small (80 words in, one page out) and the
   maker is locked too. Somebody who takes over both can run any code in the page's process, still inside its lock.
 - Numbers from a script stand in the code. The maker refuses those of more than one byte, which leaves loops with larger
-  ones to the interpreter until such numbers are hidden.
-- A kernel must not be freed while it runs. One thread does both today.
+  ones to the interpreter until such numbers are hidden. In a run over random kernels, which a time limit cut short,
+  changing one operation gave no four bytes in a row more than 163 different values, so at most one byte is free.
+- A kernel must not be freed while it runs. One thread has to do both.
 
 **What it brings.** Only what kernels bring: loops over integers and simple callbacks over arrays. Ordinary code, which
 fills Speedometer and most of Octane, needs the next tier (`JS-NEXT-TIER.md`), and that one works on the page's heap.
