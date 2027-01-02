@@ -1,0 +1,32 @@
+namespace web
+
+test "formatting commands change an editable element, and undo takes each back in one step" {
+    let p = input_page("<div id=x contenteditable>ab cd</div>")?
+    defer p.close()
+    let _ = p.evaluate("""
+    var x=document.querySelector('#x'),log='';x.addEventListener('input',e=>log+=e.inputType+' ');
+    function pick(a,b){x.focus();getSelection().setBaseAndExtent(x.firstChild,a,x.firstChild,b)}
+    """)?
+    assert p.evaluate("pick(3,5);document.execCommand('bold');x.innerHTML")? == "\"ab <b>cd</b>\""
+    assert p.evaluate("document.queryCommandState('bold')")? == "true"
+    assert p.evaluate("document.execCommand('undo');x.innerHTML")? == "\"ab cd\""
+    assert p.evaluate("pick(3,5);document.execCommand('createLink',false,'http://a.test/');x.innerHTML")? == "\"ab <a href=\\\"http://a.test/\\\">cd</a>\""
+    assert p.evaluate("x.innerHTML='ab';pick(2,2);document.execCommand('insertUnorderedList');x.innerHTML")? == "\"<ul><li>ab</li></ul>\""
+    assert p.evaluate("log")? == "\"formatBold historyUndo insertLink insertUnorderedList \""
+}
+
+test "Ctrl+B is about what is typed next, unless the page takes the key" {
+    let p = input_page("<div id=x contenteditable>a</div>")?
+    defer p.close()
+    let _ = p.evaluate("var x=document.querySelector('#x');x.focus();getSelection().collapse(x.firstChild,1)")?
+    p.press("Control+b")?
+    assert p.evaluate("document.queryCommandState('bold')")? == "true"
+    p.press("c")?
+    p.press("Control+b")?
+    p.press("d")?
+    assert p.evaluate("x.innerHTML")? == "\"a<b>c</b>d\""
+    let _ = p.evaluate("x.onkeydown=e=>{if(e.ctrlKey)e.preventDefault()}")?
+    p.press("Control+b")?
+    p.press("e")?
+    assert p.evaluate("x.innerHTML")? == "\"a<b>c</b>de\""
+}

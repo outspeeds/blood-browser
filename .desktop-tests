@@ -1,3 +1,4 @@
+pkg/engine/web/edit_format_tests.blood
 pkg/engine/web/input_files_tests.blood
 pkg/css/invalidate_tests.blood
 pkg/css/restyle_fuzz_tests.blood
