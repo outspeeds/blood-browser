@@ -10,9 +10,12 @@ pub const MEDIA: u32 = 80
 /// A bit of the flags of other answers.
 pub const ASKS: u32 = 64
 
+/// What `sight` gives for a page without players.
+priv const NOTHING: u64 = 14_695_981_039_346_656_037
+
 /// What the window knows about the players.
 pub struct Players {
-    seen: u64 = 0
+    seen: u64 = NOTHING
     places: Vec<web.MediaPlace> = []
     asks: bool = false
     fills: bool = false
@@ -28,7 +31,7 @@ fn Players.turn(mut v: Players, mut p: web.Page) {
 
 /// Changes with everything the window draws but the time, which it counts on by itself while a player plays.
 priv fn sight(places: Vec<web.MediaPlace>) -> u64 {
-    let h: u64 = 14_695_981_039_346_656_037
+    let h: u64 = NOTHING
     for x in places {
         let still: f32 = if x.paused { x.time } else { 0.0 }
         for v in [x.at.x.to_bits(), x.at.y.to_bits(), x.at.w.to_bits(), x.at.h.to_bits(), x.player, marks(x), still.to_bits(), x.length.to_bits(), x.volume.to_bits()] {

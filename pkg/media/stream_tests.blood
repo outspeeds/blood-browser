@@ -32,3 +32,37 @@ test "what isn't a stream is refused" {
         s.append(file)
     }
 }
+
+test "times far beyond anything stay numbers" {
+    for ticks in [1i64 << 61, 0 - (1i64 << 61), 1i64 << 47] { for scale in [0u32, 1, 2, 90_000, 0xffffffff] { assert micro(ticks, scale) <= FAR_US && micro(ticks, scale) >= 0 - FAR_US } }
+    assert micro_length(0xffffffff, 1) == 0xffffffff && micro(90_000, 90_000) == 1_000_000 && micro(-45_000, 90_000) == -500_000
+}
+
+test "fragments in sequence, cut anywhere, follow each other" {
+    let file = fragments()
+    for step in [1_000_000u64, 50, 7] {
+        let s = Stream.new()
+        s.sequence = true
+        for _ in 0..2 {
+            let at: u64 = 0
+            while at < file.len() { let to = std.num.min(at + step, file.len()); s.append(file[at..to]); at = to }
+        }
+        assert s.lanes[0].units.len() == 8 && s.lanes[0].ranges() == [(0, 320_000)]
+    }
+}
+
+test "a box between moof and mdat that comes in parts is passed over" {
+    let file = fragments()
+    let whole = Stream.new()
+    whole.append(file)
+    // The first mdat: put a box of 20 bytes in front, which moves the samples. They are then not where the moof says, but
+    // none may be lost from the fragment after it.
+    let at: u64 = 0
+    while at + 4 < file.len() && be(file, at, 4) != 0x6d646174 { at += 1 }
+    let b = file[..at - 4].to_vec()
+    b.push_bytes([0u8, 0, 0, 20, 0x66, 0x72, 0x65, 0x65, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+    b.push_bytes(file[at - 4..])
+    let s = Stream.new()
+    for k in 0..b.len() { s.append(b[k..k + 1]) }
+    assert !s.broken && s.lanes[0].units.len() == 4 && s.lanes[0].units[3].data == whole.lanes[0].units[3].data
+}
