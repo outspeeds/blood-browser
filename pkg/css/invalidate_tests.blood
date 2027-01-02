@@ -562,6 +562,7 @@ test "hovering and typing leave alone what only the focus changes" {
     d.set_attr(field,base.atom.TYPE,"checkbox")
     let cell = d.create_element("i")
     d.append(d.root,x)
+    d.set_attr(x,base.atom.CLASS,"a")
     d.append(x,field)
     d.append(x,cell)
     let e = Engine.new(Media {})
@@ -579,10 +580,15 @@ test "hovering and typing leave alone what only the focus changes" {
     d.note_state(field,true,dom.SEES_FOCUS)
     e.restyle(mut d,mut st)
     assert computed_text(st,cell,.None,"width") == "5px" && computed_text(st,cell,.None,"order") == "0"
+    assert computed_text(st,cell,.None,"height") == "6px"
     d.nodes[field.ix].flags |= dom.F_CHECKED | dom.F_CHECKED_DIRTY
     d.note_state(field,false,dom.SEES_REST)
     e.restyle(mut d,mut st)
     assert computed_text(st,cell,.None,"width") == "5px" && computed_text(st,cell,.None,"order") == "7"
+    d.nodes[field.ix].flags &= ~dom.F_FOCUS
+    d.note_state(field,true,dom.SEES_FOCUS)
+    e.restyle(mut d,mut st)
+    assert computed_text(st,cell,.None,"height") == "auto"
 }
 
 test "a text change before it does not hide from the slots that a child of the host came or went" {

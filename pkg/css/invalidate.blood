@@ -378,7 +378,7 @@ priv fn watch_structure(mut all:Vec<Watch>, s:Selector, outer:u32, subjects:[u32
         let subject = key_of(c)
         if subject == 0 && s.parts.len() == 1 { subject = outer }
         for t in c.tests {
-            if t.k == kw.FOCUS_WITHIN { add_watch(mut all,Watch { subject,itself,subjects:subjects.to_vec(),names:[hash_lower(STATE)] }) }
+            if t.k == kw.FOCUS_WITHIN { add_watch(mut all,Watch { subject,itself,subjects:subjects.to_vec(),names:[hash_lower(FOCUSES)] }) }
             for sub in t.sub.items {
                 if t.k != kw.HAS { watch_structure(mut all,sub,subject,subjects,itself && sub.parts.len() == 1); continue }
                 let w = Watch { subject,itself,subjects:subjects.to_vec(),side:sub.parts.len() < 2 || sub.parts[1].comb is '+' | '~' }

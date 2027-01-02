@@ -157,7 +157,7 @@ priv fn note_changes(mut h:Host) {
             .Text { target,.. } => { if d.is_connected(target) { out.push(layout.Touched { node:target,at:target }) } }
             // The text of a field, a mark in a box, or a whole new shadow tree.
             .State { target,looks,sees } => {
-                if looks || typed_only(d,target,sees) || !d.is_connected(target) { continue }
+                if looks || typed_only(h,target,sees) || !d.is_connected(target) { continue }
                 out.push(layout.Touched { node:target,at:target })
             }
             .Children { target,added,removed,.. } => {
@@ -175,9 +175,10 @@ priv fn note_changes(mut h:Host) {
 }
 
 /// What was typed into a text field, or whether that is valid. The size of a field comes from its attributes
-/// and its styles, so no box can come out different.
-priv fn typed_only(d:dom.Document,n:base.NodeId,sees:u8) -> bool {
-    sees == dom.SEES_REST && d.at(n).shadow.is_none() && focus_text_control(d,n)
+/// and its styles, so no box can come out different. One that was scrolled may have less to scroll now, which
+/// a layout sees to.
+priv fn typed_only(h:Host,n:base.NodeId,sees:u8) -> bool {
+    sees == dom.SEES_REST && h.doc.at(n).shadow.is_none() && focus_text_control(h.doc,n) && !h.cssom.scrolls.contains((h.at,n.ix))
 }
 
 priv fn style_attribute(d:dom.Document,n:base.NodeId,name:base.Atom) -> bool {
@@ -214,7 +215,8 @@ priv fn trace_journal(mut h:Host,version:u64) {
 
 /// The journal has no more than hovering, focus and attributes that layout never reads, besides what the styles say, and nodes
 /// outside the document.
-priv fn no_layout_input(d:dom.Document) -> bool {
+priv fn no_layout_input(h:Host) -> bool {
+    let d = h.doc
     for change in d.changes {
         match change {
             .Attr { target,name,ns,.. } => {
@@ -226,7 +228,7 @@ priv fn no_layout_input(d:dom.Document) -> bool {
             }
             .Children { target,.. } => if d.is_connected(target) { return false }
             .Text { target,.. } => if d.is_connected(target) { return false }
-            .State { target,looks,sees } => if !looks && !typed_only(d,target,sees) && d.is_connected(target) { return false }
+            .State { target,looks,sees } => if !looks && !typed_only(h,target,sees) && d.is_connected(target) { return false }
         }
     }
     true

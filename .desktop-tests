@@ -36,3 +36,4 @@ pkg/paint
 pkg/engine/web/batch_tests.blood
 pkg/raster
 pkg/engine/web/changed_tests.blood
+pkg/engine/web/focus_scroll_tests.blood
