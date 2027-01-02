@@ -9,7 +9,7 @@ namespace paint
 struct Aside { at: u64, what: u64, area: base.Rect, reach: f32 }
 
 /// Notes a number that the next command's look depends on.
-priv fn Device.note(mut c: Device, what: u64) {
+fn Device.note(mut c: Device, what: u64) {
     if c.watch { c.asides.push(Aside { at: c.ops.len(), what, area: EMPTY, reach: -1.0 }) }
 }
 
