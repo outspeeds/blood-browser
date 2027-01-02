@@ -52,7 +52,15 @@ priv fn put_request(mut b: std.bytes.Bytes, r: Request) {
     b.push_u32_le(r.chain.hops)
     put_u64(mut b, r.chain.end_ns)
     for n in [number_of(RELS, r.chain.rel), number_of(PRIORITIES, r.priority), number_of(DESTS, r.dest), number_of(MODES, r.mode), number_of(CREDENTIALS, r.credentials), number_of(REDIRECTS, r.redirect), number_of(CACHES, r.cache)] { b.push_byte(n) }
-    for s in [r.url, r.method, r.referrer, r.referer_source, r.fragment, r.referer_policy, r.top, r.form_action, r.form_origin] { put_text(mut b, s) }
+    put_text(mut b, r.url)
+    put_text(mut b, r.method)
+    put_text(mut b, r.referrer)
+    put_text(mut b, r.referer_source)
+    put_text(mut b, r.fragment)
+    put_text(mut b, r.referer_policy)
+    put_text(mut b, r.top)
+    put_text(mut b, r.form_action)
+    put_text(mut b, r.form_origin)
     put_headers(mut b, r.headers)
     put_headers(mut b, r.byte_fields)
     put_texts(mut b, r.above)
@@ -66,7 +74,13 @@ priv fn put_request(mut b: std.bytes.Bytes, r: Request) {
 priv fn put_cookies(mut b: std.bytes.Bytes, all: Vec<Cookie>) {
     b.push_u32_le(all.len().to_u32())
     for c in all {
-        for s in [c.partition, c.source_scheme, c.name, c.value, c.domain, c.path, c.same_site] { put_text(mut b, s) }
+        put_text(mut b, c.partition)
+        put_text(mut b, c.source_scheme)
+        put_text(mut b, c.name)
+        put_text(mut b, c.value)
+        put_text(mut b, c.domain)
+        put_text(mut b, c.path)
+        put_text(mut b, c.same_site)
         for on in [c.cross_site_ancestor, c.host_only, c.secure, c.http_only, c.expires is .Some(_)] { put_flag(mut b, on) }
         put_i64(mut b, c.expires ?? 0)
     }
@@ -109,7 +123,9 @@ pub fn put_cmd(mut b: std.bytes.Bytes, c: Cmd) -> bool {
         .Cancel(id) => at = open_line(mut b, 3, id)
         .Cookie { id, url, set, top, above } => {
             at = open_line(mut b, 4, id)
-            for s in [url, set, top] { put_text(mut b, s) }
+            put_text(mut b, url)
+            put_text(mut b, set)
+            put_text(mut b, top)
             put_texts(mut b, above)
         }
         .WatchCookies => at = open_line(mut b, 5, NO_ID)
@@ -147,7 +163,9 @@ pub fn put_event(mut b: std.bytes.Bytes, e: Event) -> bool {
         .Head { id, head } => {
             at = open_line(mut b, 1, id)
             b.push_u32_le(head.status.to_u32())
-            for s in [head.status_text, head.url, head.protocol] { put_text(mut b, s) }
+            put_text(mut b, head.status_text)
+            put_text(mut b, head.url)
+            put_text(mut b, head.protocol)
             for on in [head.redirected, head.opaque, head.corp_blocked, head.cors, head.cookies, head.navigation_referrer is .Some(_)] { put_flag(mut b, on) }
             put_text(mut b, head.navigation_referrer ?? "")
             put_headers(mut b, head.headers)

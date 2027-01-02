@@ -26,12 +26,12 @@ fn hear(read: (mut [u8]) -> bool, to: std.sync.Sink<net.Event>) {
 fn hear_all(read: (mut [u8]) -> bool, to: std.sync.Sink<net.Event>) {
     let head: Vec<u8> = Vec.filled(4, 0)
     loop {
-        if !read(head.view_of_mut()) { return }
+        if !read(mut head.view_of_mut()) { return }
         let n = net.line_length(head.view_of()) ?? return
         let all: Vec<u8> = Vec.filled(n, 0)
-        if !read(all.view_of_mut()) { return }
+        if !read(mut all.view_of_mut()) { return }
         let e = net.take_event(all.view_of()) ?? return
-        if (try to.send(move e)) is .Err(_) { return }
+        if to.send(move e) is .Err(_) { return }
     }
 }
 
@@ -70,10 +70,10 @@ fn ask(cmds: std.sync.Channel<net.Cmd>, write: ([u8]) -> bool, to: std.sync.Sink
 /// Runs `body` with a handle whose network is at the other end of `read` and `write`. Nothing if it isn't there.
 pub fn near_page<R>(read: (mut [u8]) -> bool, write: ([u8]) -> bool, body: (move net.Handle) -> R) -> Option<R> needs { std.tasks.Tasks } {
     let first: Vec<u8> = Vec.filled(FIRST, 0)
-    if !read(first.view_of_mut()) { return .None }
+    if !read(mut first.view_of_mut()) { return .None }
     let seed: [u8; 32] = [0u8; 32]
     for i in 0..32u64 { seed[i] = first[9 + i] }
-    let b = net.Boot { offline: first[8] != 0, waker: .None, epoch_ms: std.f64.from_bits(std.bytes.load_u64_le(first.view_of(), 0)), epoch_ns: std.perf.now_ns(), seed }
+    let b = net.Boot.far(first[8] != 0, std.f64.from_bits(std.bytes.load_u64_le(first.view_of(), 0)), seed)
     let cmds: std.sync.Channel<net.Cmd> = std.sync.Channel.unbounded()
     let evs: std.sync.Channel<net.Event> = std.sync.Channel.unbounded()
     let to = evs.sink()
@@ -133,7 +133,7 @@ fn refused(c: net.Cmd, known: Map<str, bool>) -> Option<net.Event> {
 /// Serves the page at the other end with the network behind `h`, until the page is gone or says something senseless.
 pub fn beside_network(move h: net.Handle, read: (mut [u8]) -> bool, write: ([u8]) -> bool) needs { std.tasks.Tasks } {
     let there = write(first_words(h).view_of())
-    let net.Handle { tx, rx, waker, .. } = move h
+    let (tx, rx, waker) = net.Handle.ends(move h)
     let fonts: std.sync.Channel<str> = std.sync.Channel.unbounded()
     let found = fonts.sink()
     let back = rx.sink()
@@ -141,10 +141,10 @@ pub fn beside_network(move h: net.Handle, read: (mut [u8]) -> bool, write: ([u8]
     scope {
         let telling = fork { tell(rx, write, found) }
         let head: Vec<u8> = Vec.filled(4, 0)
-        while there && read(head.view_of_mut()) {
+        while there && read(mut head.view_of_mut()) {
             let n = net.line_length(head.view_of()) ?? break
             let all: Vec<u8> = Vec.filled(n, 0)
-            if !read(all.view_of_mut()) { break }
+            if !read(mut all.view_of_mut()) { break }
             let c = net.take_cmd(all.view_of()) ?? break
             if c is .Quit { break }
             while move fonts.try_recv() is .Ok(path) { known.insert(move path, true) }
@@ -175,7 +175,7 @@ priv fn reader(from: std.sync.Channel<u8>, mut into: [u8]) -> bool {
     true
 }
 priv fn writer(to: std.sync.Sink<u8>, data: [u8]) -> bool {
-    for x in data { if (try to.send(x)) is .Err(_) { return false } }
+    for x in data { if to.send(x) is .Err(_) { return false } }
     true
 }
 
@@ -185,10 +185,10 @@ priv fn echo(cmds: std.sync.Channel<net.Cmd>, to: std.sync.Sink<net.Event>) {
         match c {
             .Start { id, req } => {
                 let _ = to.send(.Head { id, head: net.Head { status: 200, status_text: "OK", url: req.url.clone(), redirected: false, headers: [], protocol: "h2" } })
-                let _ = to.send(.Done { id, bytes: std.bytes.of_str(req.url).to_vec() })
+                let _ = to.send(.Done { id, bytes: std.bytes.of_str(req.url) })
             }
             .ListFonts(id) => { let _ = to.send(.Fonts { id, files: [net.FontFile { path: "a.ttf", size: 1, mtime: 0 }] }) }
-            .ReadFile { id, path, .. } => { let _ = to.send(.Done { id, bytes: std.bytes.of_str(path).to_vec() }) }
+            .ReadFile { id, path, .. } => { let _ = to.send(.Done { id, bytes: std.bytes.of_str(path) }) }
             .Quit => return
             _ => {}
         }
@@ -205,18 +205,17 @@ test "a page talks to a network in another process as to its own" {
         let evs: std.sync.Channel<net.Event> = std.sync.Channel.unbounded()
         let out = evs.sink()
         let seed: [u8; 32] = [7u8; 32]
-        let h = net.Handle.make(cmds.sink(), move evs, net.Boot { offline: false, waker: .None, epoch_ms: 1000.0, epoch_ns: std.perf.now_ns(), seed })
+        let h = net.Handle.make(cmds.sink(), move evs, net.Boot.far(false, 1000.0, seed))
         scope {
             let far = fork { echo(cmds, out) }
-            let beside = fork { beside_network(move h, { mut b => reader(up, mut b) }, { b => writer(downs, b) }); std.sync.Channel.close(down) }
-            let got = near_page({ mut b => reader(down, mut b) }, { b => writer(ups, b) }, { move io =>
+            let page = fork { near_page({ mut b => reader(down, mut b) }, { b => writer(ups, b) }, { move io =>
                 let fine = io.seed == seed && !io.offline && io.now_ms() >= 1000.0
                 for n in 0..50u64 {
                     let id = io.start(net.Request { url: "https://a.test/$n" })
                     let head = io.next(5_000_000_000)
                     let done = io.next(5_000_000_000)
                     fine = fine && head is .Some(.Head { id: a, .. }) && a == id
-                    fine = fine && done is .Some(.Done { id: b, bytes }) && b == id && bytes == std.bytes.of_str("https://a.test/$n").to_vec()
+                    fine = fine && done is .Some(.Done { id: b, bytes }) && b == id && bytes == std.bytes.of_str("https://a.test/$n")
                 }
                 // It may read a font of the list, and nothing else.
                 io.send(.ReadFile { id: net.ReqId { raw: 900 }, path: "a.ttf" })
@@ -229,9 +228,10 @@ test "a page talks to a network in another process as to its own" {
                 fine = fine && io.next(5_000_000_000) is .Some(.Failed { id, .. }) && id.raw == 903
                 io.close()
                 fine
-            })
-            assert got == .Some(true)
-            std.tasks.Task.join_ok(move beside)
+            }) }
+            beside_network(move h, { mut b => reader(up, mut b) }, { b => writer(downs, b) })
+            std.sync.Channel.close(down)
+            assert std.tasks.Task.join_ok(move page) == .Some(true)
             std.tasks.Task.join_ok(move far)
         }
         out.release()

@@ -94,10 +94,11 @@ test "nothing that is cut, longer or changed stops the reader" {
         // Any byte can be anything. It must be read or refused, without a stop and without much memory.
         for i in 4..b.len() {
             for v in [0u8, 1, 127, 128, 255] {
-                let odd = b.clone()
-                odd.slice_mut(i, i + 1)[0] = v
-                let _ = take_cmd(odd.view_range(4, odd.len()))
-                let _ = take_event(odd.view_range(4, odd.len()))
+                let odd: Vec<u8> = []
+                odd.push_bytes(b.view_of())
+                odd[i] = v
+                let _ = take_cmd(odd[4..])
+                let _ = take_event(odd[4..])
             }
         }
     }
