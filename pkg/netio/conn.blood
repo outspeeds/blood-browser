@@ -22,7 +22,9 @@ priv enum Via { Direct, Plain, Tunnel, Socks, SocksNames }
 priv enum Reading { Head, Body }
 
 /// How long an unused connection is kept.
-priv const IDLE_NS: u64 = 60_000_000_000
+priv const IDLE_NS: u64 = 300_000_000_000
+/// And one that has carried nothing yet. Both as in Chrome.
+priv const UNUSED_NS: u64 = 60_000_000_000
 /// Between the starts of two dials (RFC 8305 §5).
 priv const STAGGER_NS: u64 = 250_000_000
 /// More than this left of a body nobody wants, and the connection is closed instead.

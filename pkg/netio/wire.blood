@@ -11,7 +11,7 @@ pub fn Io.conn_ready(mut io: Io, ci: u32) needs { std.sys.Net, std.sys.Poll, std
     let c = ci.to_u64()
     io.conns[c].ready_ns = io.now
     io.conns[c].stage = .Ready
-    io.conns[c].deadline_ns = io.now + IDLE_NS
+    io.conns[c].deadline_ns = io.now + UNUSED_NS
     if io.conns[c].ws != NONE { io.ws_connected(ci); return }
     let g = io.conns[c].group
     if !io.conns[c].inner.is_empty() && io.conns[c].inner[0].alpn == "h2" {
