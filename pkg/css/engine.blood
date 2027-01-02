@@ -295,6 +295,76 @@ pub fn Engine.append_rules(mut e: Engine, cascade_index: u32, move new_rules: Ve
     e.sheets_only = true
 }
 
+/// The author sheets that are indexed, in order: the edition of each and the tree it is for.
+pub fn Engine.installed(e: Engine) -> Vec<(u64, u32)> { [(o.edition, o.tree.ix) for o in e.outlines] }
+
+/// The place among the author sheets of the one that holds the rules of this edition.
+pub fn Engine.holder_of(e: Engine, edition: u64) -> Option<u32> {
+    for i in 0..e.outlines.len() {
+        if e.outlines[i].edition == edition && e.sheets[e.author_start.to_u64()+i].same == OWN_RULES { return .Some(i.to_u32()) }
+    }
+    .None
+}
+
+/// Whether `append_sheet` can take a sheet: it says nothing that holds beyond the elements it matches, but for animations.
+pub fn Sheet.is_appendable(sh: Sheet) -> bool {
+    if !sh.layers.is_empty() { return false }
+    for at in sh.at_rules { if !(at.name is "keyframes" | "-webkit-keyframes" | "media" | "supports" | "container") || at.layer_name != "" { return false } }
+    for rule in sh.rules { if rule.layer_name != "" { return false } }
+    true
+}
+
+/// Index one more author sheet, after all the others, without indexing those again: a component with a shadow tree
+/// of its own brings one each time. For a tree that has no later ones, when `can_append_rules` says so. Its place.
+pub fn Engine.append_sheet(mut e: Engine, move sh: Sheet) -> u32 {
+    let i = e.sheets.len().to_u32()
+    e.sheets.push(move sh)
+    let from = holder(e.sheets,i,e.author_start)
+    let o = outline(e.sheets[i],e.sheets[from])
+    note_outline(mut e,o)
+    if o.edition == 0 { e.nameless += 1 }
+    e.print_names.push(if o.edition == 0 { NAMELESS + e.nameless } else { NAMED + o.edition })
+    e.outlines.push(move o)
+    let queries: Map<str, bool> = Map.new()
+    let features: Map<str, bool> = Map.new()
+    let held = e.sheets[from]
+    for at in held.at_rules { if at.name is "keyframes" | "-webkit-keyframes" { e.has_keyframes = true; e.frames.clear() } }
+    for j in 0..held.rules.len() {
+        let rule = held.rules[j]
+        let active = true
+        for cond in rule.conditions {
+            if cond.0 == "media" && !query_active(mut queries, e.media, cond.1, false) { active = false; break }
+            if cond.0 == "supports" && !query_active(mut features, e.media, cond.1, true) { active = false; break }
+        }
+        if active { index_rule(mut e, rule, 2, i, j.to_u32(), j.to_u32(), std.u32.MAX) }
+    }
+    e.dirty = true
+    e.sheets_only = true
+    i - e.author_start
+}
+
+
+/// Adds simple rules to the last user sheet. Only what they match is styled again. False if that can't be
+/// done now: then `set_user_sheets` has to install the whole sheet.
+pub fn Engine.append_user_rules(mut e: Engine, move rules: Vec<Rule>, mode: dom.Quirks) -> bool {
+    if e.author_start < 2 || !e.can_append_rules(mode) { return false }
+    let sheet = e.author_start - 1
+    if e.sheets[sheet].same != OWN_RULES { return false }
+    for rule in rules { if !rule.conditions.is_empty() || !rule.layer_name.is_empty() { return false } }
+    for rule in move rules {
+        let at = e.sheets[sheet].rules.len().to_u32()
+        index_rule(mut e, rule, 1, sheet, at, at, std.u32.MAX)
+        note_user_rule(mut e, rule)
+        e.sheets[sheet].rules.push(move rule)
+    }
+    e.dirty = true
+    e.sheets_only = true
+    true
+}
+
+/// Whether rules were added that no element has been styled with yet.
+pub fn Engine.rules_wait(e: Engine) -> bool { e.dirty && e.sheets_only && !e.sheets_new }
+
 /// User preference sheets sit between UA and author for normal declarations.
 /// Importance reverses those origins. Replacing one group preserves the others.
 pub fn Engine.set_user_sheets(mut e: Engine, move sheets: Vec<Sheet>) {
@@ -540,7 +610,7 @@ priv fn collect(e: Engine, d: dom.Document, n: base.NodeId, refs: [Ref], tree: b
         let candidate = refs[i]
         if candidate.direct {
             let sh = e.sheets[candidate.hit.r.sheet]
-            if candidate.hit.r.origin == 0 || sh.tree == tree || (sh.tree.is_none() && tree == d.root) { hits.push(candidate.hit) }
+            if candidate.hit.r.origin < 2 || sh.tree == tree || (sh.tree.is_none() && tree == d.root) { hits.push(candidate.hit) }
             continue
         }
         if !candidate.projected && ((candidate.root_only && !root) || (candidate.host && !host) || candidate.state & flags != candidate.state) { continue }
@@ -559,7 +629,8 @@ priv fn collect(e: Engine, d: dom.Document, n: base.NodeId, refs: [Ref], tree: b
         let sheet = e.sheets[r.sheet]
         let origin = if sheet.tree.is_some() { sheet.tree } else { d.root }
         let encapsulation:u8 = LOCAL_TREE
-        if !candidate.projected && r.origin != 0 {
+        // Only the page's own sheets belong to one tree. The browser's and the user's count in all of them.
+        if !candidate.projected && r.origin > 1 {
             if origin != tree {
                 if d.at(n).shadow != origin { continue }
                 if !host_test(sel.parts[sel.parts.len()-1]) && (rule.scopes.is_empty() || !sel.anchored) { continue }

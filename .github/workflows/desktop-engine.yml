@@ -15,9 +15,6 @@ jobs:
   # Mistakes show here minutes before the build is done. Name tests to run in .desktop-tests, one filter a line.
   check:
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      actions: read # To fetch the store of the desktop branch.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -26,82 +23,22 @@ jobs:
       - name: Install the pinned Blood
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld gcc-mingw-w64-x86-64 zstd
+          sudo apt-get install -y -qq clang lld
           packaging/ci/provision-compiler-memory.sh
           version=$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood)
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood-install.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
           echo "56f2d69efbca86a911f67daf073b426152a68a7cae29757f5aa83f20b8008a10  $RUNNER_TEMP/blood-install.sh" | sha256sum -c -
           sh "$RUNNER_TEMP/blood-install.sh" --version "$version"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - name: Compile the C files
-        run: apps/desktop/compile-c.sh
-      # What the compiler learned in this branch's last check, so that only changed code is checked again. GitHub keeps
-      # one branch's caches from the others, and the build job doesn't use them.
-      - name: Fetch the last check's store
-        id: store
-        uses: actions/cache/restore@v6
-        with:
-          path: .blood/store-main
-          key: check-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: check-${{ github.ref_name }}-
-      - name: Or begin with the desktop branch's
-        if: ${{ !steps.store.outputs.cache-matched-key }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=check-store&per_page=50" \
-            --jq '[.artifacts[] | select(.workflow_run.head_branch == "desktop" and (.expired | not))][0].workflow_run.id // empty') || true
-          [ -n "$run" ] || { echo 'No store yet: this check starts from nothing.'; exit 0; }
-          gh run download "$run" -R "$GITHUB_REPOSITORY" -n check-store -D "$RUNNER_TEMP/store" &&
-            tar --zstd -xf "$RUNNER_TEMP/store/store.tar.zst" || { echo 'Could not fetch it.'; rm -rf .blood/store-main; }
       - name: Check
         run: |
           blood pkg fetch
           apps/desktop/leave-room.sh blood check pagehost.main --all-errors --format=compact
       - name: Test
         run: |
-          [ ! -f .desktop-tests ] || mapfile -t filters < .desktop-tests
-          failed=()
-          for t in pkg/pagehost "${filters[@]}"; do
-            t=${t%$'\r'}
-            [ -z "$t" ] || blood test "$t" < /dev/null || failed+=("$t")
-          done
-          if [ ${#failed[@]} -gt 0 ]; then
-            printf '::error::Tests failed: %s\n' "${failed[@]}"
-            exit 1
-          fi
-      - name: Keep the store
-        if: ${{ !cancelled() && hashFiles('.blood/store-main/**') != '' }}
-        uses: actions/cache/save@v6
-        with:
-          path: .blood/store-main
-          key: ${{ steps.store.outputs.cache-primary-key }}
-      - name: Pack the store for new branches
-        if: github.ref_name == 'desktop'
-        run: tar --zstd -cf "$RUNNER_TEMP/store.tar.zst" .blood/store-main
-      - uses: actions/upload-artifact@v7
-        if: github.ref_name == 'desktop'
-        with:
-          name: check-store
-          path: ${{ runner.temp }}/store.tar.zst
-          retention-days: 7
-          compression-level: 0
-  # One store a branch fits in GitHub's 10 GB. This job alone may delete caches, and runs none of the branch's code.
-  tidy:
-    needs: check
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - name: Delete this branch's older stores
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          gh cache list --ref "$GITHUB_REF" --key "check-$GITHUB_REF_NAME-" --sort created_at --order desc --limit 100 \
-            --json id --jq '.[1:][].id' | while read -r id; do gh cache delete "$id" || true; done
+          # All at once: every call compiles the engine again.
+          touch .desktop-tests
+          tr -d '\r' < .desktop-tests | xargs blood test pkg/pagehost
   build:
     if: ${{ !contains(github.event.head_commit.message, '[check only]') }}
     runs-on: ubuntu-24.04
@@ -136,6 +73,8 @@ jobs:
           /usr/bin/time -v apps/desktop/leave-room.sh apps/desktop/unless-check-fails.sh blood build pagehost.main --emit-ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/ir" 2> >(tee "$RUNNER_TEMP/time.txt" >&2)
           grep -E "Elapsed|Maximum resident" "$RUNNER_TEMP/time.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Link pagehost.exe
+        env: # Twice the time to link, for the builds that people get.
+          LTO: ${{ (github.ref_name == 'desktop' || github.ref_name == 'work/next' || startsWith(github.ref_name, 'work/ready')) && 'thin' || '' }}
         run: |
           JOBS=4 bash apps/desktop/build-x64.sh "$RUNNER_TEMP/ir" "$RUNNER_TEMP/pagehost.exe"
           ls -l "$RUNNER_TEMP/pagehost.exe" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -196,6 +135,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'example.com did not open' }
           ./out/pagehost.exe probe https://en.wikipedia.org/wiki/Web_browser out/wikipedia.png
           if ($LASTEXITCODE -ne 0) { throw 'Wikipedia did not open' }
+          # The lock refuses new executable memory, so the compiler must stay off and the page must open all the same.
+          $said = ./out/pagehost.exe --kernels probe https://example.com/ out/kernels.png 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "example.com did not open with --kernels: $said" }
+          if ($said -notmatch "kernels can't run here") { throw "the compiler ran inside the lock: $said" }
           Copy-Item LICENSE, THIRD-PARTY.md, UNICODE-LICENSE.txt, pkg/fonts/OFL.txt, pkg/avif/NOTICE, packaging/blood-notices.md out/
       - uses: actions/upload-artifact@v7
         if: always()

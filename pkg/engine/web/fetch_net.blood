@@ -5,6 +5,7 @@ priv const API_BEACON: u32 = 0x42454143
 
 priv fn pump_network(mut p: Page) -> bool {
     let ev = p.host.bound.remove(0) catch { NotFound {} => return false }
+    if ev.api == API_GOING { going_event(mut p, move ev); return true }
     if ev.doc >= p.host.documents() { return true }
     let back = p.host.at
     p.host.enter(ev.doc)

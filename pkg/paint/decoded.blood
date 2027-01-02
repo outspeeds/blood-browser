@@ -1,0 +1,45 @@
+/// Which decoded pictures stay. Scrolling through a page of photos would otherwise keep every one it passed.
+namespace paint
+
+/// More than a few screens of pictures, in bytes. One screen that needs more than this still gets it.
+priv const DECODED_KEPT: u64 = 50_331_648
+
+/// Drop pictures this render didn't draw until the rest fits in `keep` bytes. Pictures are numbered about as
+/// they come in the page, so those farthest from what was drawn go first: nobody is about to scroll to them.
+/// (Remembering when each was drawn would take a field in `Cache`, and the page's type is as large as Blood can check.)
+priv fn shed_decoded(mut decoded: Map<u32, raster.Bitmap>, drawn: Set<u32>, keep: u64) {
+    let total: u64 = 0
+    let all = decoded.keys_view().to_vec()
+    for ix in all { if decoded.get_view(ix) is .Some(bm) { total += bm.px.len() } }
+    if total <= keep { return }
+    let shown: Vec<u32> = []
+    for ix in all { if drawn.contains(ix) { shown.push(ix) } }
+    let rest: Vec<(u32, u32)> = []
+    for ix in all {
+        if drawn.contains(ix) { continue }
+        let near = NONE
+        for d in shown { near = std.num.min(near, if d > ix { d - ix } else { ix - d }) }
+        rest.push((near, ix))
+    }
+    rest.sort()
+    rest.reverse()
+    for r in rest {
+        if total <= keep { return }
+        let size = if decoded.get_view(r.1) is .Some(bm) { bm.px.len() } else { 0 }
+        let _ = decoded.remove(r.1)
+        total -= size
+    }
+}
+
+test "pictures far from what is drawn go first, and those on screen never" {
+    let decoded: Map<u32, raster.Bitmap> = Map.new()
+    for ix in 0..5u32 { decoded.insert(ix, raster.Bitmap { w: 5, h: 5, px: Vec.zeroed_u8(100) }) }
+    let drawn: Set<u32> = Set.new()
+    let _ = drawn.insert(3)
+    shed_decoded(mut decoded, drawn, 500)
+    assert decoded.len() == 5
+    shed_decoded(mut decoded, drawn, 350)
+    assert decoded.len() == 3 && !decoded.contains(0) && !decoded.contains(1)
+    shed_decoded(mut decoded, drawn, 50)
+    assert decoded.len() == 1 && decoded.contains(3)
+}

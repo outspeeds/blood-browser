@@ -202,7 +202,7 @@ priv fn preload_link(mut h: Host, n: base.NodeId) {
     let rel: view str = attr_or_empty(h.doc, n, base.atom.REL)
     // A speculative navigation resource is useful to a long-lived
     // browser, not a one-shot capture. Don't turn it into a load blocker.
-    if has_word(rel, "prefetch") && h.tools.out.is_some() && !h.view.opaque_origin {
+    if has_word(rel, "prefetch") && h.tools.out.is_some() && !h.tools.person() && !h.view.opaque_origin {
         let href = base.own(attr_or_empty(h.doc, n, base.atom.HREF))
         if href.is_empty() || !media_ok(h, attr_or_empty(h.doc, n, base.atom.MEDIA)) { return }
         let .Some(url) = h.resolve(href) else { return }

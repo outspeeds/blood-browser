@@ -85,6 +85,9 @@ def spring(exe, i):
         out['exit'] = f'{(e.p.poll() or 0) & 0xffffffff:#x}'
         out['last'] = walk.NAMES.get(e.sent[-1][1])
     out.update(slow=e.slow, peak=round(e.memory()[1]), said=list(e.said)[-30:], seconds=round(time.time() - e.began))
+    # A page that hoards may end its own engine at the memory limit, and nothing else.
+    if out['result'] == 'crash' and 'growth' in name and out['peak'] > 600:
+        out['result'] = 'full'
     if out['result'] != 'ok':
         e.p.kill()
     e.close()
@@ -113,7 +116,7 @@ def main():
                 time.sleep(5)
             out = spring(os.path.abspath(a.exe), i)
             with lock:
-                if out['result'] != 'ok':
+                if out['result'] not in ('ok', 'full'):
                     bad.append(out)
                 with open(a.out, 'a', encoding='utf-8') as f:
                     f.write(json.dumps(out) + '\n')

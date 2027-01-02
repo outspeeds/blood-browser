@@ -519,6 +519,7 @@ priv fn paint_words(mut p:Painter,mut db:fonts.FontDb,v:View,f:u32,l:u32,block:u
     let box = v.tree.boxes[fr.box]
     let span = (0.0f32,0.0f32)
     let fg = base.WHITE
+    if !p.cache.selection.is_empty() && box.node.is_some() { paint_marks(mut p,fr,box,run,x,band,color) }
     if !p.cache.selection.is_empty() && box.node.is_some() && p.cache.selection.lookup(box.node.ix) is .Some(bounds) {
         span = selection_span(fr,box,run,bounds)
         if span.1 > span.0 {

@@ -1,0 +1,100 @@
+/// `pagehost survey URL [SCRIPT.js]`: what went wrong in a page, for comparing with other browsers. It opens the page as
+/// the window would, scrolls a little, and prints one line for each console line, uncaught error and engine note. The
+/// value of the script is the last line. What stands before a line `//# after` in the script runs in each document
+/// before the page's own scripts do.
+namespace pagehost
+
+/// Text from a page on one line of its own, without characters that steer a terminal.
+pub fn plain(text: str, limit: u64) -> str {
+    let out = ""
+    for ch in text.chars() {
+        if out.len() >= limit { break }
+        let n: u32 = ch
+        if n < 32 || (n >= 127 && n < 160) { out.push(" ") } else { out.push_scalar(ch) }
+    }
+    out
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out("$line\n")
+}
+
+/// Runs the page as the window does, with a picture every quarter of a second, and names what takes over a second.
+priv fn run_for(mut p: web.Page, ms: u64, loading: bool) needs { std.sys.Stdio } {
+    let until = web.deadline_in(ms)
+    let next = web.deadline_in(250)
+    while std.perf.now_ns() < until {
+        if loading && p.host.view.phase is .Complete && p.host.view.scripts.loaded { return }
+        let t = std.perf.now_ns()
+        if p.pump_ready(until) != 0 { let _ = p.pump(std.num.min(until, web.deadline_in(5))) }
+        slow("a turn", t)
+        if std.perf.now_ns() >= next && !(loading && web.awaits_styles(p)) {
+            let at = std.perf.now_ns()
+            let _ = try { p.screenshot(web.ShotOptions {})? }
+            slow("a picture", at)
+            next = std.perf.now_ns() + 250_000_000
+        }
+    }
+    if loading { say("load didn't end in ${ms / 1000}s") }
+}
+
+priv fn slow(what: str, since: u64) needs { std.sys.Stdio } {
+    let spent = std.perf.now_ns() - since
+    if spent > 1_000_000_000 { say("slow $what took ${ms(spent)}") }
+}
+
+/// The part of a script for before the page's own, and the part for after them.
+pub fn halves(script: str) -> (str, str) {
+    let mark = "//# after"
+    let at = script.find(mark) catch { NotFound {} => return ("", base.own(script)) }
+    (base.own(script[..at]), base.own(script[at + mark.len()..]))
+}
+
+priv fn survey(move io: net.Handle, url: str, script: str) -> u8 needs { std.sys.Stdio } {
+    let o = command()
+    o.console = true
+    let p = web.Page.open(move io, move o)
+    defer p.close()
+    let (first, last) = halves(script)
+    if first != "" { p.host.run_first(first) }
+    let t = std.perf.now_ns()
+    let opened = try { p.goto_timed(url, 30_000)? }
+    match opened {
+        .Ok(l) => say("status ${l.status}")
+        .Err(e) => { say("failed ${plain(e.message, 500)}"); return 1 }
+    }
+    run_for(mut p, 30_000, true)
+    say("loaded ${ms(std.perf.now_ns() - t)}")
+    run_for(mut p, 3000, false)
+    for _ in 0..6 {
+        let _ = try { p.scroll(0.0, 600.0)? }
+        run_for(mut p, 400, false)
+    }
+    p.host.deadline = web.deadline_in(30_000)
+    let value = ""
+    if !last.is_empty() {
+        let got = try { p.evaluate(last)? }
+        match move got {
+            .Ok(v) => value = move v
+            .Err(e) => value = "error ${plain(e.message, 500)}"
+        }
+        run_for(mut p, 1000, false)
+    }
+    for l in p.host.platform.output {
+        say("console ${l.level} ${plain(l.url, 300)}:${l.line}:${l.column} ${plain(l.text, 1000)}")
+    }
+    for n in p.host.notes { say("note ${plain(n, 500)}") }
+    say("title ${plain(p.title(), 300)}")
+    say("value ${plain(value, 1_000_000)}")
+    0
+}
+
+test "a page's text stays on its line" {
+    assert plain("a\nb\u{1b}[31mc", 100) == "a b [31mc"
+    assert plain("abcdef", 3) == "abc"
+}
+
+test "a script can have a part that runs before the page" {
+    assert halves("a()\n//# after\nb()") == ("a()\n", "\nb()")
+    assert halves("b()") == ("", "b()")
+}

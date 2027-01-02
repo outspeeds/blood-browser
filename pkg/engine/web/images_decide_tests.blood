@@ -185,6 +185,19 @@ test "an image that is still to come is laid out as that, not as broken" {
     assert run(mut rt, "i.src='a';''+i.offsetWidth") == "20"
 }
 
+test "an image counts as coming until it has failed" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    with_picture(mut rt)
+    let _ = run(mut rt, "var i=document.createElement('img');i.src='b';h.append(i)")
+    assert coming_images(rt.host).len() == 1
+    rt.host.decide_images()
+    assert coming_images(rt.host).len() == 1
+    let ix = rt.host.images.len().to_u32() - 1
+    image_arrived(mut rt.host, ix, .None, "")
+    assert coming_images(rt.host).len() == 0
+}
+
 test "a picture chooses again for an image that comes or goes, not when it moves as a whole" {
     let rt = js.Runtime.new()?
     defer rt.close()

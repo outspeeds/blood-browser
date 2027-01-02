@@ -45,7 +45,7 @@ test "fuzz the mouse, the wheel and the window's size over pages that change" (s
             1 | 2 => try { p.scroll_at(x, y, 0.0, rng.below(600).to_f32() - 200.0)? }
             _ => try { p.hover_at(x, y)? }
         }
-        if rng.below(12) == 0 { let _ = resize(mut p, 1.0 + rng.below(900).to_f32(), 1.0 + rng.below(700).to_f32(), if rng.below(2) == 0 { 1.0 } else { 1.5 }) }
+        if rng.below(12) == 0 { let _ = p.set_view(base.Size { w: 1.0 + rng.below(900).to_f32(), h: 1.0 + rng.below(700).to_f32() }, if rng.below(2) == 0 { 1.0 } else { 1.5 }) }
         let until = web.deadline_in(2)
         while std.perf.now_ns() < until { if p.pump_ready(until) != 0 { break } }
         if rng.below(3) == 0 {

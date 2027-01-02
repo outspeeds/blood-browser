@@ -283,12 +283,13 @@ priv fn press_text(mut p:Print, s:str) {
     if i & 7 != 0 { press(mut p,word) }
 }
 /// What the cascade of an element reads of the elements around it, beside its parent's style: whether it is
-/// in the closed part of a `<details>`, and the padding that its table wants for cells.
+/// in a `<details>` and in its closed part, and the padding that its table wants for cells.
 priv fn place_of(st:Styles, d:dom.Document, n:base.NodeId) -> u64 {
     let up = d.at(n).parent
-    if up.is_some() && d.is_element(up,base.atom.DETAILS) && !d.is_element(n,base.atom.SUMMARY) {
+    if up.is_some() && d.is_element(up,base.atom.DETAILS) {
+        if d.is_element(n,base.atom.SUMMARY) { return 8 }
         let slot = style_id(st,up,.DetailsContent)
-        if slot < st.pool.len() && st.pool[slot].content_visibility_hidden { return 1 }
+        return if slot < st.pool.len() && st.pool[slot].content_visibility_hidden { 1 } else { 4 }
     }
     if d.is_element(n,base.atom.TD) || d.is_element(n,base.atom.TH) {
         while up.is_some() && !d.is_element(up,base.atom.TABLE) { up = d.at(up).parent }
@@ -592,6 +593,8 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
                 press(mut p,(size.h.to_f64() * 4096.0).to_u64())
                 sized = p.a | 1
             }
+            // A style attribute that a policy refuses counts as another one.
+            if !doc.unstyled.is_empty() && doc.unstyled.contains(n.ix) { sized ^= 0x5A5A_0000_0000_0000 }
             let print = if quick && st.base_prints.get_view(n.ix) is .Some(k) { k.print } else if steady { print_of(e,el,if kept_print.exact { parent } else { family_of(st,parent) },hits,root_size,kept_print.all_attrs,kept_print.exact,place,sized) } else { Print {} }
             let base_print = print
             if moving && steady { press(mut print, e.sample_marks.lookup(n.ix) ?? 0) }
@@ -621,7 +624,7 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
             }
             let shared = rest
             // Check the actual matches (including structural state), not just the hash.
-            if !same && shared == NO_STYLE && share && cache.get_view(hash) is .Some(old) && parent == old.parent && place == old.place && same_cascade(hits,old.hits) && equivalent(el, doc.at(old.node), old.saw_attr) {
+            if !same && shared == NO_STYLE && share && cache.get_view(hash) is .Some(old) && parent == old.parent && place == old.place && same_cascade(hits,old.hits) && equivalent(el, doc.at(old.node), old.saw_attr) && (doc.unstyled.is_empty() || doc.unstyled.contains(n.ix) == doc.unstyled.contains(old.node.ix)) {
                 for pair in old.pseudos { st.pseudos.insert((n.ix, pair.0), pair.1) }
                 shared = st.of_node[old.node.ix]
                 let exact = st.resolved[shared].asks_parent

@@ -20,6 +20,24 @@ test "field metrics require a loaded face and positive average width" {
     assert m == .Some((512.0,1024.0))
 }
 
+test "a column is as wide as an x on Windows" {
+    let bytes = fix(FIX_SIMPLE)
+    let f = open_font(bytes,0)
+    // The fixture's 'o' becomes its 'x'.
+    let at = f.tabs.cmap.at + 20
+    bytes[at+25] = 0x78
+    bytes[at+45] = 0x78
+    bytes[at+63] = 0x8D
+    let db = FontDb.new()
+    db.by_path.insert(base.own(AS_WINDOWS),0)
+    db.add_file("fixture.ttf",move bytes)
+    let id = db.select(Query { families:["Fix Sans"] },32)
+    let x = db.glyph(id,'x')
+    assert x != 0
+    let (column,_) = db.field_metrics(id,16.0) ?? (0.0,0.0)
+    assert column == db.advance(id,x,16.0) && column > 0.0
+}
+
 test "the embedded last-resort subset does not determine control widths" {
     let db = FontDb.new()
     let face = db.select(Query { families:[] },32)

@@ -70,3 +70,16 @@ test "a page that never ends its answer to a new window size can still be used" 
     p.host.deadline = deadline_in(30_000)
     assert p.evaluate("n")? == "2"
 }
+
+test "what a person does is answered to the end on a page that never settles" {
+    // The options of `pagehost.person`.
+    let p = Page.open(net.Handle.offline()?, PageOptions { visuals: false, scripts: true, observe_wait: true, settle_ms: 0, live: true })
+    defer p.close()
+    let _ = p.set_content("<body style='margin:0;height:5000px'><script>var done=[];const slow=e=>{const end=Date.now()+60;while(Date.now()<end);done.push(e.type)};onclick=slow;addEventListener('wheel',slow);addEventListener('resize',slow)</script>", "https://long.test/")
+    p.host.deadline = deadline_in(30_000)
+    p.click_at(50.0, 50.0)?
+    p.scroll_view(50.0, 50.0, 100.0)
+    p.scroll_at(50.0, 50.0, 0.0, 100.0)?
+    if p.open_heap(p.top) is .Some(h) { user_resized(mut p.runtimes[h.ix]); p.close_heap(h) }
+    assert p.evaluate("done.join()")? == "\"click,wheel,wheel,resize\""
+}

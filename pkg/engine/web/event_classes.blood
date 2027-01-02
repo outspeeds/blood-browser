@@ -299,6 +299,15 @@ pub fn ToggleEvent_old_state(mut rt: js.Runtime, this: Handle) -> js.Value { fie
 pub fn ToggleEvent_new_state(mut rt: js.Runtime, this: Handle) -> js.Value { field_or(mut rt, this, "newState", js.EMPTY_STRING) }
 pub fn ToggleEvent_source(mut rt: js.Runtime, this: Handle) -> js.Value { field_or(mut rt, this, "source", js.NULL) }
 
+pub fn CommandEvent_new(mut rt: js.Runtime, name: str, init: CommandEventInit) -> Handle {
+    let h = new_event(mut rt, CLS_COMMAND_EVENT, name, init.base)
+    let o = event_data(mut rt, h)
+    init.fill(mut rt, o)
+    h
+}
+pub fn CommandEvent_source(mut rt: js.Runtime, this: Handle) -> js.Value { field_or(mut rt, this, "source", js.NULL) }
+pub fn CommandEvent_command(mut rt: js.Runtime, this: Handle) -> js.Value { field_or(mut rt, this, "command", js.EMPTY_STRING) }
+
 pub fn TouchEvent_new(mut rt: js.Runtime, name: str, init: TouchEventInit) -> Handle {
     let h = new_event(mut rt, CLS_TOUCH_EVENT, name, init.base.base.base)
     let o = event_data(mut rt, h)

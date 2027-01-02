@@ -1,0 +1,136 @@
+# The JavaScript engine by itself: speed and Test262 with the native tier on and off, on Windows.
+# Publishes nothing. Put [no js] in the last commit's message to skip it.
+name: JS engine
+on:
+  workflow_dispatch:
+  push:
+    branches: [work/jit]
+    paths: ['pkg/engine/js/**', 'pkg/jsjit/**', 'bench/js/**', 'tests/test262/**', 'tests/jsjit/**', '.github/workflows/js-engine.yml']
+permissions:
+  contents: read
+concurrency:
+  group: js-engine-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  PYTHONUTF8: 1
+jobs:
+  kernel:
+    if: ${{ !contains(github.event.head_commit.message, '[no js]') }}
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: sh tests/jsjit/check.sh
+        shell: bash
+  build:
+    needs: kernel
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { program: jsbench }
+          - { program: jsprobe }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install the pinned Blood
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld gcc-mingw-w64-x86-64
+          packaging/ci/provision-compiler-memory.sh
+          version=$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood)
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood-install.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
+          echo "56f2d69efbca86a911f67daf073b426152a68a7cae29757f5aa83f20b8008a10  $RUNNER_TEMP/blood-install.sh" | sha256sum -c -
+          sh "$RUNNER_TEMP/blood-install.sh" --version "$version"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Build ${{ matrix.program }}
+        run: |
+          blood pkg fetch
+          mkdir -p out
+          export BLOOD_QUERY_V2_COLD=1
+          p=${{ matrix.program }}
+          time blood build $p.main --emit-ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/$p"
+          grep -v '\.ll ' "$RUNNER_TEMP/$p/MANIFEST.txt" | cut -c1-300
+          time LTO=thin JOBS=4 bash apps/desktop/build-x64.sh "$RUNNER_TEMP/$p" out/$p.exe
+          # Without link-time optimization, to see what it brings.
+          [ $p != jsbench ] || JOBS=4 bash apps/desktop/build-x64.sh "$RUNNER_TEMP/$p" out/$p-plain.exe
+          ls -l out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.program }}-windows
+          path: out/
+          retention-days: 7
+  measure:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: jsbench-windows
+          path: out
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.19.0
+      - name: Tier gap and cold scripts
+        run: |
+          chmod +x out/js*
+          mkdir -p results
+          status=0
+          python bench/js/run.py --fetch --no-build -n 5 > results/cold-on.tsv || status=1
+          BLOOD_JS_JIT=0 python bench/js/run.py --no-build -n 5 > results/cold-off.tsv || status=1
+          python bench/js/tiergap/solo.py --bench out/jsbench.exe --old out/jsbench-plain.exe --out results/tiergap.json | tee results/tiergap.tsv || status=1
+          cat results/cold-on.tsv results/cold-off.tsv
+          [ $status = 0 ] || echo '::warning::some benchmarks failed'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: js-results-windows
+          path: results/
+          retention-days: 30
+  test262:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: jsprobe-windows
+          path: out
+      - name: Test262 with the native tier off and on
+        run: |
+          chmod +x out/js*
+          git config --global core.autocrlf false # the suite checks its own line endings
+          pip install --quiet --break-system-packages pyyaml
+          mkdir -p t262
+          BLOOD_JS_JIT=0 python tests/test262/run.py --full --no-build --jobs 4 --report t262/baseline.json | tail -3 || true
+          python tests/test262/run.py --full --no-build --jobs 4 --report t262/candidate.json | tail -3 || true
+          python bench/js/diff262.py --reports-only out/jsprobe.exe out/jsprobe.exe t262 | tee t262/diff.txt
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: js-test262
+          path: t262/
+          retention-days: 30

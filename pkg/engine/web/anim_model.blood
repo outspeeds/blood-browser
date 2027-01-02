@@ -444,8 +444,8 @@ pub fn anim_reverse(mut h: Host, a: u32) fails { AnimError } {
 
 /// A new animation of the current document around `effect`.
 pub fn new_anim(mut h: Host, effect: u32, move kind: AnimKind) -> u32 {
-    let free = h.cssom.free_anims.pop()
-    let id = free ?? h.cssom.anims.len().to_u32()
+    let free = take_free(mut h, FREE_ANIMS)
+    let id = if free == NO_SLOT { h.cssom.anims.len().to_u32() } else { free }
     h.cssom.anim_seq += 1
     let seq = h.cssom.anim_seq
     let doc = h.at
@@ -455,8 +455,20 @@ pub fn new_anim(mut h: Host, effect: u32, move kind: AnimKind) -> u32 {
         h.cssom.anims_of.insert((doc, node.ix), move mine)
     }
     let x = Anim { doc, kind: move kind, effect, seq }
-    if free.is_some() { h.cssom.anims[id] = move x } else { h.cssom.anims.push(move x) }
+    if free != NO_SLOT { h.cssom.anims[id] = move x } else { h.cssom.anims.push(move x) }
     if effect != NO_SLOT { h.cssom.effects[effect].anim = id }
+    id
+}
+/// `anims_of` also keeps the entries of `anims` and `effects` to use again, under a document that can't be.
+priv const FREE_ANIMS: (u32, u32) = (NO_SLOT, 0)
+priv const FREE_EFFECTS: (u32, u32) = (NO_SLOT, 1)
+priv fn take_free(mut h: Host, of: (u32, u32)) -> u32 {
+    if !h.cssom.anims_of.contains(of) { return NO_SLOT }
+    let list = h.cssom.anims_of.remove(of) ?? []
+    if list.is_empty() { return NO_SLOT }
+    let id = list[list.len() - 1]
+    list.truncate(list.len() - 1)
+    if !list.is_empty() { h.cssom.anims_of.insert(of, move list) }
     id
 }
 /// Empties the entries of this document's CSS animations that are over, if nothing can name them any more.
@@ -486,16 +498,17 @@ pub fn free_anims(mut h: Host) {
         }
         let effect = h.cssom.anims[a].effect
         h.cssom.effects[effect] = Effect {}
-        h.cssom.free_effects.push(effect)
+        h.cssom.anims_of.push_entry(FREE_EFFECTS, effect)
         h.cssom.anims[a] = Anim { doc: NO_SLOT }
-        h.cssom.free_anims.push(a)
+        h.cssom.anims_of.push_entry(FREE_ANIMS, a)
         h.cssom.motion_dirty = true
     }
 }
 pub fn new_effect(mut h: Host, move e: Effect) -> u32 {
-    if h.cssom.free_effects.pop() is .Some(id) {
-        h.cssom.effects[id] = move e
-        return id
+    let free = take_free(mut h, FREE_EFFECTS)
+    if free != NO_SLOT {
+        h.cssom.effects[free] = move e
+        return free
     }
     h.cssom.effects.push(move e)
     h.cssom.effects.len().to_u32() - 1
@@ -662,7 +675,8 @@ pub fn sample_motion(mut h: Host) {
     let started = if h.o.timings { now() } else { 0 }
     h.view.css.restyle_nodes(mut h.doc, mut h.view.styles, touched)
     if h.o.timings { note_pass(mut h,(now()-started)/1000) }
-    h.view.style_pass += 1
+    // Counted apart from other passes: changed.blood.
+    h.view.style_pass += 0x1_0000_0000
     h.view.layout_dirty = !can_patch || h.view.styles.epoch != epoch || h.view.tree.version != h.doc.version || !rebind(mut h, was, pseudos)
     if !h.view.layout_dirty && h.o.check_layout { check_pass(h,true) }
 }

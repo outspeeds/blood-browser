@@ -53,7 +53,7 @@ priv fn page_marks(mut p: web.Page) -> u64 {
         p.host.enter(d)
         if p.host.view.retired { continue }
         h.push_u64_le(p.host.doc.version)
-        h.push_u32_le(p.host.view.style_pass.to_u32())
+        h.push_u64_le(p.host.view.style_pass)
         h.push_u32_le(p.host.view.scroll.x.to_bits())
         h.push_u32_le(p.host.view.scroll.y.to_bits())
         h.push_u32_le(p.host.view.size.w.to_bits())
