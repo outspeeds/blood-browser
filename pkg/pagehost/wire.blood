@@ -111,14 +111,15 @@ pub fn Flags.word(f: Flags) -> u32 {
     out | (f.cursor & 255) << 8 | std.num.min(f.stopped, 65_535) << 16
 }
 
-/// Everything of an answer but the pixels. `news` tells which parts come with theirs.
+/// Everything of an answer but the pixels. The last word of the head counts the places that only scroll.
+/// `news` tells which parts come with theirs.
 pub fn words_of(s: Scene, flags: Flags, parts: web.Parts, news: [bool], scale: f32, url: str, title: str, error: str) -> std.bytes.Bytes {
     let body: u64 = url.len() + title.len() + error.len() + parts.parts.len() * 28 + parts.places.len() * 20 + s.strips.len() * 8
     for i in 0..parts.parts.len() { if news[i] { body += parts.parts[i].map.px.len() } }
     for f in s.strips { body += f.to - f.from }
     let b = std.bytes.Bytes.with_capacity(HEAD * 4 + 4096)
     for v in [body.to_u32(), flags.word(), s.w, s.h, s.y.cast_unsigned(), s.room.cast_unsigned(), s.rows, s.kept.from, s.kept.to, s.strips.len().to_u32(),
-        parts.parts.len().to_u32(), parts.places.len().to_u32(), url.len().to_u32(), title.len().to_u32(), error.len().to_u32(), 0] { b.push_u32_le(v) }
+        parts.parts.len().to_u32(), parts.places.len().to_u32(), url.len().to_u32(), title.len().to_u32(), error.len().to_u32(), parts.plain] { b.push_u32_le(v) }
     b.push_str(url)
     b.push_str(title)
     b.push_str(error)

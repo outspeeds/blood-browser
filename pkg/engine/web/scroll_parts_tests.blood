@@ -94,6 +94,7 @@ test "the wheel belongs to inner scrollers and to listeners that may stop it" {
     assert parts.places.any({ x => x.part == NO_SLOT && x.at == base.Rect { x: 0.0, y: 0.0, w: 40.0, h: 20.0 } })
     assert parts.places.any({ x => x.part == NO_SLOT && x.at == base.Rect { x: 0.0, y: 50.0, w: 50.0, h: 10.0 } })
     assert parts.places.any({ x => x.part == 0 && x.at == base.Rect { x: 0.0, y: 0.0, w: 30.0, h: 30.0 } })
+    assert parts.plain == 2 && parts.places[0].at.y == 50.0
     let _ = p.evaluate("addEventListener('wheel',()=>{},{passive:false})")?
     assert p.take_apart()?.taken
     let _ = p.evaluate("document.body.style.overflow='hidden'")?

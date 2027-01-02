@@ -22,6 +22,8 @@ pub struct WheelPlace { pub at: base.Rect, pub part: u32 = NO_SLOT }
 pub struct Parts {
     pub parts: Vec<Part> = []
     pub places: Vec<WheelPlace> = []
+    /// So many of `places`, the last ones, only scroll: nothing there listens for the wheel.
+    pub plain: u32 = 0
     /// The whole view is one picture: this page can't be taken apart.
     pub whole: bool = false
     /// A part shows what is behind it, so it changes when the page scrolls.
@@ -173,6 +175,7 @@ pub fn Page.part_with_box(p: Page, all: Parts, b: u32) -> u32 {
 
 priv fn find_wheel_places(p: Page, riders: Vec<Rider>, near: base.Rect, mut out: Parts) {
     let found: Vec<base.NodeId> = []
+    let plain: Vec<base.NodeId> = []
     let h: view Host = p.host
     let root = root_element(h.doc)
     for b in 1..h.view.tree.boxes.len() {
@@ -181,7 +184,7 @@ priv fn find_wheel_places(p: Page, riders: Vec<Rider>, near: base.Rect, mut out:
         let s: view css.ComputedStyle = h.view.styles.pool[x.style]
         if !(s.overflow_y is .Auto | .Scroll) || x.scroll_h <= x.h - x.border.t - x.border.b + 0.5 { continue }
         if s.text < h.view.styles.texts.len() && !(h.view.styles.texts[s.text].visibility is .Visible) { continue }
-        if scroll_container(h, x.node) { found.push(x.node) }
+        if scroll_container(h, x.node) { plain.push(x.node) }
     }
     h.view.frames.for_each { node, d =>
         if d < h.documents() {
@@ -201,7 +204,11 @@ priv fn find_wheel_places(p: Page, riders: Vec<Rider>, near: base.Rect, mut out:
             else if n.is_some() { found.push(n) }
         }
     }
-    for n in found {
+    // What is under the pointer is looked up from the first on, so listeners around or in a scroller count.
+    let listeners = found.len()
+    for n in plain { found.push(n) }
+    for k in 0..found.len() {
+        let n = found[k]
         if n.ix >= h.view.tree.of_node.len() || h.view.tree.of_node[n.ix] == layout.NONE { continue }
         let b = h.view.tree.of_node[n.ix]
         let at = rect_of_box(h, b).offset(h.view.scroll.x, h.view.scroll.y)
@@ -219,6 +226,7 @@ priv fn find_wheel_places(p: Page, riders: Vec<Rider>, near: base.Rect, mut out:
         }
         if out.places.len() >= MOST_PLACES { out.taken = true; return }
         out.places.push(place)
+        if k >= listeners { out.plain += 1 }
     }
 }
 
