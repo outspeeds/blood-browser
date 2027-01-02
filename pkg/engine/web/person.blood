@@ -30,7 +30,7 @@ pub fn Host.ask_person(mut h: Host, kind: str, text: str, value: str) -> Dialog 
         }
     }
     // The time to think isn't the script's.
-    if h.deadline != 0 && h.deadline != std.u64.MAX { h.deadline += now() - began }
+    if h.deadline != 0 && h.deadline != std.u64.MAX { h.deadline = (h.deadline + (now() - began)) & ~1u64 }
     d
 }
 
@@ -39,8 +39,27 @@ priv fn script_asks(mut rt: js.Runtime, kind: str, text: str, value: str) -> Opt
     if !rt.host.tools.person() || rt.host.tools.out.is_none() { return .None }
     let d = rt.host.ask_person(kind, text, value)
     // Where scripts have a limit, this one starts again with a full one.
-    rt.set_deadline(if live(rt.host) { deadline_in(LIVE_TASK_MS) } else { rt.host.deadline })
+    rt.set_deadline(if live(rt.host) { deadline_in(LIVE_TASK_MS) | (rt.deadline_ns & 1) } else { rt.host.deadline })
     .Some(move d)
+}
+
+/// How often the window hears of a script that goes on.
+priv const SLOW_TURN_MS: u64 = 2_000
+
+/// Whether a script whose time is up goes on. Only the page's own tasks can, and their deadlines are odd numbers: all
+/// others, like those of a listener for the mouse or of a frame from elsewhere, are even and final.
+///
+/// The question `slow` stops the script for a moment, so the window can also do something else. Yes ends it. No lets
+/// it go on, and is what a window says that doesn't know the question. The window should answer at once and show its own
+/// way to stop, so that a long calculation doesn't wait for anybody. \u{2} comes when the page is to go or to stop.
+pub fn goes_on(mut rt: js.Runtime) -> bool {
+    if rt.deadline_ns & 1 == 0 || rt.asked || !live(rt.host) || !rt.host.tools.person() || rt.host.tools.out.is_none() || rt.host.view.leaving { return false }
+    let d = rt.host.ask_person("slow", "", "")
+    if d.accepted || d.text == "\u{2}" { return false }
+    rt.deadline_ns = deadline_in(SLOW_TURN_MS) | 1
+    // Crossing into another frame takes the earlier of the two.
+    if rt.host.deadline != 0 && rt.host.deadline <= rt.deadline_ns { rt.host.deadline = deadline_in(SLOW_TURN_MS + 1000) }
+    true
 }
 
 /// Whether the page may go: it can object once the person has done something in it.
