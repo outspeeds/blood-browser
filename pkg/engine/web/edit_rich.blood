@@ -219,6 +219,15 @@ priv fn new_break(mut rt: js.Runtime, top: base.NodeId) -> base.NodeId {
     make_element(mut rt, owner, base.atom.BR, dom.Namespace { ns: .Html }, base.NO_ATOM)
 }
 
+/// A line break as a character. The last one of a block starts no line, so it takes another to show one.
+priv fn put_line(mut rt: js.Runtime, top: base.NodeId, b: Bound) -> Bound fails { js.Throw } {
+    let at = put_text(mut rt, top, b, "\n")?
+    if !text_node(rt.host.doc, at.node) || at.at != html_units(rt.host.doc.at(at.node).text) || rt.host.doc.at(at.node).next.is_some() { return at }
+    if b.node == at.node && units_slice(rt.host.doc.at(at.node).text, 0, at.at - 1).ends_with("\n") { return at }
+    replace_data(mut rt, at.node, at.at, 0, "\n")?
+    at
+}
+
 priv fn put_break(mut rt: js.Runtime, top: base.NodeId, b: Bound) -> Bound fails { js.Throw } {
     let r = new_range(mut rt, b, b)
     let br = new_break(mut rt, top)
@@ -406,7 +415,7 @@ priv fn rich_edit(mut rt: js.Runtime, top: base.NodeId, kind: str, data: str) ->
     }
     let plain = ElementContentEditable_content_editable(rt.host.doc, top) == "plaintext-only"
     match kind {
-        "insertParagraph" => at = if plain { put_break(mut rt, top, at)? } else { put_paragraph(mut rt, top, at)? }
+        "insertParagraph" => at = if plain && space_kept(mut rt, at.node) { put_line(mut rt, top, at)? } else if plain { put_break(mut rt, top, at)? } else { put_paragraph(mut rt, top, at)? }
         "insertLineBreak" => at = put_break(mut rt, top, at)?
         "insertHTML" => {
             let r = new_range(mut rt, at, at)

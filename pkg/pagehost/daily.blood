@@ -11,7 +11,7 @@ namespace pagehost
 /// Which requests besides the first ones does this engine know?
 pub const CAN: u32 = 50
 /// Their numbers. Whoever adds one adds it here.
-pub const OPS: str = "50 51 55 56 90 91 92"
+pub const OPS: str = "50 51 55 56 76 77 90 91 92"
 /// Find the text in the page, or stop when there is none: the amount is 0 to start, 1 for the next match and
 /// -1 for the one before. The note `found` {"at","of"} counts from 1.
 pub const FIND: u32 = 51
@@ -72,7 +72,7 @@ pub struct Save {
 }
 
 /// A file picker that waits for its files.
-pub struct Picking { id: u32, doc: u32, node: base.NodeId, files: Vec<web.Upload> = [], unfinished: bool = false }
+pub struct Picking { id: u32, doc: u32, node: base.NodeId, files: Vec<web.Upload> = [], unfinished: bool = false, kinds: Vec<str> = [], ok: bool = false }
 
 @derive(std.Json)
 priv struct FilePart { id: u32, name: str, data: str, last: bool }
@@ -303,13 +303,15 @@ priv fn Daily.do_one(mut d: Daily, mut p: web.Page, r: Request) {
         KEEP => if (try std.json.decode<web.Kept>(r.text)) is .Ok(k) { p.host.take_kept(k) }
         FILE => {
             let x = std.json.decode<FilePart>(r.text) ?? return
-            let i = d.picks.find_index({ k => k.id == x.id }) ?? return
+            let i = if x.id == 0 { d.carried(p.top) } else { d.picks.find_index({ k => k.id == x.id }) ?? return }
             let data = std.enc.base64_decode_vec(x.data, .Standard) ?? return
             let n = d.picks[i].files.len()
             if n > 0 && d.picks[i].unfinished { d.picks[i].files[n - 1].data.push_bytes(data) }
             else { d.picks[i].files.push(web.Upload { name: net.own(x.name), mime: kind_of(x.name), data: move data }) }
             d.picks[i].unfinished = !x.last
         }
+        DRAG => d.drag(mut p, r)
+        PASTE_FILES => d.paste_files(mut p)
         ANSWER => if (try std.json.decode<Answered>(r.text)) is .Ok(a) { d.picked(mut p, a) }
         _ => ()
     }

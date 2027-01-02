@@ -1,0 +1,452 @@
+/// Formatting in `contenteditable` elements: the keys for bold and the like, and the commands that the toolbar of an
+/// editor sends with `execCommand`. They make the markup Chrome makes for them.
+namespace web
+
+/// What a command puts around text. `tags` are all that stand for it, the first is the one it makes.
+priv struct Look { tags: Vec<str>, attr: str = "", value: str = "", off: str = "" }
+
+priv fn look_of(name: str, value: str) -> Option<Look> {
+    .Some(match name {
+        "bold" => Look { tags: ["b", "strong"], off: "font-weight: normal;" }
+        "italic" => Look { tags: ["i", "em"], off: "font-style: normal;" }
+        "underline" => Look { tags: ["u"] }
+        "strikethrough" => Look { tags: ["strike", "s", "del"] }
+        "subscript" => Look { tags: ["sub"] }
+        "superscript" => Look { tags: ["sup"] }
+        "forecolor" => Look { tags: ["font"], attr: "color", value: base.own(value) }
+        "fontname" => Look { tags: ["font"], attr: "face", value: base.own(value) }
+        "fontsize" => Look { tags: ["font"], attr: "size", value: base.own(value) }
+        "backcolor" | "hilitecolor" => Look { tags: ["span"], attr: "style", value: "background-color: $value;" }
+        "createlink" => Look { tags: ["a"], attr: "href", value: base.own(value) }
+        _ => return .None
+    })
+}
+
+/// The `inputType` of a command, "" for one that isn't known here.
+priv fn format_kind(name: str) -> str {
+    match name {
+        "bold" => "formatBold", "italic" => "formatItalic", "underline" => "formatUnderline", "strikethrough" => "formatStrikeThrough"
+        "subscript" => "formatSubscript", "superscript" => "formatSuperscript", "forecolor" => "formatFontColor", "fontname" => "formatFontName"
+        "fontsize" => "formatFontSize", "backcolor" | "hilitecolor" => "formatBackColor", "createlink" => "insertLink", "unlink" => "formatRemove"
+        "removeformat" => "formatRemove", "insertorderedlist" => "insertOrderedList", "insertunorderedlist" => "insertUnorderedList"
+        "indent" => "formatIndent", "outdent" => "formatOutdent", "formatblock" => "formatBlock", "justifyleft" => "formatJustifyLeft"
+        "justifycenter" => "formatJustifyCenter", "justifyright" => "formatJustifyRight", "justifyfull" => "formatJustifyFull"
+        _ => ""
+    }
+}
+
+/// Does a command to what is selected in `top`. False when it changes nothing.
+priv fn format_edit(mut rt: js.Runtime, top: base.NodeId, name: str, value: str) -> bool fails { js.Throw } {
+    let (a, b) = edit_bounds(mut rt, top, "")
+    if name is "insertorderedlist" | "insertunorderedlist" | "indent" | "outdent" | "formatblock" || name.starts_with("justify") {
+        return format_lines(mut rt, top, a, b, name, value)?
+    }
+    if a == b { return format_caret(mut rt, top, a, name, value)? }
+    let texts = chosen_texts(mut rt, top, a, b)?
+    if texts.is_empty() { return false }
+    if name == "removeformat" {
+        for t in texts { lift(mut rt, top, t, ["b", "strong", "i", "em", "u", "s", "strike", "del", "ins", "sub", "sup", "font", "span", "big", "small", "code", "kbd", "q", "tt", "var"])? }
+    } else if name == "unlink" {
+        for t in texts { lift(mut rt, top, t, ["a"])? }
+    } else {
+        let .Some(look) = look_of(name, value) else { return false }
+        if name == "createlink" { for t in texts { lift(mut rt, top, t, ["a"])? } }
+        if look.attr.is_empty() && shows_look(mut rt, texts[0], name) {
+            for t in texts { lift(mut rt, top, t, look.tags)? }
+            // A heading or a style sheet makes it so as well.
+            if !look.off.is_empty() {
+                let left: Vec<base.NodeId> = []
+                for t in texts { if shows_look(mut rt, t, name) { left.push(t) } }
+                wrap_all(mut rt, top, left, Look { tags: ["span"], attr: "style", value: look.off.clone() })
+            }
+        } else {
+            let plain: Vec<base.NodeId> = []
+            for t in texts { if !look.attr.is_empty() || !shows_look(mut rt, t, name) { plain.push(t) } }
+            if look.attr.is_empty() || name == "createlink" { plain = widened(rt.host.doc, top, plain) }
+            wrap_all(mut rt, top, plain, look)
+        }
+    }
+    let last = texts[texts.len() - 1]
+    select_between(mut rt, Bound { node: texts[0] }, Bound { node: last, at: html_units(rt.host.doc.at(last).text) })
+    true
+}
+
+/// Whether the text or element `n` looks as the command `name` makes it.
+priv fn shows_look(mut rt: js.Runtime, n: base.NodeId, name: str) -> bool {
+    rt.host.ensure_style()
+    let at = if text_node(rt.host.doc, n) { rt.host.doc.at(n).parent } else { n }
+    at.is_some() && command_shows(rt.host, at, name)
+}
+
+/// With nothing selected, a command is about what is typed next: see `restore_styles`.
+priv fn format_caret(mut rt: js.Runtime, top: base.NodeId, at: Bound, name: str, value: str) -> bool fails { js.Throw } {
+    if name is "unlink" | "createlink" {
+        let link = tagged(rt.host.doc, top, at.node, ["a"])
+        if name == "createlink" || link.is_none() { return false }
+        unwrap_node(mut rt, link)
+        return true
+    }
+    let .Some(look) = look_of(name, value) else { return false }
+    if look.attr.is_empty() {
+        for i in 0..rt.host.events.input.styles.len() {
+            if look.tags.contains(base.own(html_tag(rt.host.doc, rt.host.events.input.styles[i]))) { let _ = try rt.host.events.input.styles.remove(i); return true }
+        }
+        if shows_look(mut rt, at.node, name) {
+            if tagged(rt.host.doc, top, at.node, look.tags).is_some() {
+                // An empty piece of text outside of it takes what is typed.
+                let t = new_text(mut rt, "", rt.host.doc.nodes[top.ix].owner)
+                if text_node(rt.host.doc, at.node) {
+                    let up = rt.host.doc.at(at.node).parent
+                    let units = html_units(rt.host.doc.at(at.node).text)
+                    let next = if at.at == 0 { at.node } else if at.at >= units { rt.host.doc.at(at.node).next } else { split_text(mut rt, at.node, at.at)? }
+                    insert_node(mut rt, up, t, next)
+                } else { let next = rt.host.doc.child_at(at.node, at.at); insert_node(mut rt, at.node, t, next) }
+                lift(mut rt, top, t, look.tags)?
+                select_between(mut rt, Bound { node: t }, Bound { node: t })
+                return true
+            }
+            if look.off.is_empty() { return false }
+            look = Look { tags: ["span"], attr: "style", value: look.off.clone() }
+        }
+    }
+    let el = look_element(mut rt, top, look)
+    rt.host.events.input.styles.insert(0, el)
+    true
+}
+
+/// The pieces of text between `a` and `b`, cut so that they hold nothing else.
+priv fn chosen_texts(mut rt: js.Runtime, top: base.NodeId, a: Bound, b: Bound) -> Vec<base.NodeId> fails { js.Throw } {
+    let found: Vec<(base.NodeId, u32, u32)> = []
+    let n = rt.host.doc.at(top).first
+    while n.is_some() {
+        let next = rt.host.doc.next_in(n, top)
+        if text_node(rt.host.doc, n) && !fixed_in(rt.host.doc, top, n) {
+            let units = html_units(rt.host.doc.at(n).text)
+            let from = if n == a.node { a.at } else if compare_bounds(rt.host.doc, Bound { node: n, at: units }, a) <= 0 { units } else { 0 }
+            let to = if n == b.node { b.at } else if compare_bounds(rt.host.doc, Bound { node: n }, b) >= 0 { 0 } else { units }
+            // The white space between blocks shows nothing.
+            let text: view str = rt.host.doc.at(n).text
+            if from < to && !(text.contains("\n") && text.trim_view().is_empty()) { found.push((n, from, to)) }
+        }
+        n = next
+    }
+    let out: Vec<base.NodeId> = []
+    for x in found {
+        let (t, from, to) = x
+        if to < html_units(rt.host.doc.at(t).text) { let _ = split_text(mut rt, t, to)? }
+        out.push(if from > 0 { split_text(mut rt, t, from)? } else { t })
+    }
+    out
+}
+
+/// Whether `n` is in something that editing doesn't look into.
+priv fn fixed_in(d: dom.Document, top: base.NodeId, n: base.NodeId) -> bool {
+    let at = d.at(n).parent
+    while at.is_some() && at != top {
+        if d.at(at).kind is .Element && edit_atomic(d, at) { return true }
+        at = d.at(at).parent
+    }
+    false
+}
+
+/// The nearest element with one of these tags around `n`, inside of `top`.
+priv fn tagged(d: dom.Document, top: base.NodeId, n: base.NodeId, tags: Vec<str>) -> base.NodeId {
+    let at = n
+    while at.is_some() && at != top {
+        if d.at(at).kind is .Element && tags.contains(base.own(html_tag(d, at))) { return at }
+        at = d.at(at).parent
+    }
+    base.NO_NODE
+}
+
+/// Take `n` out of every element with one of these tags; what else is in them stays in them.
+priv fn lift(mut rt: js.Runtime, top: base.NodeId, n: base.NodeId, tags: Vec<str>) fails { js.Throw } {
+    for _i in 0..32 {
+        let around = tagged(rt.host.doc, top, n, tags)
+        if around.is_none() { return }
+        cut_apart(mut rt, around, n)?
+        unwrap_node(mut rt, around)
+    }
+}
+
+/// Split `around` so that it has only `n`, and what comes before and after it in copies of `around`.
+priv fn cut_apart(mut rt: js.Runtime, around: base.NodeId, n: base.NodeId) fails { js.Throw } {
+    for before in [true, false] {
+        let part = base.NO_NODE
+        let at = n
+        while at != around {
+            let up = rt.host.doc.at(at).parent
+            let copy = Node_clone_node(mut rt, up, false)?
+            html_attr(mut rt, copy, "id", .None)
+            if !before && part.is_some() { insert_node(mut rt, copy, part, base.NO_NODE) }
+            let s = if before { rt.host.doc.at(up).first } else { rt.host.doc.at(at).next }
+            while s.is_some() && s != at {
+                let next = rt.host.doc.at(s).next
+                // Cuts leave empty text behind.
+                if text_node(rt.host.doc, s) && rt.host.doc.at(s).text.is_empty() { remove_node(mut rt, s) } else { insert_node(mut rt, copy, s, base.NO_NODE) }
+                s = next
+            }
+            if before && part.is_some() { insert_node(mut rt, copy, part, base.NO_NODE) }
+            part = if rt.host.doc.at(copy).first.is_some() { copy } else { base.NO_NODE }
+            at = up
+        }
+        if part.is_some() {
+            let up = rt.host.doc.at(around).parent
+            let next = if before { around } else { rt.host.doc.at(around).next }
+            insert_node(mut rt, up, part, next)
+        }
+    }
+}
+
+priv fn unwrap_node(mut rt: js.Runtime, n: base.NodeId) {
+    let up = rt.host.doc.at(n).parent
+    while rt.host.doc.at(n).first.is_some() { let c = rt.host.doc.at(n).first; insert_node(mut rt, up, c, n) }
+    remove_node(mut rt, n)
+}
+
+/// For text that is all there is in some formatting, that formatting: `<b>` goes around an `<i>`, not into it.
+priv fn widened(d: dom.Document, top: base.NodeId, texts: Vec<base.NodeId>) -> Vec<base.NodeId> {
+    let out: Vec<base.NodeId> = []
+    for t in texts {
+        let at = t
+        loop {
+            let up = d.at(at).parent
+            if up == top || edit_block(d, up) { break }
+            let all = true
+            let n = d.at(up).first
+            while n.is_some() {
+                if text_node(d, n) && !d.at(n).text.is_empty() && !texts.contains(n) { all = false; break }
+                n = d.next_in(n, up)
+            }
+            if !all { break }
+            at = up
+        }
+        if !out.contains(at) { out.push(at) }
+    }
+    out
+}
+
+priv fn look_element(mut rt: js.Runtime, top: base.NodeId, look: Look) -> base.NodeId {
+    let el = edit_element(mut rt, top, look.tags[0])
+    if !look.attr.is_empty() { html_attr(mut rt, el, look.attr, .Some(look.value.clone())) }
+    el
+}
+
+priv fn edit_element(mut rt: js.Runtime, top: base.NodeId, tag: str) -> base.NodeId {
+    let owner = rt.host.doc.nodes[top.ix].owner
+    let name = rt.host.doc.atoms.intern(tag)
+    make_element(mut rt, owner, name, dom.Namespace { ns: .Html }, base.NO_ATOM)
+}
+
+/// Put the look around `nodes`, neighbours together.
+priv fn wrap_all(mut rt: js.Runtime, top: base.NodeId, nodes: Vec<base.NodeId>, look: Look) {
+    let i: u64 = 0
+    while i < nodes.len() {
+        let el = look_element(mut rt, top, look)
+        let up = rt.host.doc.at(nodes[i]).parent
+        insert_node(mut rt, up, el, nodes[i])
+        loop {
+            insert_node(mut rt, el, nodes[i], base.NO_NODE)
+            i += 1
+            drop_empty(mut rt, el)
+            if i >= nodes.len() || rt.host.doc.at(el).next != nodes[i] { break }
+        }
+        if !look.attr.is_empty() { continue }
+        // One that was there already and this one become one.
+        for before in [true, false] {
+            let other = if before { rt.host.doc.at(el).prev } else { rt.host.doc.at(el).next }
+            if other.is_none() || html_tag(rt.host.doc, other) != html_tag(rt.host.doc, el) || !rt.host.doc.at(other).attrs.is_empty() { continue }
+            let first = rt.host.doc.at(el).first
+            while rt.host.doc.at(other).first.is_some() { let c = rt.host.doc.at(other).first; insert_node(mut rt, el, c, if before { first } else { base.NO_NODE }) }
+            remove_node(mut rt, other)
+        }
+    }
+}
+
+/// Empty text that a cut left after `n`.
+priv fn drop_empty(mut rt: js.Runtime, n: base.NodeId) {
+    let next = rt.host.doc.at(n).next
+    if text_node(rt.host.doc, next) && rt.host.doc.at(next).text.is_empty() { remove_node(mut rt, next) }
+}
+
+// -- Whole lines --------------------------------------------------------------------------------------------
+
+priv fn format_lines(mut rt: js.Runtime, top: base.NodeId, a: Bound, b: Bound, name: str, value: str) -> bool fails { js.Throw } {
+    if name == "outdent" && tagged(rt.host.doc, top, a.node, ["li", "blockquote"]).is_none() && tagged(rt.host.doc, top, b.node, ["li", "blockquote"]).is_none() { return false }
+    let anchor = caret_index(rt.host.doc, caret_spots(mut rt.host, top), a)
+    let focus = caret_index(rt.host.doc, caret_spots(mut rt.host, top), b)
+    let lines = chosen_lines(mut rt, top, a, b)?
+    if lines.is_empty() { return false }
+    match name {
+        "insertorderedlist" => list_lines(mut rt, top, lines, "ol")?
+        "insertunorderedlist" => list_lines(mut rt, top, lines, "ul")?
+        "indent" => for n in lines { indent_line(mut rt, top, n) }
+        "outdent" => {
+            let moved = false
+            for n in lines { if outdent_line(mut rt, top, n)? { moved = true } }
+            if !moved { return false }
+        }
+        "formatblock" => {
+            let tag = lower(value.replace("<", "").replace(">", "").trim_view())
+            if !(tag is "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" | "address" | "blockquote") { return false }
+            for n in lines { block_line(mut rt, top, n, tag) }
+        }
+        _ => {
+            let to: str = match name { "justifycenter" => "center", "justifyright" => "right", "justifyfull" => "justify", _ => "left" }
+            for n in lines {
+                let old: Vec<str> = []
+                for part in ha(rt.host.doc, n, "style").split(";") { if !part.trim_view().is_empty() && lower(part.split(":")[0].trim_view()) != "text-align" { old.push(base.own(part.trim_view())) } }
+                old.push("text-align: $to")
+                html_attr(mut rt, n, "style", .Some("${std.text.join(old, "; ")};"))
+            }
+        }
+    }
+    // Lines moved, and none was added, so the caret counts the same places.
+    let c = caret_spots(mut rt.host, top)
+    let last = c.list.len()
+    select_between(mut rt, caret_place(c, std.num.min(anchor, last)), caret_place(c, std.num.min(focus, last)))
+    true
+}
+
+/// The blocks that the selection is in. Text straight in `top` or in a cell gets a `<div>` for its line.
+priv fn chosen_lines(mut rt: js.Runtime, top: base.NodeId, a: Bound, b: Bound) -> Vec<base.NodeId> fails { js.Throw } {
+    let starts: Vec<base.NodeId> = []
+    if a != b { starts = chosen_texts(mut rt, top, a, b)? }
+    if starts.is_empty() {
+        let n = if text_node(rt.host.doc, a.node) { a.node } else { rt.host.doc.child_at(a.node, a.at) }
+        if n.is_none() && a.at > 0 { n = rt.host.doc.child_at(a.node, a.at - 1) }
+        starts.push(if n.is_some() { n } else { a.node })
+    }
+    let out: Vec<base.NodeId> = []
+    for s in starts {
+        let n = block_of(rt.host.doc, s, top)
+        if n == top || html_tag(rt.host.doc, n) is "td" | "th" | "blockquote" {
+            let line = edit_element(mut rt, top, "div")
+            let first = s
+            while first.is_some() && first != n && rt.host.doc.at(first).parent != n { first = rt.host.doc.at(first).parent }
+            if first == n || first.is_none() {
+                insert_node(mut rt, n, line, base.NO_NODE)
+                let _ = hold_open(mut rt, line)
+            } else {
+                while rt.host.doc.at(first).prev.is_some() && !line_ends(rt.host.doc, rt.host.doc.at(first).prev) { first = rt.host.doc.at(first).prev }
+                insert_node(mut rt, n, line, first)
+                let at = first
+                while at.is_some() && !(rt.host.doc.at(at).kind is .Element && edit_block(rt.host.doc, at)) {
+                    let next = rt.host.doc.at(at).next
+                    let ends = line_ends(rt.host.doc, at)
+                    insert_node(mut rt, line, at, base.NO_NODE)
+                    // The break is the end of a block now, unless the line has nothing else.
+                    if ends { if rt.host.doc.at(at).prev.is_some() { remove_node(mut rt, at) }; break }
+                    at = next
+                }
+            }
+            n = line
+        }
+        if !out.contains(n) { out.push(n) }
+    }
+    out
+}
+
+priv fn line_ends(d: dom.Document, n: base.NodeId) -> bool { d.at(n).kind is .Element && (html_tag(d, n) == "br" || edit_block(d, n)) }
+
+/// Move everything in `from` to the end of `to`.
+priv fn pour(mut rt: js.Runtime, from: base.NodeId, to: base.NodeId) {
+    while rt.host.doc.at(from).first.is_some() { let c = rt.host.doc.at(from).first; insert_node(mut rt, to, c, base.NO_NODE) }
+}
+
+/// The item around `n`, if its list is in `top` too.
+priv fn item_of(d: dom.Document, top: base.NodeId, n: base.NodeId) -> base.NodeId {
+    let li = tagged(d, top, n, ["li"])
+    if li.is_some() && d.at(li).parent != top && html_tag(d, d.at(li).parent) is "ul" | "ol" { li } else { base.NO_NODE }
+}
+
+priv fn list_lines(mut rt: js.Runtime, top: base.NodeId, lines: Vec<base.NodeId>, tag: str) fails { js.Throw } {
+    let same = lines.all({ n => let li = item_of(rt.host.doc, top, n); li.is_some() && html_tag(rt.host.doc, rt.host.doc.at(li).parent) == tag })
+    if same { for n in lines { let _ = outdent_line(mut rt, top, n)? }; return }
+    for n in lines {
+        let li = item_of(rt.host.doc, top, n)
+        if li.is_some() {
+            let list = rt.host.doc.at(li).parent
+            if html_tag(rt.host.doc, list) == tag { continue }
+            let other = edit_element(mut rt, top, tag)
+            let up = rt.host.doc.at(list).parent
+            insert_node(mut rt, up, other, list)
+            pour(mut rt, list, other)
+            remove_node(mut rt, list)
+            continue
+        }
+        let item = edit_element(mut rt, top, "li")
+        let up = rt.host.doc.at(n).parent
+        let list = rt.host.doc.at(n).prev
+        if list.is_none() || html_tag(rt.host.doc, list) != tag {
+            list = edit_element(mut rt, top, tag)
+            insert_node(mut rt, up, list, n)
+        }
+        insert_node(mut rt, list, item, base.NO_NODE)
+        if html_tag(rt.host.doc, n) is "div" | "p" { pour(mut rt, n, item); remove_node(mut rt, n) } else { insert_node(mut rt, item, n, base.NO_NODE) }
+    }
+}
+
+priv fn indent_line(mut rt: js.Runtime, top: base.NodeId, n: base.NodeId) {
+    let li = item_of(rt.host.doc, top, n)
+    let what = if li.is_some() { li } else { n }
+    let up = rt.host.doc.at(what).parent
+    let before = rt.host.doc.at(what).prev
+    let tag = if li.is_some() { base.own(html_tag(rt.host.doc, up)) } else { "blockquote" }
+    // Lines that are indented one after the other share what holds them.
+    let holds = before.is_some() && html_tag(rt.host.doc, before) == tag
+    if !holds {
+        before = edit_element(mut rt, top, tag)
+        if li.is_none() { html_attr(mut rt, before, "style", .Some("margin: 0 0 0 40px; border: none; padding: 0px;")) }
+        insert_node(mut rt, up, before, what)
+    }
+    insert_node(mut rt, before, what, base.NO_NODE)
+    if li.is_none() && html_tag(rt.host.doc, what) == "div" && rt.host.doc.at(what).attrs.is_empty() && !holds && rt.host.doc.at(before).next.is_none() && rt.host.doc.at(before).prev.is_none() { unwrap_node(mut rt, what) }
+}
+
+/// One step out of the innermost list or quote. False when it is in none.
+priv fn outdent_line(mut rt: js.Runtime, top: base.NodeId, n: base.NodeId) -> bool fails { js.Throw } {
+    let holder = tagged(rt.host.doc, top, n, ["li", "blockquote"])
+    if holder.is_none() { return false }
+    if html_tag(rt.host.doc, holder) == "blockquote" {
+        cut_apart(mut rt, holder, if n == holder { return false } else { n })?
+        unwrap_node(mut rt, holder)
+        return true
+    }
+    if item_of(rt.host.doc, top, n) != holder { return false }
+    let list = rt.host.doc.at(holder).parent
+    cut_apart(mut rt, list, holder)?
+    unwrap_node(mut rt, list)
+    let up = rt.host.doc.at(holder).parent
+    if html_tag(rt.host.doc, up) is "ul" | "ol" { return true }
+    if html_tag(rt.host.doc, up) == "li" {
+        // From a list in an item: what follows goes along, in the item that it is now.
+        cut_apart(mut rt, up, holder)?
+        unwrap_node(mut rt, up)
+        return true
+    }
+    // Out of all lists, it is a line of its own.
+    let c = rt.host.doc.at(holder).first
+    if c.is_some() && rt.host.doc.at(c).kind is .Element && edit_block(rt.host.doc, c) { unwrap_node(mut rt, holder); return true }
+    let line = edit_element(mut rt, top, "div")
+    insert_node(mut rt, up, line, holder)
+    pour(mut rt, holder, line)
+    remove_node(mut rt, holder)
+    true
+}
+
+priv fn block_line(mut rt: js.Runtime, top: base.NodeId, n: base.NodeId, tag: str) {
+    if html_tag(rt.host.doc, n) == tag { return }
+    let fresh = edit_element(mut rt, top, tag)
+    if html_tag(rt.host.doc, n) is "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" | "address" {
+        let style = base.own(ha(rt.host.doc, n, "style"))
+        if !style.is_empty() { html_attr(mut rt, fresh, "style", .Some(style)) }
+        let up = rt.host.doc.at(n).parent
+        insert_node(mut rt, up, fresh, n)
+        pour(mut rt, n, fresh)
+        remove_node(mut rt, n)
+    } else {
+        pour(mut rt, n, fresh)
+        insert_node(mut rt, n, fresh, base.NO_NODE)
+    }
+}

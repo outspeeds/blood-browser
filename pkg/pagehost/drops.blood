@@ -1,0 +1,56 @@
+/// Files that the window's person drags onto the page from another program.
+namespace pagehost
+
+/// Files over the page: the text is {"names"}, the amount 1 while they move, 2 when they are dropped and 0 when
+/// they are gone. What is dropped comes before that with `FILE`, for picker 0. The note `drag {"ok"}` says whether
+/// the page takes them, each time that changes.
+pub const DRAG: u32 = 76
+
+/// Pastes the files that came before with `FILE`, for picker 0: a picture on the clipboard is one, `image.png`.
+pub const PASTE_FILES: u32 = 77
+
+@derive(std.Json)
+priv struct Dragged { names: Vec<str> }
+
+fn Daily.drag(mut d: Daily, mut p: web.Page, r: Request) {
+    if p.host.view.phase is .Empty { return }
+    let (doc, n, at) = under(mut p, r.x, r.y)
+    let q = web.Pointer { at }
+    let was: Option<(u32, Vec<str>)> = if d.picks.find_index({ k => k.id == 0 }) is .Some(i) { .Some((d.picks[i].doc, d.picks[i].kinds.clone())) } else { .None }
+    // Another frame, or away.
+    if was is .Some(w) && (r.amount == 0 || w.0 != doc) && w.0 < p.host.documents() {
+        let from = web.Pointer { at: within(mut p, w.0, base.Point { x: r.x, y: r.y }) }
+        if p.open_heap(w.0) is .Some(h) { web.user_files_leave(mut p.runtimes[h.ix], from, w.1); p.close_heap(h) }
+    }
+    if r.amount == 0 { d.picks.retain { k => k.id != 0 }; return }
+    let i = d.carried(p.top)
+    if (try std.json.decode<Dragged>(r.text)) is .Ok(x) { d.picks[i].kinds = [kind_of(name) for name in x.names] }
+    let first = was.is_none() || d.picks[i].doc != doc
+    d.picks[i].doc = doc
+    d.picks[i].node = n
+    let ok = false
+    if p.open_heap(doc) is .Some(h) {
+        ok = web.user_files_over(mut p.runtimes[h.ix], n, q, d.picks[i].kinds, first)
+        if r.amount == 2 { let _ = web.user_files_drop(mut p.runtimes[h.ix], n, q, std.mem.take(mut d.picks[i].files)) }
+        p.close_heap(h)
+    }
+    if r.amount == 2 { d.picks.retain { k => k.id != 0 }; return }
+    if first || ok != d.picks[i].ok { d.say("drag", "{\"ok\":$ok}") }
+    d.picks[i].ok = ok
+}
+
+fn Daily.paste_files(mut d: Daily, mut p: web.Page) {
+    let i = d.carried(p.top)
+    let files = std.mem.take(mut d.picks[i].files)
+    d.picks.retain { k => k.id != 0 }
+    if files.is_empty() || p.host.view.phase is .Empty { return }
+    let doc = key_doc(mut p)
+    if p.open_heap(doc) is .Some(h) { let _ = web.user_paste_files(mut p.runtimes[h.ix], move files); p.close_heap(h) }
+}
+
+/// Where the files of a drag are kept: a picker that no page asked for.
+fn Daily.carried(mut d: Daily, top: u32) -> u64 {
+    if d.picks.find_index({ k => k.id == 0 }) is .Some(i) { return i }
+    d.picks.push(Picking { id: 0, doc: top, node: base.NO_NODE })
+    d.picks.len() - 1
+}

@@ -15,7 +15,7 @@ pub fn Host.refresh_forms(mut h: Host) {
         if h.doc.form_state(n) == bits { continue }
         h.doc.set_form_state(n, bits)
         // A new element is styled anyway.
-        if n.ix.to_u64() < known { h.doc.note_state(n) }
+        if n.ix.to_u64() < known { h.doc.note_state(n, false, dom.SEES_REST) }
     }
     h.doc.form_nodes = count
     h.doc.form_version = h.doc.version
@@ -47,7 +47,7 @@ pub fn Host.refresh_control(mut h: Host, n: base.NodeId) {
     let (bits, _) = control_state(h, n, tag, value_missing(h, n))
     if h.doc.form_state(n) == bits { return }
     h.doc.set_form_state(n, bits)
-    h.doc.note_state(n)
+    h.doc.note_state(n, false, dom.SEES_REST)
 }
 
 /// The bits of one control, and whether it makes a form around it invalid.

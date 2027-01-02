@@ -109,11 +109,12 @@ fn Easel.update(mut v: Easel, mut p: web.Page, mut hand: Hand, r: Request, ran: 
     if !v.ready && loading && now < v.blank_ns { return Scene {} }
     if !v.ready && p.host.view.phase is .Loading && too_early(now, v.opened_ns, v.worked_ns) { return Scene {} }
     if r.op == REDRAW { v.board.forget(); v.prints.clear() }
-    if r.op == HOVER { v.next_ns = std.num.min(v.next_ns, now + 2 * SHORTEST_GAP) }
+    let waits = lets_go(r)
+    if r.op is HOVER | DRAG || waits { v.next_ns = std.num.min(v.next_ns, now + 2 * SHORTEST_GAP) }
     let blinks = hand.blinks()
     if ran || r.op != IDLE || blinks || v.unsure && now >= v.sure_ns || v.behind && now >= v.look_ns { v.dirty = true }
-    let asked = !v.ready || !(r.op is IDLE | HOVER | SCROLL_TO)
-    let due = asked || blinks || now >= v.next_ns
+    let asked = !v.ready || !(r.op is IDLE | HOVER | SCROLL_TO | DRAG || waits)
+    let due = asked || !waits && (blinks || now >= v.next_ns)
     let moved = (p.host.view.scroll.y * r.scale).round().to_i32() != v.y
     let changed = false
     let redo = false
@@ -146,7 +147,7 @@ fn Easel.update(mut v: Easel, mut p: web.Page, mut hand: Hand, r: Request, ran: 
             v.sure_ns = now + SURE
             if !v.unsure { v.board.doubt() }
         } else if v.unsure && now >= v.sure_ns && r.op == IDLE { changed = true; v.unsure = false; v.sure_ns = now + 4 * SURE; v.board.recheck() }
-        else if (ran || asked) && !v.unsure { v.unsure = true; v.sure_ns = std.num.max(v.sure_ns, now + SURE) }
+        else if (ran || asked || waits) && !v.unsure { v.unsure = true; v.sure_ns = std.num.max(v.sure_ns, now + SURE) }
         let was = (v.caret, v.caret_part)
         v.caret = hand.caret_at(mut p)
         v.caret_part = p.part_with_focus(v.parts)
