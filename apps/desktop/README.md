@@ -45,6 +45,29 @@ One network process for the whole browser would close the registry and the inter
    the cache are then shared by all pages, which saves memory and handshakes.
 5. Fonts come from there as read-only shared memory, so page processes need no files at all.
 
+### Cookies and storage
+
+Until then a page's process holds the cookies of its sites, because it sends the requests itself. The window only
+narrows which sites those are: what it opened in that tab, and a few more after a click or key there. A page that
+took over its process can still read what its tab has, and use a click to reach another site.
+
+With the network process that ends, in this order, and each step works by itself:
+
+1. **One site for one process.** A navigation to another site stops at the page's process, also in the middle of a
+   redirect. The page says "the person goes to X", the window starts a process for X, and the old picture stays
+   until the new one has something. The window then keeps the history, since back and forward change processes. A
+   form sent to another site travels with its body, at most 64 MB. A spare process that is already running hides
+   the start.
+2. **Requests through the pipe.** The network process knows the pipe's site and adds the cookies. It sends the page
+   no `Set-Cookie` and no `HttpOnly` cookie, and `document.cookie` becomes a question to it. Frames of other sites
+   share the page's process, so their requests name the frame's origin. It can only be believed to be a frame
+   of this page, so their cookies stay in the partition of the pipe's site.
+3. **The keeper moves in.** Cookies and storage files are then read and written beside the jar, one copy for all tabs,
+   and `need`, `keep` and `share` go away. Files still need the unlocked keeper, which only takes sealed blocks by number.
+4. **Frames in processes of their own**, last, because drawing and input have to cross processes.
+
+Steps 1 and 2 close the hole. What a page can still do is use its own site as the person could.
+
 It is done when `probe-sandbox` also refuses the registry and every connection, and pages load as fast as before.
 
 This is an unofficial fork of [Blood Browser](https://github.com/context-dot-dev/blood-browser).
