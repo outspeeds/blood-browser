@@ -36,7 +36,7 @@ pub fn files_of(args: Vec<str>) -> (str, str) {
 
 /// The exit code of a command that is over, or nothing if this process is locked and should go on without the
 /// first argument. There is no way to open a page unlocked.
-pub fn lock(mut args: Vec<str>) -> Option<u8> needs { Lock } {
+pub fn lock(mut args: Vec<str>) -> Option<u8> needs { Lock, Far } {
     if std.os.target() is .Windows {
         if args.len() == 0 { return .None }
         if args[0] == LOCKED {
@@ -52,6 +52,9 @@ pub fn lock(mut args: Vec<str>) -> Option<u8> needs { Lock } {
         if args[0] == "probe-sandbox" { return .Some(Lock.probe().to_u8()) }
         // For an installer, or a window that has just opened.
         if args[0] == "prepare" { return .Some(Lock.prepare().to_u8()) }
+        if wants_apart(args) { return .Some(run_apart()) }
+        // Only ever started locked, by the line above.
+        if args[0] == "network" { return .Some(3) }
         if args[0] is "serve" | "probe" | "load" | "trace" | "survey" {
             let (out, list) = files_of(args)
             let code = Lock.run(std.bytes.of_str(out), std.bytes.of_str(list))

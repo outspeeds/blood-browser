@@ -13,7 +13,7 @@ pub shareable extern service Windows {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, Windows, Lock, Pipe, Keeping, jsjit.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Windows, Lock, Far, Pipe, Keeping, jsjit.Native } {
         let args = std.os.args()
         let kernels = kernel_mode(mut args)
         if lock(mut args) is .Some(code) { return code }
@@ -32,8 +32,10 @@ pub fn main() -> u8 {
                 .None => { std.sys.Stdio.eprintln("can't read the block list"); return 2 }
             }
         }
+        if args.len() == 1 && args[0] == "network" { return serve_network(config) }
         if args.len() > 0 && args[0] == "serve" {
             if std.os.target() is .Windows { let _ = Windows.go_first() }
+            if is_apart() { return with_far({ move io => with_kernels(kernels, move io, { move io, mut port => attended(move io, mut port) ?? 1 }) }) }
             return with_io(config, { move io => with_kernels(kernels, move io, { move io, mut port => attended(move io, mut port) ?? 1 }) })
         }
         if args.len() == 1 && args[0] == "index-fonts" { return with_io(config, { move io => index_fonts(move io) }) }
@@ -60,7 +62,7 @@ pub fn main() -> u8 {
             }
             return with_io(config, { move io => survey(move io, url, script) })
         }
-        std.sys.Stdio.eprintln("usage: pagehost [--kernels] serve [--block FILE] | pagehost probe URL OUT.png | pagehost trace URL | pagehost survey URL [SCRIPT.js] | pagehost keep FOLDER | pagehost probe-sandbox")
+        std.sys.Stdio.eprintln("usage: pagehost [--kernels] serve [--block FILE | --apart] | pagehost probe URL OUT.png | pagehost trace URL | pagehost survey URL [SCRIPT.js] | pagehost keep FOLDER | pagehost probe-sandbox")
         2
     }
 }
