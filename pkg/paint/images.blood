@@ -26,6 +26,10 @@ pub struct Encoded {
 /// or has failed.
 pub const COMING: u32 = 0xFFFF_FFFF
 
+/// In `Images.density`, for a frame with a video in it: its picture takes the place of what is under it, so that the
+/// video's hole goes through this page too.
+pub const REPLACES: f32 = -1.0
+
 /// Pictures only get better: an item may go from `Broken` to something else, but what was painted
 /// once stays, because a render cache remembers decoded files and styled SVG by index.
 pub struct Images {

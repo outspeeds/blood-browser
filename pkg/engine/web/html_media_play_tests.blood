@@ -151,3 +151,23 @@ test "pieces of files" {
     assert media_piece(206, "bytes 10-19/200", 10) == .Some((10, 200)) && media_piece(206, "bytes 0-9/*", 10) == .Some((0, 0))
     assert media_piece(200, "", 30) == .Some((0, 30)) && media_piece(404, "", 9) == .None && media_piece(206, "", 9) == .None
 }
+
+test "a video in a frame is placed in the page around it, and both leave a hole" {
+    let p = media_page("<body style='margin:0'><iframe style='border:0;margin:40px 0 0 30px;width:400px;height:300px'></iframe><video src=/v.mp4></video>")?
+    defer p.close()
+    let _ = act(mut p, "const d = document.querySelector('iframe').contentDocument; d.body.style.margin = 0; d.body.append(v); v.src = '/v.mp4'; 0")?
+    feed(mut p)?
+    say_state(mut p, 0, 0, 8)?
+    let places = p.media_turn()
+    assert places.len() == 1 && places[0].picture && places[0].at == base.Rect { x: 30.0, y: 40.0, w: 320.0, h: 180.0 }
+    let shot = p.screenshot(ShotOptions {})?
+    assert shot.px[(50 * 800 + 40) * 4 + 3] == 0 && shot.px[(50 * 800 + 10) * 4 + 3] == 255 && shot.px[(300 * 800 + 40) * 4 + 3] == 255
+}
+
+test "WebM is offered where there is a decoder for it" {
+    let all = "h264aac vp9 av1 opus"
+    assert can_play("", "video/webm; codecs=vp9") == "" && can_play("", "video/webm") == "" && can_play(all, "video/webm") == "maybe"
+    assert can_play(all, "video/webm; codecs=\"vp9, opus\"") == "probably" && can_play(all, "video/webm; codecs=\"vp09.00.10.08, opus\"") == "probably"
+    assert can_play(all, "video/webm; codecs=avc1.42E01E") == "" && can_play(all, "audio/webm; codecs=vp9") == "" && can_play(all, "audio/webm; codecs=opus") == "probably"
+    assert can_play(all, "video/webm; codecs=vp8") == "" && can_play(all, "video/mp4; codecs=av01.0.05M.08") == "probably"
+}

@@ -8,11 +8,7 @@ priv fn paint_picture(mut p: Painter, mut db: fonts.FontDb, images: Images, ix: 
     match images.items[ix] {
         .Pixels(bm) => draw_bitmap(mut p.c.canvas, bm, dst, part, q, alpha)
         // What lies under the page shows through a hole.
-        .Encoded(e) => if e.bytes.is_empty() {
-            let hole = raster.Path.new()
-            hole.rect(dst)
-            p.c.fill(hole, .NonZero, .Solid(base.BLACK), .DstOut)
-        } else {
+        .Encoded(e) => if e.bytes.is_empty() { cut_out(mut p, dst) } else {
             decode_once(mut p, ix, e, dst, part)
             if p.cache.decoded.get_view(ix) is .Some(bm) { draw_bitmap(mut p.c.canvas, bm, dst, part, q, alpha) }
         }
@@ -23,6 +19,13 @@ priv fn paint_picture(mut p: Painter, mut db: fonts.FontDb, images: Images, ix: 
         }
         .Broken => {}
     }
+}
+
+/// Leaves nothing in `r`.
+priv fn cut_out(mut p: Painter, r: base.Rect) {
+    let hole = raster.Path.new()
+    hole.rect(r)
+    p.c.fill(hole, .NonZero, .Solid(base.BLACK), .DstOut)
 }
 
 priv fn draw_bitmap(mut c: raster.Canvas, bm: raster.Bitmap, dst: base.Rect, part: base.Rect, q: raster.Sampling, alpha: f32) {
@@ -157,6 +160,7 @@ priv fn paint_object(mut p: Painter, mut db: fonts.FontDb, v: View, b: u32, area
     let over = dst.x < show.x || dst.y < show.y || dst.right() > show.right() || dst.bottom() > show.bottom()
     let clip = is_round(shape) || over
     if clip { save(mut p); clip_box(mut p, shape) }
+    if !p.c.record && v.images.density.lookup(v.tree.boxes[b].node.ix) is .Some(k) && k == REPLACES { cut_out(mut p, dst) }
     // Resolve SVG preserveAspectRatio in the unsnapped object viewport,
     // then fit that picture to the device rectangle just like a bitmap.
     // Fitting the viewBox directly to rounded edges can add letterboxing.

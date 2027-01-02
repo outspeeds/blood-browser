@@ -696,7 +696,7 @@ priv fn paint_frames(mut h: Host, clip: base.Rect) {
             h.enter(me)
             continue
         }
-        let map = if sad { failure_picture(area.w, area.h, h.o.scale) } else { h.paint(area, base.TRANSPARENT) }
+        let map = if sad { failure_picture(area.w, area.h, h.o.scale) } else { h.paint(area, if films_in(mut h) { base.WHITE } else { base.TRANSPARENT }) }
         h.enter(me)
         if h.view.frame_pictures.lookup(todo[i].0) is .Some(at) {
             h.pictures.items[at] = .Pixels(move map)
