@@ -632,6 +632,7 @@ priv fn execute_nested(mut rt: Runtime, ops: [u32], outer_turns: u32) -> bool fa
     set_kernel_slot(mut rt, idx, owner, slot)
     if fresh {
         if !jsjit.slot_ready(port, owner, slot) {
+            if jsjit.slot_soon(owner) { return false }
             jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_REFUSED, 1)
             if jsjit.stat_pages(rt.host.jit_stats) == 0 { rt.host.attach_jit(.None) }
             return false

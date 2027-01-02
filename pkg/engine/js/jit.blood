@@ -802,6 +802,7 @@ priv fn execute_kernel(mut rt: Runtime, id: u32, n: u32, mode: u32) -> bool fail
     set_kernel_slot(mut rt, id, k.owner_id, k.slot)
     if fresh {
         if !jsjit.slot_ready(port, k.owner_id, k.slot) {
+            if jsjit.slot_soon(k.owner_id) { set_kernel_heat(mut rt, id, 128); return false }
             jsjit.stat_add(mut rt.host.jit_stats, jsjit.STAT_REFUSED, 1)
             set_kernel_heat(mut rt, id, NIL)
             // A late allocation/policy failure before first publication:

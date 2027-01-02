@@ -9,6 +9,8 @@ pub shareable extern service Native {
     fn release(code: std.ffi.Ptr<u8>) = "bb_kernel_free"
     fn supported() -> i32 = "bb_kernel_supported"
     fn permitted() -> i32 = "bb_kernel_permitted"
+    /// 1 while another process that makes the code is still starting.
+    fn coming() -> i32 = "bb_kernel_coming"
 }
 
 pub const MAX_PAGES: u32 = 64
@@ -72,6 +74,10 @@ priv const HDR_N_OPS: u64 = WORDS.to_u64() + 2
 priv const HDR_DEADLINE: u64 = WORDS.to_u64() + 3
 priv const HDR_OK: u64 = WORDS.to_u64() + 4
 priv const HDR_END: u64 = WORDS.to_u64() + 5
+/// In `HDR_OK`: nothing ran, because the process that makes the code isn't there yet.
+priv const STARTING: u64 = 2
+/// The owner of a slot that can be asked for again soon. No page has this number.
+priv const SOON: u64 = std.u64.MAX
 
 pub linear struct Port {
     priv send: std.sync.Sink<Vec<u64>>
@@ -183,6 +189,12 @@ pub fn serve(jobs: std.sync.Channel<Vec<u64>>, back: std.sync.Sink<Vec<u64>>) ->
                 slot = pages.len().to_u32()
                 stats.pages += 1
                 stats.published += 1
+            } else if Native.coming() == 1 {
+                msg[HDR_MODE_SLOT] = mode.to_u64()
+                msg[HDR_OK] = STARTING
+                msg.truncate(HDR_END)
+                if move back.send(move msg) is .Err(_) { break }
+                continue
             } else { stopped = true }
         }
         let ok = false
@@ -234,6 +246,8 @@ pub fn Ticket.current(t: Ticket, p: Port) -> bool { t.owner == p.id }
 pub fn Ticket.ready(t: Ticket, p: Port) -> bool { t.slot != 0 && t.current(p) }
 
 @inline pub fn slot_current(p: Port, owner: u64) -> bool { owner == p.id }
+/// After a request that got no slot: whether it is worth asking again.
+@inline pub fn slot_soon(owner: u64) -> bool { owner == SOON }
 @inline pub fn slot_ready(p: Port, owner: u64, slot: u32) -> bool { slot != 0 && owner == p.id }
 
 pub fn execute_slot(p: Port, mut owner: u64, mut slot: u32, ops: [u32], mode: u32, mut data: Vec<u64>, n: u32, deadline: u64 = 0) -> bool {
@@ -259,9 +273,10 @@ pub fn execute_slot(p: Port, mut owner: u64, mut slot: u32, ops: [u32], mode: u3
         data = Vec.filled(WORDS.to_u64(), 0)
         return false
     }
-    owner = p.id
+    let soon = reply[HDR_OK] == STARTING
+    owner = if soon { SOON } else { p.id }
     slot = (reply[HDR_MODE_SLOT] >> 32).to_u32()
-    let ok = reply[HDR_OK] != 0
+    let ok = reply[HDR_OK] == 1
     reply.truncate(WORDS.to_u64())
     data = move reply
     ok

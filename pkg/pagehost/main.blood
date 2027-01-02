@@ -16,7 +16,9 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, Windows, Lock, Far, Pipe, Keeping, jsjit.Native } {
         let args = std.os.args()
         let kernels = kernel_mode(mut args)
-        if lock(mut args) is .Some(code) { return code }
+        let native = take_switch(mut args, NATIVE_JS)
+        if lock(mut args, native) is .Some(code) { return code }
+        if native && std.os.target() is .Windows { kernels = if Lock.native_page() == 1 { "" } else { "0" } }
         // It writes the user's files, so it isn't locked, and never opens a page.
         if args.len() == 2 && args[0] == "keep" { return keep(args[1]) ?? 1 }
         if args.len() > 0 && args[0] is "media" | "__media" && std.os.target() is .Windows {

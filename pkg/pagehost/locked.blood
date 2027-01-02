@@ -17,6 +17,15 @@ pub shareable extern service Lock {
     fn probe_inside(pid: u32, port: u32, file: [u8], shared: [u8]) -> i32 = "pagehost_probe_inside";
     @target(os: "windows")
     fn prepare() -> i32 = "pagehost_prepare";
+    /// Before a page starts: it may have machine code made by another process. 1 if that is ready.
+    @target(os: "windows")
+    fn native_js() -> i32 = "pagehost_native_js";
+    /// In the page: 1 if its starter did so.
+    @target(os: "windows")
+    fn native_page() -> i32 = "pagehost_native_page";
+    /// The process that makes the code, until its page ends.
+    @target(os: "windows")
+    fn native_make() -> i32 = "pagehost_native_make";
     /// Lets locked processes read a file: for whoever writes the filter lists.
     @target(os: "windows")
     fn share(path: [u8]) -> i32 = "pagehost_share";
@@ -24,6 +33,8 @@ pub shareable extern service Lock {
 
 /// The first argument of a process that must be locked.
 pub const LOCKED: str = "__locked"
+/// What `sandbox.c` calls the process that makes machine code.
+const MAKER: str = "maker"
 
 /// Where a command's picture goes and which block list it reads: files that only the starter can open.
 pub fn files_of(args: Vec<str>) -> (str, str) {
@@ -36,12 +47,14 @@ pub fn files_of(args: Vec<str>) -> (str, str) {
 
 /// The exit code of a command that is over, or nothing if this process is locked and should go on without the
 /// first argument. There is no way to open a page unlocked.
-pub fn lock(mut args: Vec<str>) -> Option<u8> needs { Lock, Far } {
+/// `native`: the program got `--native-js`.
+pub fn lock(mut args: Vec<str>, native: bool) -> Option<u8> needs { Lock, Far, std.sys.Stdio } {
     if std.os.target() is .Windows {
         if args.len() == 0 { return .None }
         if args[0] == LOCKED {
             if Lock.inside() != 1 { return .Some(3) }
             let _ = try args.remove(0)
+            if args.len() == 1 && args[0] == MAKER { return .Some(Lock.native_make().to_u8()) }
             if args.len() == 5 && args[0] == "probe-sandbox" {
                 let pid = (std.num.parse_u64(args[1]) ?? return .Some(2)).to_u32()
                 let port = (std.num.parse_u64(args[2]) ?? return .Some(2)).to_u32()
@@ -52,6 +65,9 @@ pub fn lock(mut args: Vec<str>) -> Option<u8> needs { Lock, Far } {
         if args[0] == "probe-sandbox" { return .Some(Lock.probe().to_u8()) }
         // For an installer, or a window that has just opened.
         if args[0] == "prepare" { return .Some(Lock.prepare().to_u8()) }
+        // Only ever started locked, by the line above. Without it the page does without machine code.
+        if args.len() > 0 && args[0] == MAKER { return .Some(3) }
+        if native && args.len() > 0 && args[0] is "serve" | "probe" && Lock.native_js() != 1 { std.sys.Stdio.eprintln("native code can't be made here; the interpreter does its work") }
         if wants_apart(args) { return .Some(run_apart()) }
         // Only ever started locked, by the line above.
         if args[0] == "network" { return .Some(3) }

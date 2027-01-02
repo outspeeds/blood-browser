@@ -1,19 +1,25 @@
-/// Machine code for hot loops (`pkg/jsjit`). It is off unless the program gets `--kernels`: the page sandbox forbids
-/// new executable memory. Even then the interpreter does the work if `BLOOD_JS_JIT=0` is set or Windows refuses.
+/// Machine code for hot loops (`pkg/jsjit`). It is off unless the program gets one of two switches.
+///
+/// `--native-js`: on Windows a second locked process makes the code and hands it to the page, which keeps its lock. It
+/// starts with the first hot loop. See "Under the lock" in docs/JS-JIT.md.
+///
+/// `--kernels`: the page makes the code itself, which the page sandbox forbids. The interpreter does the work if
+/// `BLOOD_JS_JIT=0` is set or Windows refuses.
 namespace pagehost
 
 pub const KERNELS: str = "--kernels"
+pub const NATIVE_JS: str = "--native-js"
 
 /// Takes the switch out of the arguments, wherever it stands. The answer is the setting `jsjit.enabled` reads.
 /// The starter of a locked process passes its command line on as it was, so the switch is taken out there again.
 pub fn kernel_mode(mut args: Vec<str>) -> str needs { std.sys.Env } {
-    if take_switch(mut args) { std.sys.Env.var("BLOOD_JS_JIT") ?? "" } else { "0" }
+    if take_switch(mut args, KERNELS) { std.sys.Env.var("BLOOD_JS_JIT") ?? "" } else { "0" }
 }
 
-priv fn take_switch(mut args: Vec<str>) -> bool {
+fn take_switch(mut args: Vec<str>, name: str) -> bool {
     let found = false
     let kept: Vec<str> = []
-    for a in args { if a == KERNELS { found = true } else { kept.push(a.clone()) } }
+    for a in args { if a == name { found = true } else { kept.push(a.clone()) } }
     args = move kept
     found
 }
@@ -46,8 +52,8 @@ pub fn with_kernels<R>(mode: str, move io: net.Handle, body: (move net.Handle, m
 
 test "the switch can stand anywhere and leaves the other arguments alone" {
     let args: Vec<str> = ["serve", "--kernels", "--block", "ads.txt"]
-    assert take_switch(mut args)
+    assert take_switch(mut args, KERNELS)
     assert args == ["serve", "--block", "ads.txt"]
-    assert !take_switch(mut args)
+    assert !take_switch(mut args, KERNELS) && !take_switch(mut args, NATIVE_JS)
     assert args.len() == 3
 }
