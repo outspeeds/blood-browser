@@ -408,6 +408,7 @@ pub fn Io.job_head(mut io: Io, j: u32, status: u16, reason: str, headers: Vec<ne
     if io.jobs[ji].cors {
         if cors_refusal(headers, io.job_origin(ji), io.jobs[ji].req.credentials) is .Some(why) { io.job_fail(j, .Cors, why); return false }
     }
+    io.heed_hints(j, status, headers)
     io.jobs[ji].keep = []
     if status != 204 && status != 304 && io.jobs[ji].method != "HEAD" && header_get(headers, "content-length") is .Some(n) {
         if (std.num.parse_u64(n) ?? 0) > io.body_limit(ji) { io.job_fail(j, .TooLarge, "the answer is larger than allowed ($n bytes)"); return false }
