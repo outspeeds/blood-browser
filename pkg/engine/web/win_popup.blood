@@ -516,6 +516,19 @@ pub fn Window_resize_by(mut rt: js.Runtime, dx: i32, dy: i32) {
 
 /// How many retired documents keep everything, for scripts that still hold something of theirs.
 priv const KEEP_RETIRED: u64 = 8
+/// And how much all but the last of them may hold together. A page that runs one program after the other in a frame
+/// would otherwise keep many of them.
+priv const KEEP_BYTES: u64 = 8_388_608
+
+/// About what a retired document holds: its script heap, and what comes with its nodes.
+priv fn weight_of(p: Page, d: u32) -> u64 {
+    let out = p.host.parked[d].doc.nodes.len() * 1024
+    let realm = p.host.parked[d].view.scripts.realm
+    if realm != NO_SLOT && realm < p.runtimes.len_linear() {
+        out += p.runtimes[realm].heap.cap() * 8 + p.runtimes[realm].latin.cap() + p.runtimes[realm].wide.cap() * 2 + p.runtimes[realm].buffer_bytes
+    }
+    out
+}
 
 /// Whether there are too many documents for another.
 pub fn Host.crowded(h: Host) -> bool {
@@ -542,8 +555,14 @@ priv fn sweep_documents(mut p: Page) {
             retired.push(d)
         }
     }
-    if retired.len() > KEEP_RETIRED { for i in 0..retired.len() - KEEP_RETIRED { hollow(mut p, retired[i]) } }
-    p.host.sweep_at = if deferred { 0 } else { p.host.documents() + 12 }
+    let held: u64 = 0
+    for i in 0..retired.len() {
+        let d = retired[retired.len() - 1 - i]
+        held += weight_of(p, d)
+        if i > 0 && (i >= KEEP_RETIRED || held > KEEP_BYTES) { hollow(mut p, d) }
+    }
+    // This looks at every document there ever was, so with very many it waits for more new ones.
+    p.host.sweep_at = if deferred { 0 } else { p.host.documents() + 1 + p.host.documents() / 64 }
 }
 
 priv fn hollow(mut p: Page, d: u32) {
