@@ -337,7 +337,7 @@ priv fn media_came(mut s: Studio, mut h: Host, i: u32, generation: u64, head: Op
     }
     // Only what was asked for, or all of it. A server that sends anything else would be asked without end.
     let fits = match at { .Some(a) => a.0 == asked || a.0 == 0 && a.1 == bytes.len() && asked < a.1, .None => false }
-    if !fits { at = .None }
+    if !fits || bytes.is_empty() { at = .None }
     if at is .Some(a) {
         s.players[i].has_file = true
         s.players[i].file.give(a.0, bytes, a.1)

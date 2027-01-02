@@ -285,7 +285,7 @@ pub const FAR_US: i64 = 1_000_000_000_000_000_000
 /// Ticks in microseconds, never beyond `FAR_US`.
 priv fn micro(ticks: i64, scale: u32) -> i64 {
     let s = std.num.max(scale, 1).to_i64()
-    let whole = std.num.max(0 - FAR_US / 1_000_000, std.num.min(ticks / s, FAR_US / 1_000_000 - 1))
+    let whole = std.num.max(1 - FAR_US / 1_000_000, std.num.min(ticks / s, FAR_US / 1_000_000 - 1))
     whole * 1_000_000 + ticks % s * 1_000_000 / s
 }
 /// The same for how long something lasts.
