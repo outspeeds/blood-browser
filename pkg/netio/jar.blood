@@ -281,7 +281,9 @@ priv fn strangers(u: std.url.Url, above: [str]) -> bool {
 /// Every input path uses the same bounded publication queue. The page forwards
 /// full batches to its context before the tail returned by CookieChanges.
 pub fn Io.set_cookie(mut io: Io, u: std.url.Url, line: str, src: CookieFrom, rel: SiteRel, nav: bool, now: i64, top: str = "", ancestor: bool = false) {
-    io.jar.set_line(u,line,src,rel,nav,now,top,ancestor,io.keeps_apart(u,top))
+    let apart = io.keeps_apart(u,top)
+    if apart { io.trackers.keep_apart(u.host) }
+    io.jar.set_line(u,line,src,rel,nav,now,top,ancestor,apart)
     let batch = io.jar.take_full_changes()
     if !batch.is_empty() { io.emit(.CookieBatch(move batch)) }
 }

@@ -120,6 +120,9 @@ pub fn Host.shield_counts(mut h: Host) -> Option<(u32, u32)> {
     if got.len() < 8 { .None } else { .Some((std.bytes.load_u32_le(got, 0), std.bytes.load_u32_le(got, 4))) }
 }
 
+/// Who tried to follow the person on this page: see `net.Trackers.text`.
+pub fn Host.trackers(mut h: Host) -> str { std.text.from_utf8_lossy(shield_ask(mut h, "who")) }
+
 /// Global Privacy Control, as the `Sec-GPC` header says it.
 pub fn Navigator_global_privacy_control(rt: js.Runtime) -> bool { ua_bool(rt, "shield") }
 

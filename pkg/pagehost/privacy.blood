@@ -4,6 +4,9 @@ namespace pagehost
 
 /// The window's request with new switches: see `net.Shields.parse`. They hold from the next page on.
 pub const OP_SHIELDS: u32 = 30
+/// Who tried to follow the person on this page. The answer has no picture, and its title is the text that
+/// `net.Trackers.text` describes.
+pub const OP_TRACKERS: u32 = 31
 
 pub struct Shielding { on: bool = false, seen: Map<u64, (u64, u64)> = Map.new(), next_ns: u64 = 0, asked: u32 = 0, stopped: u32 = 0 }
 
