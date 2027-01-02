@@ -388,7 +388,7 @@ priv fn stays_inside(e:Engine, d:dom.Document, n:base.NodeId, name:base.Atom, ol
 /// intact. A move out of the document also logged the connected parent.
 pub fn Engine.unchanged(e:Engine, d:dom.Document, mut st:Styles) -> bool {
     let delta = d.version.wrapping_sub(st.version)
-    if delta == 0 || !d.log_mutations || delta != d.changes.len() || delta > 4096 ||
+    if delta == 0 || st.unfinished || !d.log_mutations || delta != d.changes.len() || delta > 4096 ||
         e.dirty || e.media != e.last_media || e.quirks != (d.quirks is .Yes) { return false }
     if e.selective && delta == 1 && write_measurement(e,d,mut st) {
         st.local_edit = base.NO_NODE
@@ -747,6 +747,9 @@ priv fn change_root(e:Engine, d:dom.Document, c:dom.Change, w:Concerned, steady:
 
 /// What to match again. Walks begin at `roots`, none inside another, or at every top element.
 priv struct Plan {
+    /// The walk ran out of time, and how many elements it styled since it last looked at the clock.
+    cut:bool = false
+    styled:u32 = 0
     roots:Vec<base.NodeId> = []
     everywhere:bool = false
     /// Elements to look at with nothing below them, unless that inherits from them.

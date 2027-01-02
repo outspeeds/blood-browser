@@ -26,6 +26,27 @@ priv fn detached_changes(d: dom.Document) -> bool {
     true
 }
 
+/// The longest that one styling of a page somebody uses may take.
+const LIVE_STYLE_NS: u64 = 1_500_000_000
+
+/// Lets the next styling go on with what the last one had no time for. True if there is such a document. Only between
+/// two answers to the window: everything that looks at a page in one answer shall see the same styles.
+pub fn Page.resume_styles(mut p: Page) -> bool {
+    let back = p.host.at
+    let any = false
+    for d in 0u32..p.host.documents() {
+        p.host.enter(d)
+        if p.host.view.retired || !p.host.view.styles.unfinished { continue }
+        let n = p.host.doc.at(p.host.doc.root).first
+        while n.is_some() && !(p.host.doc.at(n).kind is .Element) { n = p.host.doc.at(n).next }
+        if n.is_none() { continue }
+        p.host.doc.note_state(n)
+        any = true
+    }
+    p.host.enter(back)
+    any
+}
+
 /// Bring `h.view.styles` up to date.
 pub fn Host.ensure_style(mut h: Host) {
     hold_place(mut h)
@@ -64,6 +85,9 @@ pub fn Host.ensure_style(mut h: Host) {
         let logged = h.doc.changes.len() == h.doc.version.wrapping_sub(h.view.styles.version)
         let at = if h.o.timings { now() } else { 0 }
         h.view.css.explaining = h.o.timings
+        // A window waits for this. What it gets is a page that fills up, and `resume_styles` goes on with it.
+        h.view.css.stop_ns = if h.o.live { now() + LIVE_STYLE_NS } else { 0 }
+        let late = h.view.styles.unfinished
         let started = at
         let incremental = false
         if whole {
@@ -84,24 +108,26 @@ pub fn Host.ensure_style(mut h: Host) {
             if h.doc.changes.len() != steps { h.doc.log_restyle() }
             h.view.css.restyle(mut h.doc, mut h.view.styles)
         }
+        // Styles for animations and fonts come after this, and have no limit.
+        h.view.css.stop_ns = 0
         if h.o.timings {
             h.clock.add(if whole { "style sheets" } else if h.view.styles.local_edit.is_some() { "style local" } else { "style other" },(now()-at)/1000)
             at = now()
             note_pass(mut h,(at-started)/1000)
         }
-        let batch = !whole && !h.view.layout_dirty && h.o.layout_mode is .Batch &&
+        let batch = !late && !whole && !h.view.layout_dirty && h.o.layout_mode is .Batch &&
             h.view.layout_fonts == h.db.version && attribute_journal(h)
-        let quiet_journal = logged && h.view.styled && h.o.layout_mode is .Demand | .Batch && no_layout_input(h)
+        let quiet_journal = !late && logged && h.view.styled && h.o.layout_mode is .Demand | .Batch && no_layout_input(h)
         // A script may replace a whole detached subtree (as virtual-DOM
         // libraries do while preparing their next view). Such mutations do
         // not affect style, layout or resources until the subtree is
         // connected. Do not mark the published tree dirty for them.
-        let detached_journal = logged && h.view.styled && !whole && !h.view.sheets_dirty &&
+        let detached_journal = !late && logged && h.view.styled && !whole && !h.view.sheets_dirty &&
             h.cssom.anims.is_empty() && detached_changes(h.doc)
         h.doc.changes.clear()
         h.view.styled = true
         h.view.style_pass += 1
-        let clean = !whole && !h.view.layout_dirty && h.cssom.anims.is_empty()
+        let clean = !late && !whole && !h.view.layout_dirty && h.cssom.anims.is_empty()
         let quiet = !h.view.layout_dirty && quiet_journal && h.view.layout_fonts == h.db.version && !faces_wait(h)
         let detached = !h.view.layout_dirty && detached_journal && h.view.layout_fonts == h.db.version && !faces_wait(h)
         h.view.layout_dirty = !detached
@@ -174,6 +200,8 @@ priv fn solve_requested(mut h:Host,reason:str,target:base.NodeId,clean:bool) -> 
     if h.view.inline_reads.candidate != layout.NONE { h.view.inline_reads = InlineReads {} }
     h.fonts_ready()
     register_faces(mut h)
+    // On a page somebody uses, sizes that go by containers may settle with its next change, if they take this long.
+    let stop = if h.o.live { now() + LIVE_STYLE_NS } else { 0 }
     // Each round loads the fonts the last one found missing; fallbacks can need another.
     for _round in 0..5 {
         h.clock.start()
@@ -237,7 +265,7 @@ priv fn solve_requested(mut h:Host,reason:str,target:base.NodeId,clean:bool) -> 
             h.view.layout_other = false
             h.view.layout_touched.clear()
             if h.o.check_layout { check_pass(h,false) }
-            if pass == 5 || h.view.styles.containers.is_empty() { break }
+            if pass == 5 || h.view.styles.containers.is_empty() || pass != 0 && stop != 0 && now() >= stop { break }
             let measured: Map<u32, base.Size> = Map.new()
             for node in h.view.styles.containers {
                 let box = h.view.tree.of_node[node.ix]

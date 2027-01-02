@@ -445,6 +445,8 @@ pub struct Styles {
     /// Slots of `pool` and `texts` that nothing uses, for the styles to come (see slots.blood).
     pub free: Vec<u32> = []
     pub free_texts: Vec<u32> = []
+    /// The last walk ran out of time (`Engine.stop_ns`): some elements have no style yet, or an old one. See rest.blood.
+    pub unfinished: bool = false
     /// How large the pool may get before another look for such slots.
     pub enough: u64 = 0
     pub texts: Vec<TextStyle>

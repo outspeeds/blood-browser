@@ -432,6 +432,8 @@ priv fn has_inline_sibling_func(attrs: [dom.Attr]) -> bool {
 /// everything can. `alone`: end at `top` and tell what those below it have to know.
 priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: Plan, top: base.NodeId, depth: u32, all: bool, alone: bool = false) -> u8 {
     if depth > 32 { return NOTHING }
+    // What it would inherit from has to wait, so it does, too.
+    if depth == 0 && st.unfinished && top != doc.root && doc.at(top).parent != doc.root && style_parent(doc,st,top) == NO_STYLE { return NOTHING }
     let tree = if depth == 0 { doc.root } else { top }
     let n = top
     let before_top = st.of_node[top.ix]
@@ -499,6 +501,7 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
         let parent = NO_STYLE
         // It comes by only for what it inherits: the same rules match.
         let heir = false
+        if visit && !alone && put_off(e,mut st,mut plan,n) { visit = false }
         if visit {
             if n != top { ordinal = ordinals[level] + 1; ordinals[level] = ordinal }
             parent = style_parent(doc,st,n)
@@ -517,6 +520,7 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
             }
         }
         if visit {
+            plan.styled += 1
             hits.clear()
             let el = doc.at(n)
             let moving = !e.anims.is_empty() && has_samples(e, n)
@@ -953,6 +957,7 @@ pub fn Engine.restyle(mut e: Engine, mut doc: dom.Document, mut styles: Styles) 
         return
     }
     styles.asked_for.clear()
+    let late = styles.unfinished
     let swept = crowded(e,styles)
     if swept { reuse_slots(mut e,mut styles) }
     // The prints don't say in which order the sheets are, and one that comes back can have another place.
@@ -990,12 +995,13 @@ pub fn Engine.restyle(mut e: Engine, mut doc: dom.Document, mut styles: Styles) 
         let .Attr { target,name,.. } = doc.changes[i] else { only = base.NO_NODE; break }
         if target != only || (name != base.atom.STYLE && name != base.atom.CLASS) { only = base.NO_NODE; break }
     }
-    if only.is_some() && (swept || e.shadows || !e.anims.is_empty() || styles.local_edits >= 65536 || styles.of_node[only.ix] == NO_STYLE) { only = base.NO_NODE }
+    if only.is_some() && (swept || late || e.shadows || !e.anims.is_empty() || styles.local_edits >= 65536 || styles.of_node[only.ix] == NO_STYLE) { only = base.NO_NODE }
     let had_generated = only.is_some() && generated(styles,only)
     styles.walk += 1
     e.last_why = plan.why
     walk(mut e,mut doc,mut styles,mut plan)
-    if !known { sweep(mut styles) }
+    if late && !plan.cut { finish(mut e,mut doc,mut styles) }
+    else if !known && !plan.cut { sweep(mut styles) }
     if only.is_some() {
         styles.local_edits += 1
         if !had_generated && !generated(styles,only) {

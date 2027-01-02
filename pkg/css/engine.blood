@@ -55,6 +55,8 @@ pub struct Engine {
     priv watches:Vec<Watch> = []
     /// By a name that selectors look at on one element for the sake of another: which others.
     priv reads:Map<u32,Subjects> = Map.new()
+    /// When a walk has to stop, by `std.perf.now_ns`, and 0 for never. See rest.blood.
+    pub stop_ns:u64 = 0
     /// Somebody will ask for `explain`.
     pub explaining:bool = false
     priv last_why:u32 = 0

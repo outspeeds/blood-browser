@@ -50,3 +50,6 @@ pkg/engine/web/input_files_tests.blood
 pkg/css/restyle_fuzz_tests.blood
 pkg/engine/web/batch_tests.blood
 pkg/engine/web/focus_scroll_tests.blood
+pkg/engine/web/anim_start_tests.blood
+pkg/engine/web/transition_sites_tests.blood
+pkg/engine/web/observe_frame_tests.blood

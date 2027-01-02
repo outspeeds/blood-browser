@@ -97,6 +97,15 @@ priv fn reindex_id(mut d: Document, n: base.NodeId, id: base.Atom) {
     d.id_heads[id.ix] = n
 }
 
+/// Gives back what a node holds of its own, which nobody will look at again. It keeps its kind, its name and its place
+/// in its tree. That is no change of the document.
+pub fn Document.empty_node(mut d: Document, n: base.NodeId) {
+    reindex_id(mut d, n, base.NO_ATOM)
+    d.nodes[n.ix].attrs = []
+    d.nodes[n.ix].classes = []
+    d.nodes[n.ix].text = ""
+}
+
 /// The index covers the whole arena, including detached elements and other trees.
 pub fn Document.has_duplicate_id(d: Document, id: base.Atom) -> bool {
     if id.ix >= d.id_heads.len() { return false }

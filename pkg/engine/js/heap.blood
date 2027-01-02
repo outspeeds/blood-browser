@@ -925,9 +925,20 @@ priv fn compact_text(mut rt: Runtime) {
 
 const NO_WORDS: [u64; 256] = [0; 256]
 
+/// From this size on (128 MB) a heap grows by a quarter: twice as large, next to the old one while it is copied, would
+/// take a page near its limit to 1.5 GB.
+priv const LARGE_HEAP: u64 = 16_777_216
+
 priv fn grow_words(mut rt: Runtime, n: u64) {
     let len = rt.heap.len()
-    if len + n > rt.heap.cap() { rt.heap.reserve(std.num.max(n, len)) }
+    if len + n > rt.heap.cap() {
+        if len < LARGE_HEAP { rt.heap.reserve(std.num.max(n, len)) } else {
+            // `reserve` at least doubles.
+            let more: Vec<u64> = Vec.with_capacity(len + std.num.max(n, len / 4))
+            std.buf.copy_from_slice<u64>(mut more.items, 0, rt.heap, 0, len)
+            rt.heap = move more
+        }
+    }
     let i: u64 = 0
     while i < n {
         std.buf.copy_from_slice<u64>(mut rt.heap.items, len + i, NO_WORDS, 0, std.num.min(256, n - i))

@@ -157,6 +157,16 @@ test "concat looks at the deadline however long its lists or their prototype cha
     }
 }
 
+test "a large heap grows by a quarter" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    grow_words(mut rt, LARGE_HEAP)
+    let before = rt.heap.cap()
+    let missing = before - rt.heap.len() + 1
+    grow_words(mut rt, missing)
+    assert rt.heap.cap() > before && rt.heap.cap() <= before * 3 / 2
+}
+
 test "a limit that is hit while a text is being written leaves an error that can be read" {
     let rt = Runtime.new()?
     defer rt.close()

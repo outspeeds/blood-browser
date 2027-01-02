@@ -64,3 +64,18 @@ test "a picture of a page that asked for document.fonts doesn't look for them ou
     p.finish_for_export(deadline_in(1000))
     assert p.evaluate("document.fonts.status")? == "\"loaded\""
 }
+
+test "the scripts of a page that a person uses run in several turns, in their order" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false, observe_wait: true, settle_ms: 0, live: true })
+    defer p.close()
+    let one = "<script type=module>busy()</script>"
+    let _ = p.set_content("<script>var log='',n=0;function busy(){const end=performance.now()+40;while(performance.now()<end);log+=n++}</script>${one.repeat(5)}", "https://example.test/")
+    p.host.deadline = deadline_in(30_000)
+    let turns = 0
+    while !p.host.view.scripts.dom_ready && turns < 50 {
+        let _ = script_tasks(mut p)
+        turns += 1
+    }
+    assert turns > 1 && turns < 50
+    assert p.evaluate("log")? == "\"01234\""
+}

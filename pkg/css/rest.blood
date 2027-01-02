@@ -1,0 +1,37 @@
+/// Styling a page in parts. A walk that takes longer than `Engine.stop_ns` allows styles nothing more: the elements that
+/// come after keep the style they had, or none, and lose their print, so that the next walk makes them anew.
+/// `Styles.unfinished` says so. Any later `restyle` goes on with them, after the changes it is for; whoever wants the
+/// rest has to ask for one, as with `Document.note_state`.
+namespace css
+
+/// Elements between two looks at the clock. A walk always gets this far.
+priv const STEP: u32 = 64
+
+/// Whether `n` has to wait for the next walk.
+priv fn put_off(e:Engine, mut st:Styles, mut plan:Plan, n:base.NodeId) -> bool {
+    if !plan.cut {
+        if e.stop_ns == 0 || plan.styled < STEP { return false }
+        plan.styled = 0
+        if std.perf.now_ns() < e.stop_ns { return false }
+        plan.cut = true
+        st.unfinished = true
+    }
+    st.met[n.ix] = st.walk
+    st.prints[n.ix] = Print {}
+    // The next frame of an animation would go on with the rules that matched before.
+    let _ = st.base_prints.remove(n.ix)
+    true
+}
+
+/// Styles what earlier walks left, or as much of it as there is time for.
+priv fn finish(mut e:Engine, mut doc:dom.Document, mut styles:Styles) {
+    styles.unfinished = false
+    styles.walk += 1
+    let plan = Plan {}
+    let n = doc.at(doc.root).first
+    while n.is_some() {
+        if doc.at(n).kind is .Element { let _ = style_tree(e,mut doc,mut styles,mut plan,n,0,false) }
+        n = doc.at(n).next
+    }
+    if !plan.cut { sweep(mut styles) }
+}

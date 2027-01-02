@@ -1,0 +1,106 @@
+/// Nodes that were taken out of the page and that nobody can get back to.
+///
+/// Their numbers stay: styles, layout, listeners, form fields and many maps go by them, and a number that came back
+/// would bring old answers to a new node. What a node holds itself is given back: attributes, classes and text.
+///
+/// Who may still point at a removed node, and what keeps it here:
+///   scripts             any node of its tree with a wrapper, which goes with the next collection, and the objects
+///                       that name one by its number: inline styles, lengths of SVG, timelines
+///   observers, ranges, selection, walkers, lists, records, events that were sent
+///                       the objects that are there, and what an observer has queued (`pinned`)
+///   pictures, scripts, media, custom elements
+///                       what loads, plays or waits for its reaction (`pinned`)
+///   animations          the target of every effect
+///   an undo             the fields it goes back to
+///   typing, pointers    formatting for the next letter, and what was pressed
+///   forms               the form the parser gave a control, and names a form had
+///   slots, ARIA         nodes that a script assigned
+///   styles and layout   nodes in changes they haven't read yet
+///   the parser          nothing is emptied while the page loads
+///   events under way    nothing is emptied during one: this runs between tasks only
+///   developer tools     they name nodes by number, so nothing is emptied while they are connected
+/// Documents that scripts made stay whole: a node elsewhere can name one as its owner.
+namespace web
+
+/// After a task, if something was collected during it.
+priv fn empty_removed(mut rt: js.Runtime) {
+    if rt.no_gc != 0 || !rt.frames.is_empty() || rt.host.events.depth != 0 || rt.host.tools.on { return }
+    if rt.host.view.phase is .Requested | .Loading | .Interactive { return }
+    let alive = pinned(rt, true)
+    pin_held(mut alive, rt)
+    let gone: Vec<base.NodeId> = []
+    for i in 0..rt.host.doc.nodes.len() {
+        let x: view dom.Node = rt.host.doc.nodes[i]
+        if x.attrs.is_empty() && x.text.is_empty() || !(x.kind is .Element | .Text | .Comment | .CData) { continue }
+        let n = base.NodeId { ix: i.to_u32() }
+        let root = alive.root(rt.host.doc, n)
+        if alive.roots.contains(root) || rt.host.doc.nodes[root].kind is .Document { continue }
+        gone.push(n)
+    }
+    for n in gone { rt.host.doc.empty_node(n) }
+}
+
+/// What holds nodes beside that which fires events or is a script's object.
+priv fn pin_held(mut a: Alive, rt: js.Runtime) {
+    for w in 0..rt.host.bindings.parked.len() + 1 {
+        for i in 0..table(rt, w).len() { if table(rt, w)[i] != NO_OBJ { a.pin(rt.host.doc, base.NodeId { ix: i.to_u32() }) } }
+    }
+    let h: view Host = rt.host
+    let d: view dom.Document = h.doc
+    // Objects that name a node by its number, without its wrapper.
+    for x in h.slots.css_style_declaration.at { if x.of is .Inline(n) { a.pin(d, n) } else if x.of is .Computed { node, .. } { a.pin(d, node) } }
+    for x in h.slots.svg_length_list.at { a.pin(d, x.n) }
+    for x in h.slots.svg_animated_length.at { a.pin(d, x.n) }
+    for x in h.slots.svg_length.at { a.pin(d, x.n) }
+    for x in h.slots.svg_angle.at { a.pin(d, x.n) }
+    for x in h.slots.svg_preserve_aspect_ratio.at { a.pin(d, x.n) }
+    for x in h.slots.dom_rect_read_only.at { a.pin(d, x.owner) }
+    for x in h.slots.mutation_record.at { a.pin(d, x.prev); a.pin(d, x.next) }
+    for x in h.slots.animation_timeline.at { if x.scroll is .Some(s) { a.pin(d, s.source) } }
+    for x in h.cssom.anims { if x.scroll is .Some(s) { a.pin(d, s.source) } }
+    for e in h.cssom.effects { if e.target.is_some() { a.pin(d, e.target) } }
+    // What the next typed letter is put into, and what the pointer holds.
+    for n in h.events.input.styles { a.pin(d, n) }
+    for n in [h.events.input.over, h.events.input.captured, h.events.input.pressed, h.events.input.backdrop_press, h.events.input.pop_light_down
+        h.events.input.grabbed, h.events.input.edited] { a.pin(d, n) }
+    for s in h.events.edits.done { a.pin(d, s.node) }
+    for s in h.events.edits.undone { a.pin(d, s.node) }
+    h.events.forwarded.for_each { _, n => a.pin(d, n) }
+    for n in h.dom.signals { a.pin(d, n) }
+    h.dom.manual.for_each { slot, list => { a.pin(d, base.NodeId { ix: slot }); for n in list { a.pin(d, n) } } }
+    h.dom.manual_slot.for_each { _, n => a.pin(d, n) }
+    for c in h.dom.form_customs { a.pin(d, c.form) }
+    h.html_api.inner_aria.for_each { _, x => x.refs.for_each { _, list => { for n in list { a.pin(d, n) } } } }
+    for n in h.html_api.screen.full { a.pin(d, n) }
+    for x in h.html_api.screen.asked { a.pin(d, x.node) }
+    for x in h.html_api.popovers { a.pin(d, x.node); a.pin(d, x.parent) }
+    for x in h.view.spec.entries { a.pin(d, x.owner) }
+    for x in h.view.spec.waiting { a.pin(d, x.1) }
+    for n in h.view.lazy { a.pin(d, n) }
+    h.view.frames.for_each { node, _ => a.pin(d, base.NodeId { ix: node }) }
+    h.html_api.focused.for_each { _, n => if n.is_some() { a.pin(d, n) } }
+    h.html_api.refs.for_each { _, list => { for n in list { a.pin(d, n) } } }
+    h.html_api.past_names.for_each { _, n => if n.is_some() { a.pin(d, n) } }
+    for f in h.html_api.data {
+        a.pin(d, f.toggle.node)
+        a.pin(d, f.toggle.source)
+        if f.restore_focus.is_some() { a.pin(d, f.restore_focus) }
+        if f.pop_target.is_some() { a.pin(d, f.pop_target) }
+        if f.command_target.is_some() { a.pin(d, f.command_target) }
+    }
+    h.view.scripts.images.for_each { _, list => { for n in list { a.pin(d, n) } } }
+    for e in h.view.scripts.media_events { a.pin(d, e.2) }
+    for n in h.view.scripts.drawings { a.pin(d, n) }
+    if h.view.scripts.current.is_some() { a.pin(d, h.view.scripts.current) }
+    d.parser_forms.for_each { _, n => if n.is_some() { a.pin(d, n) } }
+    d.selected_sources.for_each { _, n => if n.is_some() { a.pin(d, n) } }
+    if d.script_node.is_some() { a.pin(d, d.script_node) }
+    for c in d.changes {
+        match c {
+            .Children { target, removed, .. } => { a.pin(d, target); for n in removed { a.pin(d, n) } }
+            .Attr { target, .. } => a.pin(d, target)
+            .Text { target, .. } => a.pin(d, target)
+            .State { target, .. } => a.pin(d, target)
+        }
+    }
+}

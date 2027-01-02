@@ -189,3 +189,31 @@ test "timeline rate freezes animation deadlines and scales the finish event cloc
     run_frame(mut rt, [], 400.0)
     assert run(mut rt,"anim.playState+','+ended") == "finished,true"
 }
+
+test "a page that keeps renewing animated elements doesn't keep those that are gone" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, """
+        <!doctype html><style>
+        @keyframes fall { from { margin-left:0 } to { margin-left:100px } }
+        .s { animation:fall 1s linear infinite }
+        </style><div id=box></div>
+        """)
+    let _ = run(mut rt, """
+        var gone=0, kept;
+        box.addEventListener('animationcancel',()=>gone++);
+        function renew(){ box.replaceChildren(); for(let i=0;i<4;i++){ let d=document.createElement('div'); d.className='s'; box.append(d) } }
+        renew(); kept=box.firstChild.getAnimations()[0]; 1
+        """)
+    for i in 1..30 {
+        run_frame(mut rt, [], i.to_f64() * 100.0)
+        let _ = run(mut rt, "renew(); getComputedStyle(box.firstChild).marginLeft")
+    }
+    // One that a script holds stays itself; the rest share a few entries.
+    assert run(mut rt, "[kept.playState, kept.animationName].join()") == "idle,fall"
+    assert rt.host.cssom.anims.len() <= 16 && rt.host.cssom.effects.len() <= 16
+    for a in rt.host.cssom.anims { assert a.doc != NO_SLOT || a.replaced == 1 }
+    run_frame(mut rt, [], 3000.0)
+    run_frame(mut rt, [], 3050.0)
+    assert run(mut rt, "[box.children.length, getComputedStyle(box.lastChild).marginLeft].join()") == "4,5px"
+}

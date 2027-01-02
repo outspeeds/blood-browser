@@ -226,8 +226,13 @@ priv fn run_script(mut p: Page, ix: u32) {
     if p.host.view.scripts.opens == opens { load_ended(mut p.host) }
 }
 
+/// How long the scripts that are ready may follow each other on a page a person uses.
+priv const SCRIPT_TURN_NS: u64 = 50_000_000
+
 /// Parser blockers and deferred scripts wait for styles; async scripts do not.
 priv fn script_tasks(mut p: Page) -> bool {
+    // All scripts of a page together can take a minute. A window gets its answer between two of them.
+    let turn = if live(p.host) { now() + SCRIPT_TURN_NS } else { 0 }
     if p.host.unsettled { p.host.bound.clear() }
     if !p.host.bound.is_empty() && pump_network(mut p) { return true }
     if !p.host.o.scripts { return false }
@@ -281,6 +286,7 @@ priv fn script_tasks(mut p: Page) -> bool {
                 let _ = due_scripts(mut p)
             }
             changed = true
+            if turn != 0 && now() >= turn { p.host.enter(back); return true }
         }
         let opens = p.host.view.scripts.opens
         let waiting = false
@@ -306,6 +312,7 @@ priv fn script_tasks(mut p: Page) -> bool {
             }
             run_script(mut p, i.to_u32())
             changed = true
+            if turn != 0 && now() >= turn { p.host.enter(back); return true }
         }
         if p.host.view.scripts.opens != opens { continue }
         if load_inner_drawings(mut p) { changed = true }
@@ -322,6 +329,7 @@ priv fn script_tasks(mut p: Page) -> bool {
                 p.host.view.scripts.next += 1
                 run_script(mut p, ix)
                 changed = true
+                if turn != 0 && now() >= turn { p.host.enter(back); return true }
             }
             if p.host.view.scripts.opens != opens { changed = true; continue }
             if p.host.view.scripts.next == p.host.view.scripts.deferred.len() {

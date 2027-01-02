@@ -1,0 +1,50 @@
+# Uses real pages and hostile ones with an engine that was built before. Publishes nothing.
+# Which engine: the number of a "Desktop engine" run, in tests/robust/engine-run.txt.
+name: Walk
+on:
+  workflow_dispatch:
+  push:
+    branches: [work/crash]
+    paths: ['tests/robust/walk.py', 'tests/robust/traps.py', 'tests/robust/pages.txt', 'tests/robust/engine-run.txt', '.github/workflows/walk.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: walk-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  walk:
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [pages, traps]
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Fetch the engine, and keep a small dump of every crash
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$(tr -d '[:space:]' < tests/robust/engine-run.txt)" -R "$GITHUB_REPOSITORY" -n pagehost-untested -D engine
+          mkdir -p out/dumps
+          key='HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\pagehost.exe'
+          MSYS2_ARG_CONV_EXCL='*' reg add "$key" /v DumpFolder /t REG_EXPAND_SZ /d "$(cygpath -w "$PWD/out/dumps")" /f
+          MSYS2_ARG_CONV_EXCL='*' reg add "$key" /v DumpType /t REG_DWORD /d 1 /f
+      - name: Use the pages
+        shell: bash
+        run: |
+          if [ "${{ matrix.what }}" = pages ]; then
+            python tests/robust/walk.py engine/pagehost.exe out --jobs 3 | tee out/summary.txt
+          else
+            python tests/robust/traps.py engine/pagehost.exe out/traps.jsonl --jobs 3 | tee out/summary.txt
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: walk-${{ matrix.what }}
+          path: out/
+          retention-days: 7
