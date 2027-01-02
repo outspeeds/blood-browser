@@ -17,6 +17,8 @@ pub struct Trackers {
     priv cleaned: u32 = 0
 }
 
+/// Nobody yet. `netio` is another package, which can't fill in private fields.
+pub fn Trackers.none() -> Trackers { Trackers {} }
 pub fn Trackers.stop(mut t: Trackers, host: str) { t.note(host, Tries { stopped: 1 }) }
 pub fn Trackers.keep_apart(mut t: Trackers, host: str) { t.note(host, Tries { apart: 1 }) }
 pub fn Trackers.clean(mut t: Trackers) { t.cleaned = t.cleaned.saturating_add(1) }

@@ -14,8 +14,8 @@ priv const REFUSALS: [str; 21] = [
 ]
 
 /// How long after a page came a banner is looked for, and how often.
-priv const PATIENCE_NS: u64 = 15_000_000_000
-priv const STEP_NS: u64 = 500_000_000
+priv const BANNER_PATIENCE_NS: u64 = 15_000_000_000
+priv const BANNER_STEP_NS: u64 = 500_000_000
 
 pub struct Banners { on: bool = false, page: str = "", until: u64 = 0, next: u64 = 0 }
 
@@ -28,9 +28,9 @@ pub fn Banners.take(mut b: Banners, text: str) {
 /// Whether to look now. At most once per half second, and not for long.
 priv fn Banners.due(mut b: Banners, page: str, now: u64) -> bool {
     if !b.on { return false }
-    if b.page != page { b.page = page.clone(); b.until = now + PATIENCE_NS; b.next = now + STEP_NS; return false }
+    if b.page != page { b.page = page.clone(); b.until = now + BANNER_PATIENCE_NS; b.next = now + BANNER_STEP_NS; return false }
     if now < b.next || now > b.until { return false }
-    b.next = now + STEP_NS
+    b.next = now + BANNER_STEP_NS
     true
 }
 
@@ -54,8 +54,8 @@ test "a banner is looked for a few times on each page" {
     assert !b.due("https://a.test/", 1)
     b.take("lists x\nusual 1110\nbanners 1\n")
     assert b.on && !b.due("https://a.test/", 1)
-    assert !b.due("https://a.test/", 100) && b.due("https://a.test/", 1 + STEP_NS) && !b.due("https://a.test/", 2 + STEP_NS)
-    assert !b.due("https://a.test/", 2 + PATIENCE_NS)
+    assert !b.due("https://a.test/", 100) && b.due("https://a.test/", 1 + BANNER_STEP_NS) && !b.due("https://a.test/", 2 + BANNER_STEP_NS)
+    assert !b.due("https://a.test/", 2 + BANNER_PATIENCE_NS)
     b.take("usual 1110\n")
     assert !b.on
 }

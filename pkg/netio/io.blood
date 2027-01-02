@@ -142,7 +142,7 @@ pub linear struct Io {
     asked: u32 = 0
     stopped: u32 = 0
     hiding: Map<u64, Hiding> = Map.new()
-    trackers: Trackers = Trackers {}
+    trackers: Trackers = Trackers.none()
     issuers: Vec<Issuer> = []
     rng: Entropy
     now: u64
