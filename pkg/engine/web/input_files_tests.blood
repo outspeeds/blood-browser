@@ -1,0 +1,56 @@
+namespace web
+
+test "files dragged from elsewhere: a page sees their kinds first, and what they are once they are dropped" {
+    let p = input_page("<div id=x></div>")?
+    defer p.close()
+    let _ = p.evaluate("""
+    var log=[],x=document.querySelector('#x');
+    for(let k of ['dragenter','dragover','dragleave','drop'])x.addEventListener(k,e=>{
+      let t=e.dataTransfer,f=t.items[0]&&t.items[0].getAsFile();
+      log.push([k,t.types.join(),t.items.length,t.files.length,t.items[0]?t.items[0].type:'',f?f.name+f.size:'-'].join(' '));
+      if(x.dataset.on)e.preventDefault()})
+    """)?
+    let n = p.find("#x")?
+    let at = Pointer { at: base.Point { x: 60.0, y: 30.0 } }
+    let kinds = ["image/png", "text/plain"]
+    let .Some(h) = p.open_heap(0) else { assert false; return }
+    assert !user_files_over(mut p.runtimes[h.ix], n, at, kinds, true)
+    user_files_leave(mut p.runtimes[h.ix], at, kinds)
+    p.close_heap(h)
+    assert p.evaluate("log.join(';')")? == "\"dragenter Files 2 0 image/png -;dragover Files 2 0 image/png -;dragleave Files 2 0 image/png -\""
+    let _ = p.evaluate("log=[];x.dataset.on=1")?
+    let .Some(g) = p.open_heap(0) else { assert false; return }
+    assert user_files_over(mut p.runtimes[g.ix], n, at, kinds, true)
+    assert user_files_drop(mut p.runtimes[g.ix], n, at, [Upload { name: "a.png", mime: "image/png", data: [1, 2, 3] }, Upload { name: "b.txt", mime: "text/plain", data: [] }])
+    p.close_heap(g)
+    assert p.evaluate("log[log.length-1]")? == "\"drop Files 2 2 image/png a.png3\""
+}
+
+test "a file field takes what is dropped on it, one file unless it has multiple" {
+    let p = input_page("<input id=x type=file>")?
+    defer p.close()
+    let _ = p.evaluate("var log='',x=document.querySelector('#x');x.onchange=()=>log+=[...x.files].map(f=>f.name).join()+';'")?
+    let n = p.find("#x")?
+    let at = Pointer { at: base.Point { x: 60.0, y: 30.0 } }
+    for many in [false, true] {
+        let _ = p.evaluate("x.multiple=$many")?
+        let .Some(h) = p.open_heap(0) else { assert false; return }
+        assert user_files_drop(mut p.runtimes[h.ix], n, at, [Upload { name: "a", data: [1] }, Upload { name: "b", data: [2] }])
+        p.close_heap(h)
+    }
+    let _ = p.evaluate("x.ondrop=e=>e.preventDefault()")?
+    let .Some(h) = p.open_heap(0) else { assert false; return }
+    let _ = user_files_drop(mut p.runtimes[h.ix], n, at, [Upload { name: "c", data: [3] }])
+    p.close_heap(h)
+    assert p.evaluate("log")? == "\"a;a,b;\""
+}
+
+test "a picture on the clipboard reaches the page's paste event" {
+    let p = input_page("<textarea id=x></textarea>")?
+    defer p.close()
+    let _ = p.evaluate("var log='',x=document.querySelector('#x');x.onpaste=e=>{let d=e.clipboardData,f=d.items[0].getAsFile();log=[d.types.join(),d.files.length,f.name,f.type,f.size].join(' ');e.preventDefault()};x.focus()")?
+    let .Some(h) = p.open_heap(0) else { assert false; return }
+    assert user_paste_files(mut p.runtimes[h.ix], [Upload { name: "image.png", mime: "image/png", data: [1, 2] }])
+    p.close_heap(h)
+    assert p.evaluate("log")? == "\"Files 1 image.png image/png 2\""
+}

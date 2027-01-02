@@ -2,7 +2,8 @@
 /// strips of `rows` device pixels, as wide as the view. Only a fingerprint of each is kept here.
 namespace pagehost
 
-pub struct Strip { at: u32, mark: u64, sure: bool }
+/// `look` is a number for what would be drawn there, see `web.Page.row_numbers`, or 0 when nobody asked yet.
+pub struct Strip { at: u32, mark: u64, sure: bool, look: u64 = 0 }
 
 /// The strips `from` up to `to`, without `to`.
 @derive(Copy, Eq, Show)
@@ -28,12 +29,25 @@ pub fn Board.forget(mut b: Board) {
 }
 
 /// Anything may look different now. What the window has stays good until it is painted again.
-pub fn Board.doubt(mut b: Board) { for s in mut b.strips { s.sure = false } }
+pub fn Board.doubt(mut b: Board) { for s in mut b.strips { s.sure = false; s.look = 0 } }
+
+/// Everything is painted once more, though nothing is known to have changed.
+pub fn Board.recheck(mut b: Board) { for s in mut b.strips { s.sure = false } }
+
+/// The strips from `first` on would be drawn as `looks` says. Doubts those where that is news, and all others.
+pub fn Board.compare(mut b: Board, first: u32, looks: [u64]) {
+    for s in mut b.strips {
+        let look: u64 = if s.at >= first && (s.at - first).to_u64() < looks.len() { looks[(s.at - first).to_u64()] } else { 0 }
+        if look != 0 && look == s.look { continue }
+        s.sure = false
+        s.look = look
+    }
+}
 
 /// The same for the lines `from` up to `to` of the page only.
 pub fn Board.doubt_lines(mut b: Board, from: i32, to: i32) {
     let rows = b.rows.to_i32()
-    for s in mut b.strips { if s.at.to_i32() * rows < to && (s.at.to_i32() + 1) * rows > from { s.sure = false } }
+    for s in mut b.strips { if s.at.to_i32() * rows < to && (s.at.to_i32() + 1) * rows > from { s.sure = false; s.look = 0 } }
 }
 
 /// The view is `tall` pixels high at `y` on a page of `page` pixels: keep two views either way.
@@ -103,6 +117,12 @@ pub fn Board.far(b: Board, doubtful: bool, most: u32) -> Option<Span> {
     .None
 }
 
+/// Whether `span`, which is out of sight, comes within half a view of it.
+pub fn Board.is_next(b: Board, span: Span) -> bool {
+    let near = std.num.max(1, (b.seen.to - b.seen.from) / 2)
+    if span.from >= b.seen.to { span.from < b.seen.to + near } else { span.to + near > b.seen.from }
+}
+
 /// Strip `at` was painted and looks like `mark`. Whether the window needs the picture.
 pub fn Board.settle(mut b: Board, at: u32, mark: u64) -> bool {
     for s in mut b.strips {
@@ -170,6 +190,40 @@ test "what shows comes first, then what comes next" {
     b.doubt()
     assert b.near(false) is .None && b.near(true) == .Some(Span { from: 3, to: 8 })
     assert !b.settle(3, 7) && b.settle(4, 8) && b.near(true) == .Some(Span { from: 5, to: 8 })
+}
+
+test "only strips that would be drawn differently are painted again" {
+    let b = Board {}
+    b.place(0, 800, 10_000)
+    for i in 0..5u32 { let _ = b.settle(i, 1) }
+    b.compare(0, [5, 6, 7, 8])
+    assert b.near(true) == .Some(Span { from: 0, to: 4 })
+    for i in 0..5u32 { let _ = b.settle(i, 1) }
+    b.compare(0, [5, 6, 9, 8])
+    assert b.near(true) == .Some(Span { from: 2, to: 3 }) && b.state(4) == 1
+    // Not painted yet, so it stays in doubt.
+    b.compare(0, [5, 6, 9, 8])
+    assert b.near(true) == .Some(Span { from: 2, to: 3 })
+    let _ = b.settle(2, 1)
+    // What was painted for another reason may have a new look that nobody noted.
+    b.doubt_lines(0, 10)
+    let _ = b.settle(0, 2)
+    b.compare(0, [5, 6, 9, 8])
+    assert b.near(true) == .Some(Span { from: 0, to: 1 })
+    let _ = b.settle(0, 1)
+    b.recheck()
+    assert b.near(true) == .Some(Span { from: 0, to: 4 })
+    for i in 0..4u32 { let _ = b.settle(i, 1) }
+    b.compare(0, [5, 6, 9, 8])
+    assert b.near(true) is .None
+}
+
+test "only the strip next to the view can't wait for an idle moment" {
+    let b = Board {}
+    b.place(2560, 800, 10_000)
+    assert b.seen == Span { from: 10, to: 14 }
+    assert b.is_next(Span { from: 14, to: 15 }) && b.is_next(Span { from: 15, to: 16 }) && !b.is_next(Span { from: 16, to: 17 })
+    assert b.is_next(Span { from: 9, to: 10 }) && b.is_next(Span { from: 8, to: 9 }) && !b.is_next(Span { from: 7, to: 8 })
 }
 
 test "going up paints upwards, and strips far away are dropped" {

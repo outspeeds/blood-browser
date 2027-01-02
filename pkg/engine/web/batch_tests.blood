@@ -38,6 +38,22 @@ test "attribute batching cannot hide generated content, descendant layout change
     assert rt.host.clock.layouts.len() == 4
 }
 
+test "typing into a field lays nothing out, and its attributes still do" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    rt.host.o.trace_layout = true
+    rt.host.o.check_layout = true
+    lab(mut rt,"<!doctype html><style>input:placeholder-shown{width:90px}</style><p>one <input id=x size=6> two</p><textarea id=t></textarea>")
+    rt.host.doc.log_mutations = true
+    let _ = run(mut rt,"x.offsetWidth; x.value='a'; t.value='b'; x.offsetWidth")
+    let n = rt.host.clock.layouts.len()
+    assert run(mut rt,"x.value='much longer than the field'; t.value='c\\nd\\ne\\nf'; x.offsetWidth+t.offsetHeight > 0") == "true"
+    assert rt.host.clock.layouts.len() == n
+    // Styles that look at the text still count, and so does the size.
+    assert run(mut rt,"x.value=''; x.placeholder='p'; x.offsetWidth") == "98"
+    assert run(mut rt,"var w=t.offsetWidth; t.cols=50; t.offsetWidth > w") == "true"
+}
+
 test "offsetParent and definite sizes need the style chain, not every box in the page" {
     let rt = js.Runtime.new()?
     defer rt.close()

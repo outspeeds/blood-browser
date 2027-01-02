@@ -1,0 +1,335 @@
+/// Numbers for the rows of a page, made from what would be drawn there but without drawing it. Rows whose number is
+/// the same as before look the same as before, so a caller needn't draw them again. A number can also change when
+/// nothing does: that only costs the drawing.
+namespace paint
+
+/// What a recording for `watch_rows` tells besides its commands: something the command `at` also depends on, or with
+/// a `reach`, that the pixels so far are blurred into `area`.
+@derive(Copy)
+struct Aside { at: u64, what: u64, area: base.Rect, reach: f32 }
+
+/// Notes a number that the next command's look depends on.
+priv fn Device.note(mut c: Device, what: u64) {
+    if c.watch { c.asides.push(Aside { at: c.ops.len(), what, area: EMPTY, reach: -1.0 }) }
+}
+
+/// One number for each `band` rows of device pixels that `clip` touches, from the top down. Bands are counted from the
+/// top of the page, so that they stay comparable after scrolling: the first is number `clip.y * scale / band`, rounded
+/// down. Empty when the boxes' links are broken.
+pub fn watch_rows(mut cache: Cache, tree: layout.Tree, doc: dom.Document, styles: css.Styles, mut db: fonts.FontDb, images: Images,
+                  clip: base.Rect, scale: f32, band: u32) -> Vec<u64> {
+    if band == 0 || !(scale > 0.01 && scale < 100.0) || clip.is_empty() || !ready_scene(mut cache, tree, doc, styles) { return [] }
+    let .Some(scene) = std.mem.replace(mut cache.cached_scene, .None) else { return [] }
+    let key = cache.scene_key
+    let tall = band.to_f32() / scale
+    let first = max2((clip.y / tall).floor(), 0.0)
+    let count = clamp3((clip.bottom() / tall).ceil() - first, 1.0, 65_536.0)
+    let area = rect(clip.x, first * tall, clip.w, count * tall)
+    let v = View { tree, doc, css: styles, images, scene, scale }
+    let p = Painter {
+        c: Device { canvas: raster.Canvas.new(1, 1), record: true, watch: true }, cache: std.mem.replace(mut cache, Cache.new())
+        m: base.IDENTITY, cull: area, states: [], depth: 0, text_mask: false
+    }
+    if tree.boxes.len() > 0 {
+        paint_canvas(mut p, mut db, v, area)
+        paint_item(mut p, mut db, v, 0, 0)
+    }
+    cache = move p.cache
+    let t = Tally {
+        rows: Vec.filled(count.to_u64(), chained(7, if scene.dark_canvas { 1 } else { 0 })), top: area.y, tall, edge: max2(1.0, 1.0 / scale)
+        m: base.IDENTITY, clip: area, around: 0, extra: 0, states: [], groups: []
+    }
+    t.replay_ops(p.c.ops, p.c.asides, tree, images)
+    if key != 0 {
+        cache.scene_key = key
+        cache.cached_scene = .Some(move scene)
+    }
+    move t.rows
+}
+
+@derive(Copy)
+priv struct TallyState { m: base.Affine, clip: base.Rect, around: u64 }
+
+/// A layer. One with filters moves and mixes its pixels, so it counts as a single command.
+priv struct TallyGroup { around: u64, own: u64, whole: bool, erases: bool, reach: f32, sum: u64 = 1, area: base.Rect = EMPTY }
+
+priv struct Tally {
+    rows: Vec<u64>
+    top: f32
+    /// Height of a band and of a device pixel, in page px.
+    tall: f32
+    edge: f32
+    m: base.Affine
+    clip: base.Rect
+    /// Layers and clips other than rectangles around the next command.
+    around: u64
+    extra: u64
+    states: Vec<TallyState>
+    groups: Vec<TallyGroup>
+}
+
+/// The bands that the page rows from `y` to `bottom` touch.
+priv fn Tally.bands(t: Tally, y: f32, bottom: f32) -> (u64, u64) {
+    let n = t.rows.len().to_f32()
+    let a = clamp3(((y - t.top) / t.tall).floor(), 0.0, n)
+    let b = clamp3(((bottom - t.top) / t.tall).ceil(), 0.0, n)
+    (a.to_u64(), b.to_u64())
+}
+
+/// Counts a command that shows within `area`, in page px. `plain` is for an upright rectangle: a band depends only on
+/// its part of it.
+priv fn Tally.put(mut t: Tally, what: u64, area: base.Rect, plain: bool) {
+    let what = chained(chained(what, t.around), t.extra)
+    t.extra = 0
+    let shown = grow(area, t.edge).intersect(grow(t.clip, t.edge))
+    if shown.is_empty() { return }
+    let n = t.groups.len()
+    while n > 0 {
+        n -= 1
+        if !t.groups[n].whole { continue }
+        t.groups[n].sum = chained(t.groups[n].sum, with_rect(with_rect(what, t.clip), area))
+        t.groups[n].area = t.groups[n].area.union(shown)
+        return
+    }
+    let span = t.bands(shown.y, shown.bottom())
+    for k in span.0..span.1 {
+        let lo = t.top + k.to_f32() * t.tall
+        let x = with_part(what, t.clip, lo, lo + t.tall)
+        if plain { x = with_part(x, area, lo, lo + t.tall) }
+        t.rows[k] = chained(t.rows[k], x)
+    }
+}
+
+/// Everything in and around `area` is blurred into it.
+priv fn Tally.spread(mut t: Tally, a: Aside) {
+    let area = map_rect(t.m, a.area)
+    let what = with_rect(chained(a.what, t.around), area)
+    let behind = t.bands(area.y - a.reach, area.bottom() + a.reach)
+    let all: u64 = 3
+    for k in behind.0..behind.1 { all = chained(all, t.rows[k]) }
+    t.put(chained(what, all), area, false)
+}
+
+priv fn Tally.shape(mut t: Tally, what: u64, q: raster.Path, by: f32) {
+    let m = t.m
+    t.put(with_matrix(with_path(what, q), m), map_rect(m, grow(q.bounds(), by)), false)
+}
+
+priv fn Tally.glyphs(mut t: Tally, run: fonts.Run, x: f32, y: f32, color: base.Color) {
+    let what = with_color(chained(chained(11, run.face.ix.to_u64()), two(run.size, if run.synth_bold { 1.0 } else { 0.0 })), color)
+    what = chained(chained(what, two(x, y)), if run.synth_italic { 1 } else { 0 })
+    let up: f32 = 0.0
+    let down: f32 = 0.0
+    let wide: f32 = 0.0
+    for g in run.glyphs {
+        what = chained(chained(what, (g.id.to_u64() << 32) | g.advance.to_bits().to_u64()), two(g.dx, g.dy))
+        up = max2(up, g.dy)
+        down = max2(down, 0.0 - g.dy)
+        wide += abs1(g.advance)
+    }
+    let far = max2(up, down) + run.size * 2.0
+    let m = t.m
+    t.put(with_matrix(what, m), map_rect(m, rect(x - run.size * 2.0, y - far, wide + run.size * 4.0, far * 2.0)), false)
+}
+
+priv fn Tally.replay_ops(mut t: Tally, ops: [Draw], asides: [Aside], tree: layout.Tree, images: Images) {
+    let next: u64 = 0
+    let at: u64 = 0
+    for op in ops {
+        while next < asides.len() && asides[next].at <= at {
+            let a = asides[next]
+            next += 1
+            if a.reach < 0.0 { t.extra = chained(t.extra, a.what) } else { t.spread(a) }
+        }
+        at += 1
+        match op {
+            .Save => { t.states.push(TallyState { m: t.m, clip: t.clip, around: t.around }) }
+            .Restore => {
+                if t.states.try_pop() is .Some(s) {
+                    t.m = s.m
+                    t.clip = s.clip
+                    t.around = s.around
+                }
+            }
+            .Concat(m) => { t.m = t.m.mul(m) }
+            .Clip(r) => {
+                let m = t.m
+                t.clip = t.clip.intersect(map_rect(m, r))
+                if !straight(m) { t.around = chained(t.around, with_matrix(with_rect(21, r), m)) }
+            }
+            .ClipPath(q, rule) => {
+                let m = t.m
+                t.clip = t.clip.intersect(map_rect(m, q.bounds()))
+                t.around = chained(t.around, with_matrix(with_path(if rule is .EvenOdd { 22 } else { 23 }, q), m))
+            }
+            .Rect(r, c) => {
+                let m = t.m
+                let plain = straight(m)
+                let what = with_color(31, c)
+                t.put(if plain { what } else { with_matrix(with_rect(what, r), m) }, map_rect(m, r), plain)
+            }
+            .Fill(q, rule, s) => { t.shape(with_source(if rule is .EvenOdd { 41 } else { 42 }, s), q, 0.0) }
+            .Stroke(q, st, s) => { t.shape(with_stroke(with_source(43, s), st), q, st.width * max2(st.miter, 2.0)) }
+            .Shadow(q, sigma, c) => { t.shape(with_color(chained(44, two(sigma, 0.0)), c), q, sigma * 3.0 + 2.0) }
+            .Layer(alpha, blend, filters) => {
+                let own = chained(chained(51, two(alpha, 0.0)), t.extra)
+                t.extra = 0
+                for b in std.bytes.of_str("$blend") { own = chained(own, b.to_u64()) }
+                let m = t.m
+                let reach: f32 = 0.0
+                for f in filters {
+                    own = with_filter(own, f)
+                    reach += filter_spread(f)
+                }
+                if !filters.is_empty() { own = with_matrix(own, m) }
+                t.groups.push(TallyGroup { around: t.around, own, whole: !filters.is_empty(), erases: !(blend is .SrcOver), reach: reach * max2(raster.stretch(m), 1.0) })
+                t.around = chained(t.around, own)
+            }
+            .EndLayer => {
+                if t.groups.try_pop() is .Some(g) {
+                    t.around = g.around
+                    let all = t.clip
+                    if g.whole {
+                        let area = if g.reach >= FAR { all } else if g.area.is_empty() { EMPTY } else { grow(g.area, g.reach) }
+                        if !area.is_empty() { t.put(chained(g.sum, g.own), area, false) }
+                    }
+                    // Such a layer also changes what lies under its clear parts.
+                    if g.erases { t.put(g.own, all, false) }
+                }
+            }
+            .Text(f, x, y, c) => {
+                if f < tree.frags.len() && tree.frags[f].run < tree.runs.len() { t.glyphs(tree.runs[tree.frags[f].run], x, y, c) }
+            }
+            .Label(run, _, x, y, c, _) => { t.glyphs(run, x, y, c) }
+            .Picture(ix, dst, part, alpha) => {
+                let m = t.m
+                let what = if ix < images.items.len() { with_picture(61, images.items[ix]) } else { 62 }
+                t.put(with_matrix(chained(with_rect(with_rect(what, dst), part), two(alpha, 0.0)), m), map_rect(m, dst), false)
+            }
+            .Pattern(q, rule, bm, m, alpha) => {
+                t.shape(with_matrix(with_pixels(chained(if rule is .EvenOdd { 71 } else { 72 }, two(alpha, 0.0)), bm), m), q, 0.0)
+            }
+            .Bitmap(bm, dst, alpha) => {
+                let m = t.m
+                t.put(with_matrix(with_rect(with_pixels(chained(73, two(alpha, 0.0)), bm), dst), m), map_rect(m, dst), false)
+            }
+        }
+    }
+}
+
+/// Upright rectangles stay upright rectangles.
+@inline
+priv fn straight(m: base.Affine) -> bool { m.b == 0.0 && m.c == 0.0 }
+
+/// How far a filter carries pixels. Some fill what was clear.
+priv fn filter_spread(f: raster.Filter) -> f32 {
+    match f {
+        .Blur { x, y } => max2(x, y) * 3.0 + 2.0
+        .DropShadow { dx, dy, sigma, .. } => max2(abs1(dx), abs1(dy)) + sigma * 3.0 + 2.0
+        .Offset { dx, dy } => max2(abs1(dx), abs1(dy))
+        _ => FAR
+    }
+}
+
+@inline
+priv fn chained(all: u64, x: u64) -> u64 {
+    let h = (all ^ x).wrapping_mul(0x94D0_49BB_1331_11EB)
+    h ^ (h >> 31)
+}
+
+@inline
+priv fn two(a: f32, b: f32) -> u64 { (a.to_bits().to_u64() << 32) | b.to_bits().to_u64() }
+
+priv fn with_rect(all: u64, r: base.Rect) -> u64 { chained(chained(all, two(r.x, r.y)), two(r.w, r.h)) }
+
+/// The part of `r` between two rows.
+priv fn with_part(all: u64, r: base.Rect, lo: f32, hi: f32) -> u64 {
+    chained(chained(all, two(r.x, r.right())), two(clamp3(r.y, lo, hi), clamp3(r.bottom(), lo, hi)))
+}
+
+priv fn with_matrix(all: u64, m: base.Affine) -> u64 { chained(chained(chained(all, two(m.a, m.b)), two(m.c, m.d)), two(m.e, m.f)) }
+
+priv fn with_color(all: u64, c: base.Color) -> u64 {
+    chained(all, (c.r.to_u64() << 24) | (c.g.to_u64() << 16) | (c.b.to_u64() << 8) | c.a.to_u64())
+}
+
+priv fn with_path(all: u64, q: raster.Path) -> u64 {
+    let all = all
+    for p in q.pts { all = chained(all, two(p.x, p.y)) }
+    for v in q.verbs { all = chained(all, match v { .Move => 1, .Line => 2, .Quad => 3, .Cubic => 4, .Close => 5 }) }
+    all
+}
+
+priv fn with_stroke(all: u64, st: raster.Stroke) -> u64 {
+    let all = all
+    all = chained(chained(all, two(st.width, st.miter)), two(st.dash_offset, if st.prune_empty { 1.0 } else { 0.0 }))
+    for b in std.bytes.of_str("${st.cap}${st.join}") { all = chained(all, b.to_u64()) }
+    for d in st.dash { all = chained(all, two(d, 0.0)) }
+    all
+}
+
+priv fn with_stops(all: u64, stops: Vec<raster.Stop>, spread: raster.Spread, mixed_straight: bool) -> u64 {
+    let all = all
+    all = chained(all, (if mixed_straight { 8 } else { 0 }) + (match spread { .Pad => 1, .Repeat => 2, .Reflect => 3 }))
+    for s in stops { all = with_color(chained(all, two(s.at, 0.0)), s.color) }
+    all
+}
+
+priv fn with_source(all: u64, s: raster.Source) -> u64 {
+    match s {
+        .Solid(c) => with_color(all, c)
+        .Linear { from, to, stops, spread, straight } => with_stops(chained(chained(chained(all, 1), two(from.x, from.y)), two(to.x, to.y)), stops, spread, straight)
+        .Radial { c0, r0, c1, r1, stops, spread, map, straight } => {
+            let x = chained(chained(chained(chained(all, 2), two(c0.x, c0.y)), two(c1.x, c1.y)), two(r0, r1))
+            with_stops(with_matrix(x, map), stops, spread, straight)
+        }
+        .Conic { center, angle, stops, spread, straight } => with_stops(chained(chained(chained(all, 3), two(center.x, center.y)), two(angle, 0.0)), stops, spread, straight)
+    }
+}
+
+priv fn with_filter(all: u64, f: raster.Filter) -> u64 {
+    match f {
+        .Blur { x, y } => chained(chained(all, 1), two(x, y))
+        .Matrix(m) => with_numbers(chained(all, 2), m)
+        .LinearMatrix(m) => with_numbers(chained(all, 3), m)
+        .DropShadow { dx, dy, sigma, color } => with_color(chained(chained(chained(all, 4), two(dx, dy)), two(sigma, 0.0)), color)
+        .Offset { dx, dy } => chained(chained(all, 5), two(dx, dy))
+        .Noise(n) => {
+            let x = chained(chained(chained(all, 6), two(n.fx, n.fy)), (n.octaves.to_u64() << 3) | (if n.fractal { 1 } else { 0 }) | (if n.linear { 2 } else { 0 }) | (if n.stitch { 4 } else { 0 }))
+            with_matrix(with_rect(chained(x, two(n.seed.to_f32(), 0.0)), n.within), n.inv)
+        }
+    }
+}
+
+priv fn with_numbers(all: u64, m: [f32; 20]) -> u64 {
+    let all = all
+    for x in m { all = chained(all, two(x, 0.0)) }
+    all
+}
+
+priv fn with_pixels(all: u64, bm: raster.Bitmap) -> u64 {
+    let all = all
+    all = chained(chained(all, bm.w.to_u64()), bm.h.to_u64())
+    let px = bm.px.view_of()
+    let i: u64 = 0
+    while i + 4 <= px.len() {
+        all = chained(all, px[i].to_u64() | (px[i + 1].to_u64() << 8) | (px[i + 2].to_u64() << 16) | (px[i + 3].to_u64() << 24))
+        i += 4
+    }
+    all
+}
+
+/// Of a compressed file a few thousand bytes are enough: once two differ, they go on differing.
+priv fn with_picture(all: u64, pic: Picture) -> u64 {
+    match pic {
+        .Pixels(bm) => with_pixels(all, bm)
+        .Encoded(e) => {
+            let all = chained(chained(all, e.bytes.len()), (e.w.to_u64() << 32) | e.h.to_u64())
+            let step = e.bytes.len() / 4096 + 1
+            let i: u64 = 0
+            while i < e.bytes.len() { all = chained(all, e.bytes[i].to_u64()); i += step }
+            all
+        }
+        _ => all
+    }
+}

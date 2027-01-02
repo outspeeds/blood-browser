@@ -309,6 +309,11 @@ priv fn edit_shortcut(mut rt: js.Runtime, n: base.NodeId, k: KeyStroke) -> bool 
         "v" => { let _ = clip_command(mut rt, "paste") }
         "z" => { let _ = travel_edit(mut rt, !k.shift) }
         "y" => { let _ = travel_edit(mut rt, false) }
+        "b" | "i" | "u" => {
+            if is_field(rt.host.doc, n) || k.shift || editing_host(rt.host.doc, n).is_none() { return false }
+            let name: str = match lower(k.key) { "b" => "bold", "i" => "italic", _ => "underline" }
+            if edit_notify(mut rt, n, format_kind(name), .None, true) && connected(rt.host.doc, n) { let _ = format_apply(mut rt, n, name, "") }
+        }
         _ => return false
     }
     true
@@ -478,6 +483,20 @@ priv fn edit_apply(mut rt: js.Runtime, n: base.NodeId, kind: str, data: Option<s
     true
 }
 
+/// A command about formatting, as one step to undo.
+priv fn format_apply(mut rt: js.Runtime, n: base.NodeId, name: str, value: str) -> bool {
+    let top = editing_host(rt.host.doc, n)
+    if top.is_none() || is_field(rt.host.doc, n) || ElementContentEditable_content_editable(rt.host.doc, top) == "plaintext-only" { return false }
+    rt.no_gc += 1
+    defer { rt.no_gc -= 1 }
+    let before = snap(mut rt, top)
+    if !(format_edit(mut rt, top, name, value) catch { js.Throw { .. } => false }) { return false }
+    let kind = format_kind(name)
+    remember(mut rt, top, kind, move before)
+    let _ = edit_notify(mut rt, n, kind, .None, false)
+    true
+}
+
 priv fn field_edit(mut rt: js.Runtime, n: base.NodeId, kind: str, mut data: Option<str>) -> bool {
     if has_html(rt.host.doc, n, "readonly") || has_html(rt.host.doc, n, "disabled") { return false }
     let tag = base.own(html_tag(rt.host.doc, n))
@@ -537,7 +556,7 @@ priv fn field_edit(mut rt: js.Runtime, n: base.NodeId, kind: str, mut data: Opti
     if changed { rt.host.events.input.edited = n }
     rt.host.html_api.data[i].user_edited = true
     // Whether it is valid can hang on this with the value as it was.
-    rt.host.doc.note_state(n)
+    rt.host.doc.note_state(n, false, dom.SEES_REST)
     true
 }
 
@@ -565,16 +584,21 @@ pub fn Document_exec_command(mut rt: js.Runtime, this: base.NodeId, command: str
         _ => {}
     }
     if n.is_none() { return false }
+    if name is "stylewithcss" | "defaultparagraphseparator" { return true }
+    if format_kind(name) != "" { return format_apply(mut rt, n, name, value) }
     let kind = match name {
+        "inserthorizontalrule" | "insertimage" => if is_field(rt.host.doc, n) { return false } else { "insertHTML" }
         "inserttext" => "insertText", "delete" => "deleteContentBackward", "forwarddelete" => "deleteContentForward"
         "insertlinebreak" => "insertLineBreak", "insertparagraph" => "insertParagraph"
         "inserthtml" => if is_field(rt.host.doc, n) { return false } else { "insertHTML" }
         _ => return false
     }
-    let data: Option<str> = if name is "inserttext" | "inserthtml" { .Some(base.own(value)) } else { .None }
+    let data: Option<str> = if name is "inserttext" | "inserthtml" { .Some(base.own(value)) } else if name == "inserthorizontalrule" { .Some("<hr>") }
+        else if name == "insertimage" { .Some("<img src=\"${value.replace("&", "&amp;").replace("\"", "&quot;")}\">") } else { .None }
     edit_apply(mut rt, n, kind, data)
 }
 
 pub fn Document_query_command_supported(this: base.NodeId, command: str) -> bool {
-    lower(command) is "copy" | "cut" | "selectall" | "undo" | "redo" | "inserttext" | "delete" | "forwarddelete" | "insertlinebreak" | "insertparagraph" | "inserthtml"
+    lower(command) is "copy" | "cut" | "selectall" | "undo" | "redo" | "inserttext" | "delete" | "forwarddelete" | "insertlinebreak" | "insertparagraph" | "inserthtml" | "inserthorizontalrule" | "insertimage" | "stylewithcss" | "defaultparagraphseparator"
+        || format_kind(lower(command)) != ""
 }

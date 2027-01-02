@@ -1,0 +1,171 @@
+namespace raster.probe
+
+/// The same numbers every run.
+priv struct Dice { at: u64 }
+
+@overflow(wrap)
+priv fn Dice.next(mut d: Dice) -> f32 {
+    d.at = d.at * 6364136223846793005 + 1442695040888963407
+    (d.at >> 40).to_f32() / 16777216.0
+}
+
+priv fn Dice.power(mut d: Dice, n: u32) -> f32 {
+    let v = d.next()
+    let out: f32 = 1.0
+    for _ in 0..n { out *= v }
+    out
+}
+
+priv fn lap(label: str, n: u64, start: u64, c: raster.Canvas) needs { std.sys.Host } {
+    let elapsed = std.sys.Clock.now() - start
+    let sum: u64 = 14695981039346656037
+    for v in c.pixels().px { sum = mixed(sum, v.to_u64()) }
+    std.sys.Stdio.eprintln("$label: ${elapsed / n} ns each; picture $sum")
+}
+
+@overflow(wrap)
+priv fn mixed(sum: u64, v: u64) -> u64 { (sum ^ v) * 1099511628211 }
+
+/// What the drawing tests of MotionMark 1.3.1 ask of the rasterizer, one kind at a time on a 1600 x 800 stage.
+/// The sum of the picture tells whether a change moved a pixel.
+priv fn motion() needs { std.sys.Host } {
+    let tones = [
+        base.Color { r: 224, g: 16, b: 64, a: 255 }, base.Color { r: 16, g: 192, b: 48, a: 255 }
+        base.Color { r: 128, g: 128, b: 128, a: 255 }, base.Color { r: 16, g: 16, b: 16, a: 255 }
+    ]
+    let half = base.Color { r: 64, g: 64, b: 128, a: 102 }
+    let other = base.Color { r: 128, g: 128, b: 64, a: 102 }
+    let stops = [raster.Stop { at: 0.0, color: half }, raster.Stop { at: 0.3, color: half }, raster.Stop { at: 0.7, color: other }, raster.Stop { at: 1.0, color: other }]
+    let d = Dice { at: 7 }
+
+    let c = raster.Canvas.new(1600, 800)
+    c.fill_rect(base.Rect { x: 0.0, y: 0.0, w: 1600.0, h: 800.0 }, tones[0])
+    let t = std.sys.Clock.now()
+    for _ in 0..50 {
+        let p = raster.Path.new()
+        p.rect(base.Rect { x: 0.0, y: 0.0, w: 1600.0, h: 800.0 })
+        c.fill(p, .NonZero, .Solid(base.TRANSPARENT), .Copy)
+    }
+    lap("clears", 50, t, c)
+
+    t = std.sys.Clock.now()
+    for i in 0..20000 {
+        let angle = d.next() * 6.2831855
+        let x = 300.0 + 1000.0 * d.next()
+        let y = 200.0 + 400.0 * d.next()
+        let long = 20.0 + 40.0 * d.power(8)
+        let p = raster.Path.new()
+        p.move_to(x, y)
+        p.line_to(x + long * angle.cos(), y + long * angle.sin())
+        let st = raster.Stroke { width: 3.0 + 20.0 * d.power(12), cap: .Square, prune_empty: true, miter: 10.0 }
+        c.stroke(p, st, .Solid(tones[i % 4]), .SrcOver)
+    }
+    lap("lines", 20000, t, c)
+
+    c = raster.Canvas.new(1600, 800)
+    t = std.sys.Clock.now()
+    for i in 0..5000 {
+        let p = raster.Path.new()
+        let x = 1600.0 * d.next()
+        let y = 800.0 * d.next()
+        let radius = 20.0 + 110.0 * d.power(5)
+        let start = d.next() * 6.2831855
+        let sweep = d.next() * 6.2831855
+        if i % 4 == 0 {
+            p.move_to(x, y)
+            p.arc(x, y, radius, start, sweep)
+            p.line_to(x, y)
+            c.fill(p, .NonZero, .Solid(tones[i % 3]), .SrcOver)
+        } else {
+            p.arc(x, y, radius, start, sweep)
+            let st = raster.Stroke { width: 1.0 + 30.0 * d.power(5), prune_empty: true, miter: 10.0 }
+            c.stroke(p, st, .Solid(tones[i % 4]), .SrcOver)
+        }
+    }
+    lap("arcs", 5000, t, c)
+
+    c = raster.Canvas.new(1600, 800)
+    t = std.sys.Clock.now()
+    let p = raster.Path.new()
+    let x: f32 = 800.0
+    let y: f32 = 400.0
+    p.move_to(x, y)
+    for i in 0..10000 {
+        let ax = x
+        let ay = y
+        let turn = d.next()
+        if turn < 0.25 { ax -= 80.0 } else if turn < 0.5 { ax += 40.0 } else if turn < 0.75 { ax += 20.0; ay -= 40.0 } else { ax += 20.0; ay += 40.0 }
+        if ax < 0.0 || ax > 1600.0 { ax = x - (ax - x) }
+        if ay < 0.0 || ay > 800.0 { ay = y - (ay - y) }
+        if i % 3 == 0 { p.line_to(ax, ay) } else if i % 3 == 1 { p.quad_to(ax, y, ax, ay) } else { p.cubic_to(ax, y, x, ay, ax, ay) }
+        x = ax
+        y = ay
+        if d.next() > 0.5 || i == 9999 {
+            let st = raster.Stroke { width: 1.0 + 20.0 * d.power(5), prune_empty: true, miter: 10.0 }
+            c.stroke(p, st, .Solid(tones[i % 4]), .SrcOver)
+            p = raster.Path.new()
+            p.move_to(x, y)
+        }
+    }
+    lap("paths", 10000, t, c)
+
+    c = raster.Canvas.new(1600, 800)
+    t = std.sys.Clock.now()
+    for i in 0..200 {
+        let q = raster.Path.new()
+        q.arc(400.0 + 200.0 * (i % 4).to_f32(), 400.0, 176.0, 0.0, 6.2831855)
+        c.fill(q, .NonZero, .Linear { from: base.Point { x: 200.0, y: 100.0 }, to: base.Point { x: 1400.0, y: 700.0 }, stops: stops.clone(), spread: .Pad, straight: true }, .SrcOver)
+    }
+    lap("gradient discs", 200, t, c)
+
+    c = raster.Canvas.new(1600, 800)
+    c.fill_rect(base.Rect { x: 0.0, y: 0.0, w: 1600.0, h: 800.0 }, base.BLACK)
+    t = std.sys.Clock.now()
+    for _ in 0..20000 {
+        let angle = d.next() * 6.2831855
+        c.set_transform(base.Affine { a: angle.cos(), b: angle.sin(), c: 0.0 - angle.sin(), d: angle.cos(), e: 1580.0 * d.next(), f: 780.0 * d.next() })
+        let q = raster.Path.new()
+        q.move_to(-5.5, -5.5)
+        q.cubic_to(0.6, -5.5, 5.5, -0.6, 5.5, 5.5)
+        q.line_to(-5.5, 5.5)
+        q.close()
+        c.fill(q, .NonZero, .Solid(half), .SrcOver)
+    }
+    lap("small turned shapes", 20000, t, c)
+
+    let leaf = raster.Bitmap.new(100, 100)
+    for i in 0..leaf.px.len() { leaf.px[i] = if i % 4 == 3 { 200 } else { (i / 7 % 200).to_u8() } }
+    c.set_transform(base.IDENTITY)
+    c.fill_rect(base.Rect { x: 0.0, y: 0.0, w: 1600.0, h: 800.0 }, base.BLACK)
+    t = std.sys.Clock.now()
+    for _ in 0..5000 {
+        let angle = d.next() * 6.2831855
+        let size = 20.0 + 30.0 * d.power(4)
+        c.set_transform(base.Affine { a: angle.cos(), b: angle.sin(), c: 0.0 - angle.sin(), d: angle.cos(), e: 1600.0 * d.next(), f: 800.0 * d.next() })
+        c.image(leaf, base.Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, base.Rect { x: 0.0 - size / 2.0, y: 0.0 - size / 2.0, w: size, h: size }, .Smooth, d.next(), .SrcOver)
+    }
+    lap("leaves", 5000, t, c)
+
+    let heart = raster.parse_svg_path("M0.5,0.214 C0.466,0.164 0.369,0.09 0.267,0.092 C0.137,0.093 -0,0.186 -0,0.345 C-0,0.659 0.395,0.655 0.5,0.938 C0.605,0.655 1,0.659 1,0.345 C1,0.186 0.863,0.093 0.733,0.092 C0.631,0.09 0.534,0.164 0.5,0.214 z")
+    c.set_transform(base.IDENTITY)
+    c.fill_rect(base.Rect { x: 0.0, y: 0.0, w: 1600.0, h: 800.0 }, base.BLACK)
+    for clipped in [false, true] {
+        t = std.sys.Clock.now()
+        for _ in 0..5000 {
+            let angle = d.next() * 6.2831855
+            let size = 30.0 + 40.0 * d.power(4)
+            let far = base.Affine { a: size * angle.cos(), b: size * angle.sin(), c: 0.0 - size * angle.sin(), d: size * angle.cos(), e: 1600.0 * d.next(), f: 800.0 * d.next() }
+            let ink = raster.Source.Linear { from: base.Point { x: 0.0, y: 0.0 }, to: base.Point { x: 1.0, y: 0.0 }, stops: [raster.Stop { at: 0.0, color: tones[0] }, raster.Stop { at: 1.0, color: tones[1] }], spread: .Pad, straight: true }
+            c.save()
+            c.set_transform(far)
+            if clipped {
+                c.clip_path(heart, .NonZero)
+                let box = raster.Path.new()
+                box.rect(base.Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 })
+                c.fill(box, .NonZero, ink, .SrcOver)
+            } else { c.fill(heart, .NonZero, ink, .SrcOver) }
+            c.restore()
+        }
+        lap(if clipped { "suits by clip" } else { "suits by path" }, 5000, t, c)
+    }
+}

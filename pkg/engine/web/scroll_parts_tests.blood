@@ -94,6 +94,7 @@ test "the wheel belongs to inner scrollers and to listeners that may stop it" {
     assert parts.places.any({ x => x.part == NO_SLOT && x.at == base.Rect { x: 0.0, y: 0.0, w: 40.0, h: 20.0 } })
     assert parts.places.any({ x => x.part == NO_SLOT && x.at == base.Rect { x: 0.0, y: 50.0, w: 50.0, h: 10.0 } })
     assert parts.places.any({ x => x.part == 0 && x.at == base.Rect { x: 0.0, y: 0.0, w: 30.0, h: 30.0 } })
+    assert parts.plain == 2 && parts.places[0].at.y == 50.0
     let _ = p.evaluate("addEventListener('wheel',()=>{},{passive:false})")?
     assert p.take_apart()?.taken
     let _ = p.evaluate("document.body.style.overflow='hidden'")?
@@ -101,21 +102,26 @@ test "the wheel belongs to inner scrollers and to listeners that may stop it" {
     assert p.wheel_room() == 0.0
 }
 
-test "looks change with the content and not with the scroll offset" {
-    let p = parts_page("<!doctype html><body style='margin:0'><div id=a style='overflow:auto;height:20px'><div id=b style='height:90px'></div></div><div style='height:300px'></div>")?
+priv fn named_box(mut p: Page, id: str) -> u32 {
+    let name = p.host.doc.atoms.intern(id)
+    p.host.view.tree.of_node[p.host.doc.by_id(p.host.doc.root, name).ix]
+}
+
+test "a change is known by the part it is in" {
+    let p = parts_page("<!doctype html><style>@keyframes m{to{opacity:0}}i{display:block;height:9px;animation:m 9s}</style><body style='margin:0'><div style='position:fixed;height:20px'><i id=a></i></div><i id=b></i><div style='height:900px'></div>")?
     defer p.close()
-    let _ = p.take_apart()?
-    let was = p.looks()
-    let _ = p.evaluate("scrollTo(0,50)")?
-    let _ = p.take_apart()?
-    assert p.looks() == was && !p.moves_itself()
-    let _ = p.evaluate("a.scrollTop=10")?
-    let _ = p.take_apart()?
-    let moved = p.looks()
-    assert moved != was
-    let _ = p.evaluate("b.style.background='red'")?
-    let _ = p.take_apart()?
-    assert p.looks() != moved
+    let all = p.take_apart()?
+    let (a, b) = (named_box(mut p, "a"), named_box(mut p, "b"))
+    assert all.parts.len() == 1 && p.part_with_box(all, a) == 0 && p.part_with_box(all, b) == NO_SLOT && p.part_with_box(all, layout.NONE) == NO_SLOT
+}
+
+test "a turn of the wheel ends where a page snaps to" {
+    let p = parts_page("<!doctype html><style>html{scroll-snap-type:y mandatory}body{margin:0}div{height:60px;scroll-snap-align:start}</style><div></div><div></div><div></div><div></div>")?
+    defer p.close()
+    p.scroll_view(10.0, 10.0, 45.0)
+    assert p.host.view.scroll.y == 60.0
+    p.scroll_view(10.0, 10.0, 15.0)
+    assert p.host.view.scroll.y == 0.0
 }
 
 test "the view goes where the window is, and not what came under the pointer" {

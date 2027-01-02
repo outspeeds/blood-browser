@@ -43,3 +43,10 @@ pkg/engine/web/changed_tests.blood
 pkg/css/append_rules_tests.blood
 pkg/css/shadow_tests.blood
 pkg/css
+pkg/paint/projection_tests.blood
+pkg/paint/ink_tests.blood
+pkg/engine/web/edit_format_tests.blood
+pkg/engine/web/input_files_tests.blood
+pkg/css/restyle_fuzz_tests.blood
+pkg/engine/web/batch_tests.blood
+pkg/engine/web/focus_scroll_tests.blood

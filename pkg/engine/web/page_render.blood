@@ -91,7 +91,7 @@ pub fn Host.ensure_style(mut h: Host) {
         }
         let batch = !whole && !h.view.layout_dirty && h.o.layout_mode is .Batch &&
             h.view.layout_fonts == h.db.version && attribute_journal(h)
-        let quiet_journal = logged && h.view.styled && h.o.layout_mode is .Demand | .Batch && no_layout_input(h.doc)
+        let quiet_journal = logged && h.view.styled && h.o.layout_mode is .Demand | .Batch && no_layout_input(h)
         // A script may replace a whole detached subtree (as virtual-DOM
         // libraries do while preparing their next view). Such mutations do
         // not affect style, layout or resources until the subtree is

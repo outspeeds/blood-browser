@@ -526,8 +526,9 @@ priv fn paint_words(mut p:Painter,mut db:fonts.FontDb,v:View,f:u32,l:u32,block:u
             let pair = selection_colors(v.doc,v.css,box.node,color)
             fg = pair.0
             let bg = pair.1
+            // On whole pixels, or a seam shows between two pieces of a line.
             if bg.a != 0 {
-                p.c.fill_rect(rect(x+span.0,band.0,span.1-span.0,band.1),bg)
+                p.c.fill_rect(snap(rect(x+span.0,band.0,span.1-span.0,band.1),v.scale),bg)
             }
             if span.0 == 0.0 && span.1 == fr.w { color = fg }
         }
@@ -545,7 +546,7 @@ priv fn paint_words(mut p:Painter,mut db:fonts.FontDb,v:View,f:u32,l:u32,block:u
     if p.c.record {
         // Ink culling is deliberately loose. PDF readers can extract even
         // clipped glyphs, so assign each run to just one page at its centre.
-        if sees(p,rect(x,y-run.size*0.35,fr.w,0.001)) {
+        if p.c.watch || sees(p,rect(x,y-run.size*0.35,fr.w,0.001)) {
             // The embedded viewport owns a temporary layout tree. A
             // fragment index into it would address unrelated page text
             // when the recorder is replayed after that tree is gone.
@@ -961,7 +962,7 @@ priv fn elide(mut p: Painter, mut db: fonts.FontDb, v: View, b: u32, line: layou
 /// Carry the already displayed (e.g. password-masked) label into a vector output.
 priv fn draw_label(mut p: Painter, mut db: fonts.FontDb, run: fonts.Run, text: str, x: f32, y: f32, color: base.Color) {
     if !p.c.record { draw_run(mut p,mut db,run,x,y,color); return }
-    if sees(p,rect(x,y-run.size*0.35,run.width,0.001)) {
+    if p.c.watch || sees(p,rect(x,y-run.size*0.35,run.width,0.001)) {
         p.c.ops.push(.Label(run.clone(),base.own(text),x,y,color,base.NO_NODE))
     }
 }

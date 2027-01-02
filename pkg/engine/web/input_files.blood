@@ -1,0 +1,111 @@
+/// Files that a person drags here from another program. Until they are dropped, a page only learns how many there
+/// are and of which kinds. Each step carries a list of its own, so nothing of the files stays after the last one.
+namespace web
+
+/// Files of these kinds are over `n`. True when they may be dropped there. `first`: they just came into this document.
+pub fn user_files_over(mut rt: js.Runtime, n: base.NodeId, p: Pointer, kinds: Vec<str>, first: bool) -> bool {
+    let root = carry(mut rt, p, kinds)
+    if first { rt.host.events.input.over = base.NO_NODE }
+    drag_over(mut rt, n, p.at)
+    let yes = rt.host.events.input.accepts || takes_files(rt.host.doc, n)
+    lay_down(mut rt, root)
+    yes
+}
+
+/// The files left the document.
+pub fn user_files_leave(mut rt: js.Runtime, p: Pointer, kinds: Vec<str>) {
+    let root = carry(mut rt, p, kinds)
+    let over = rt.host.events.input.over
+    let _ = mouse_notify(mut rt, over, "dragleave", 0, base.NO_NODE)
+    rt.host.events.input.over = base.NO_NODE
+    lay_down(mut rt, root)
+}
+
+/// Let go over `n`. A file field takes them unless the page wants to do that itself. False when nobody did.
+pub fn user_files_drop(mut rt: js.Runtime, n: base.NodeId, p: Pointer, move files: Vec<Upload>) -> bool {
+    let kinds: Vec<str> = []
+    let bytes: u64 = 0
+    for u in files {
+        if u.data.len() > rt.heap_limit - bytes { user_files_leave(mut rt, p, kinds); return false }
+        bytes += u.data.len()
+        kinds.push(u.mime.clone())
+    }
+    let yes = user_files_over(mut rt, n, p, kinds, false)
+    if !yes { user_files_leave(mut rt, p, kinds); return false }
+    activate(mut rt.host)
+    let root = carry(mut rt, p, [])
+    let store = rt.host.events.input.transfer
+    let items = DataTransfer_items(rt, store)
+    rt.host.slots.data_transfer_item_list.at[items.ix].writable = true
+    for u in move files {
+        let file = disk_file(mut rt, move u)
+        let _ = DataTransferItemList_add_2(mut rt, items, file)
+    }
+    rt.charge(bytes)
+    rt.host.slots.data_transfer_item_list.at[items.ix].writable = false
+    rt.host.slots.data_transfer_item_list.at[items.ix].protected = false
+    rt.host.slots.data_transfer.at[store.ix].effect = "copy"
+    // Kept apart, for the page can hand its own list to a field meanwhile.
+    let list = unwrap(rt, DataTransfer_files(rt, store))
+    let all = rt.host.slots.file_list.at[list.ix].files.clone()
+    let go = mouse_notify(mut rt, n, "drop", 0, base.NO_NODE)
+    if go && takes_files(rt.host.doc, n) {
+        if !rt.host.doc.has_attr(n, base.atom.MULTIPLE) { all.truncate(1) }
+        let chosen = add_file_list(mut rt, FileList { files: move all })
+        HTMLInputElement_set_files(mut rt, n, chosen)
+        input_changed(mut rt, n)
+    }
+    rt.host.slots.data_transfer_item_list.at[items.ix].protected = true
+    rt.host.events.input.over = base.NO_NODE
+    lay_down(mut rt, root)
+    true
+}
+
+/// A picture or files from the clipboard. Only the page can do something with them, in its `paste` event. False when
+/// it didn't.
+pub fn user_paste_files(mut rt: js.Runtime, move files: Vec<Upload>) -> bool {
+    activate(mut rt.host)
+    let bytes: u64 = 0
+    for u in files {
+        if u.data.len() > rt.heap_limit - bytes { return false }
+        bytes += u.data.len()
+    }
+    let (_, go) = clip_event(mut rt, "paste", "", move files)
+    rt.charge(bytes)
+    !go
+}
+
+priv fn takes_files(d: dom.Document, n: base.NodeId) -> bool {
+    d.is_element(n, base.atom.INPUT) && input_type(d, n) == "file" && !control_disabled(d, n)
+}
+
+/// A list with files that can't be read yet, as what is dragged now.
+priv fn carry(mut rt: js.Runtime, p: Pointer, kinds: Vec<str>) -> js.Root {
+    hold(mut rt, p)
+    rt.host.events.input.point = p.at
+    rt.host.events.input.grabbed = base.NO_NODE
+    let store = DataTransfer_new(mut rt)
+    let v = wrap_data_transfer(mut rt, store)
+    let root = rt.root(v)
+    rt.host.events.input.transfer = store
+    rt.host.slots.data_transfer.at[store.ix].allowed = "all"
+    let items = DataTransfer_items(rt, store)
+    // `files` stays empty until the drop, and the document isn't styled again for each move.
+    let owner = wrap_data_transfer_item_list(mut rt, items)
+    for k in kinds {
+        let empty = disk_file(mut rt, Upload { name: "", mime: k.clone(), data: [] })
+        let file = wrap_blob(mut rt, empty)
+        let item = add_data_transfer_item(mut rt, DataTransferItem { mime: k.clone(), file, owner })
+        let entry = wrap_data_transfer_item(mut rt, item)
+        rt.host.slots.data_transfer_item_list.at[items.ix].entries.push(entry)
+    }
+    rt.host.slots.data_transfer_item_list.at[items.ix].writable = false
+    rt.host.slots.data_transfer_item_list.at[items.ix].protected = true
+    root
+}
+
+priv fn lay_down(mut rt: js.Runtime, root: js.Root) {
+    rt.host.events.input.transfer = NO_HANDLE
+    rt.host.events.input.accepts = false
+    rt.unroot(root)
+}

@@ -1,0 +1,25 @@
+/// Which rows of the page look as they did, for a caller that redraws only the others.
+namespace web
+
+/// A number for each `band` rows of device pixels that `clip`, in page CSS px, touches, from the top down and counted
+/// from the top of the page. Rows whose number is the same as before look the same. Nothing is drawn for it, except
+/// pictures of a `<canvas>`. Empty when it can't tell. Needs fresh styles and boxes, as after `screenshot_clip`.
+pub fn Page.row_numbers(mut p: Page, clip: base.Rect, band: u32) -> Vec<u64> {
+    let back = p.host.at
+    p.host.enter(p.top)
+    let out = numbers_in(mut p.host, clip, band)
+    p.host.enter(back)
+    out
+}
+
+priv fn numbers_in(mut h: Host, clip: base.Rect, band: u32) -> Vec<u64> {
+    // A frame is a picture of its own, which would have to be drawn first.
+    if h.view.styles.pool.is_empty() || !h.view.frames.is_empty() { return [] }
+    h.prepare_pictures(clip)
+    paint_selection(mut h)
+    mark_field(mut h)
+    let scale = h.o.scale
+    let out = paint.watch_rows(mut h.paint_cache, h.view.tree, h.doc, h.view.styles, mut h.db, h.pictures, clip, scale, band)
+    if h.repaint_for_fonts() { return [] }
+    out
+}

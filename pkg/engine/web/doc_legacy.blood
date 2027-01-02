@@ -119,26 +119,34 @@ pub fn Document_query_command_state(mut rt: js.Runtime, this: base.NodeId, comma
     let n = command_place(rt)
     if n.is_none() { return false }
     rt.host.ensure_style()
+    if look_of(name, "") is .Some(look) && look.attr.is_empty() {
+        // What was asked for with nothing selected shows in what is typed next.
+        for p in rt.host.events.input.styles { if look.tags.contains(base.own(html_tag(rt.host.doc, p))) { return true } }
+    }
+    command_shows(rt.host, n, name)
+}
+/// Whether element `n` looks as the command makes it. Styles are up to date.
+priv fn command_shows(h: Host, n: base.NodeId, name: str) -> bool {
     match name {
-        "bold" => (std.num.parse_u32(command_css(rt.host, n, "font-weight")) ?? 400) >= 600
-        "italic" => command_css(rt.host, n, "font-style") is "italic" | "oblique"
+        "bold" => (std.num.parse_u32(command_css(h, n, "font-weight")) ?? 400) >= 600
+        "italic" => command_css(h, n, "font-style") is "italic" | "oblique"
         "underline" | "strikethrough" => {
             let want = if name == "underline" { "underline" } else { "line-through" }
             let at = n
-            while at.is_some() && rt.host.doc.at(at).kind is .Element {
-                if command_css(rt.host, at, "text-decoration-line").contains(want) { return true }
-                at = rt.host.doc.at(at).parent
+            while at.is_some() && h.doc.at(at).kind is .Element {
+                if command_css(h, at, "text-decoration-line").contains(want) { return true }
+                at = h.doc.at(at).parent
             }
             false
         }
-        "subscript" => command_css(rt.host, n, "vertical-align") == "sub"
-        "superscript" => command_css(rt.host, n, "vertical-align") == "super"
-        "justifyleft" => command_css(rt.host, n, "text-align") is "left" | "start"
-        "justifyright" => command_css(rt.host, n, "text-align") is "right" | "end"
-        "justifycenter" => command_css(rt.host, n, "text-align") == "center"
-        "justifyfull" => command_css(rt.host, n, "text-align") == "justify"
-        "insertorderedlist" => within_tag(rt.host.doc, n, "ol")
-        "insertunorderedlist" => within_tag(rt.host.doc, n, "ul")
+        "subscript" => command_css(h, n, "vertical-align") == "sub"
+        "superscript" => command_css(h, n, "vertical-align") == "super"
+        "justifyleft" => command_css(h, n, "text-align") is "left" | "start"
+        "justifyright" => command_css(h, n, "text-align") is "right" | "end"
+        "justifycenter" => command_css(h, n, "text-align") == "center"
+        "justifyfull" => command_css(h, n, "text-align") == "justify"
+        "insertorderedlist" => within_tag(h.doc, n, "ol")
+        "insertunorderedlist" => within_tag(h.doc, n, "ul")
         _ => false
     }
 }

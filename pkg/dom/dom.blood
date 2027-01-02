@@ -112,8 +112,14 @@ pub enum Change {
     Text { target: base.NodeId, old: str }
     /// What selectors can see of an element beside its attributes: focus, checkedness, `:defined`, a new shadow root.
     /// `looks`: only the styles of a box can come out different for it, as with hovering.
-    State { target: base.NodeId, looks: bool }
+    /// `sees`: which of it, some of `SEES_HOVER`, `SEES_FOCUS` and `SEES_REST`.
+    State { target: base.NodeId, looks: bool, sees: u8 }
 }
+
+/// Hovered or pressed, focused or with its ring, and everything else that a `Change.State` stands for.
+pub const SEES_HOVER: u8 = 1
+pub const SEES_FOCUS: u8 = 2
+pub const SEES_REST: u8 = 4
 
 /// A place in a document that can change: an attribute of a node, its text or its list of children.
 @derive(Copy, Eq)

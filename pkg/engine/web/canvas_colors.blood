@@ -42,6 +42,15 @@ priv fn cv_srgb(c: Drawing) -> raster.Bitmap {
     bm
 }
 
+/// `cv_srgb` into a bitmap that is no longer needed: a canvas that changes in every frame keeps its memory.
+priv fn cv_srgb_over(c: Drawing, move old: raster.Bitmap) -> raster.Bitmap {
+    let from: view raster.Bitmap = c.surface.backing()
+    if old.w != from.w || old.h != from.h || old.px.len() != from.px.len() { return cv_srgb(c) }
+    let _ = std.slice.copy_from(mut old.px,from.px)
+    cv_convert(mut old,c.settings.color_space,.Srgb)
+    old
+}
+
 priv fn cv_float_color(ink: InkStyle, alpha: f64, space: PredefinedColorSpace) -> [f32;4] {
     let v = css.convert(ink.wide ?? cv_wide(ink.color.r,ink.color.g,ink.color.b,.Srgb),cv_space(space))
     let a = if ink.wide.is_some() { v.a } else { ink.color.a.to_f32()/255.0 }
