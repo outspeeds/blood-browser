@@ -59,6 +59,8 @@ enum { PAGE_CAPABILITY_COUNT = sizeof PAGE_CAPABILITIES / sizeof *PAGE_CAPABILIT
 enum { WHOLE, PAGE, NETWORK };
 // The two pipes between them, by who uses which end.
 static HANDLE page_reads, page_writes, net_reads, net_writes;
+// What the page reads as its standard input, and where the network hears which site the page belongs to.
+static HANDLE page_input, site_reads;
 
 typedef BOOL(WINAPI *DeriveSids)(LPCWSTR, PSID **, DWORD *, PSID **, DWORD *);
 typedef BOOL(WINAPI *ContainerToken)(HANDLE, SECURITY_CAPABILITIES *, HANDLE *);
@@ -192,12 +194,14 @@ static HANDLE start_locked(const WCHAR *args, HANDLE out, HANDLE list, DWORD pri
     start.StartupInfo.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
     start.StartupInfo.hStdError = GetStdHandle(STD_ERROR_HANDLE);
     if (out) start.StartupInfo.hStdOutput = out;
+    if (role == PAGE) start.StartupInfo.hStdInput = page_input;
     if (role == NETWORK) { start.StartupInfo.hStdInput = net_reads; start.StartupInfo.hStdOutput = net_writes; }
     pass(handles, &handle_count, start.StartupInfo.hStdInput);
     pass(handles, &handle_count, start.StartupInfo.hStdOutput);
     pass(handles, &handle_count, start.StartupInfo.hStdError);
     pass(handles, &handle_count, list);
     if (role == PAGE) { pass(handles, &handle_count, page_reads); pass(handles, &handle_count, page_writes); }
+    if (role == NETWORK) pass(handles, &handle_count, site_reads);
     if (!handle_count) return nothing("its pipes");
 
     // Names in an environment are in alphabetical order, each ends in a zero, and so does the whole.
@@ -206,6 +210,7 @@ static HANDLE start_locked(const WCHAR *args, HANDLE out, HANDLE list, DWORD pri
     if (index_coming) at += swprintf(env + at, 32, L"PAGEHOST_FONTS_SOON=1") + 1;
     if (list) at += swprintf(env + at, 64, L"PAGEHOST_LIST=%llu", (unsigned long long)(ULONG_PTR)list) + 1;
     if (role == PAGE) at += swprintf(env + at, 64, L"PAGEHOST_NET=%llu %llu", (unsigned long long)(ULONG_PTR)page_reads, (unsigned long long)(ULONG_PTR)page_writes) + 1;
+    if (role == NETWORK) at += swprintf(env + at, 32, L"PAGEHOST_SITE=%llu", (unsigned long long)(ULONG_PTR)site_reads) + 1;
     at += swprintf(env + at, MAX_PATH + 16, L"SystemRoot=%ls", root) + 1;
     at += swprintf(env + at, MAX_PATH + 16, L"windir=%ls", root) + 1;
     env[at] = 0;
@@ -360,6 +365,57 @@ int pagehost_run_locked(const unsigned char *out, size_t out_len, const unsigned
     return finish(page);
 }
 
+static int get_all(HANDLE h, void *into, DWORD size) {
+    DWORD n, at = 0;
+    for (; at < size; at += n) if (!ReadFile(h, (char *)into + at, size - at, &n, NULL) || !n) return 0;
+    return 1;
+}
+static int put_all(HANDLE h, const void *from, DWORD size) {
+    DWORD n, at = 0;
+    for (; at < size; at += n) if (!WriteFile(h, (const char *)from + at, size - at, &n, NULL) || !n) return 0;
+    return 1;
+}
+
+enum { OP_SITE = 41, LONGEST_SITE = 300 };
+static struct { HANDLE window, page, network; } way;
+
+// Passes the window's requests on to the page: eight words, the last of which is the length of a text, then the text.
+// The first request 41 also goes to the network, as the site this page belongs to. The page can't send one, and a
+// second one changes nothing. The page sees it like all others, because it answers every request.
+static DWORD WINAPI pass_requests(void *none) {
+    (void)none;
+    DWORD head[8];
+    static char room[65536];
+    while (get_all(way.window, head, sizeof head) && put_all(way.page, head, sizeof head)) {
+        DWORD left = head[7];
+        int whole = head[0] == OP_SITE && left > 0 && left <= LONGEST_SITE, ok = 1;
+        while (left && ok) {
+            DWORD n = left > sizeof room ? sizeof room : left;
+            ok = get_all(way.window, room, n) && put_all(way.page, room, n);
+            left -= n;
+        }
+        if (!ok) break;
+        if (whole && way.network) {
+            put_all(way.network, room, head[7]);
+            CloseHandle(way.network); // its end tells that this is all
+            way.network = NULL;
+        }
+    }
+    CloseHandle(way.page); // the page ends when its input does
+    return 0;
+}
+
+// The site of this network's page, waiting until the window names it. Its length, or 0 if it never will.
+int pagehost_site(unsigned char *into, size_t room) {
+    WCHAR text[32];
+    unsigned long long value;
+    DWORD n = GetEnvironmentVariableW(L"PAGEHOST_SITE", text, 32);
+    size_t at = 0;
+    if (!n || n >= 32 || swscanf(text, L"%llu", &value) != 1) return 0;
+    while (at < room && ReadFile((HANDLE)(ULONG_PTR)value, into + at, (DWORD)(room - at), &n, NULL) && n) at += n;
+    return (int)at;
+}
+
 // A page without any network, and next to it the process that has one: `network`. They only share two pipes. Both are
 // locked, each in a container of its own, and both end with this starter.
 int pagehost_run_apart(void) {
@@ -367,6 +423,8 @@ int pagehost_run_apart(void) {
     pagehost_share_lists(lists, MAX_PATH);
     int first = *index_folder() && !has_index();
     if (!CreatePipe(&page_reads, &net_writes, NULL, 1 << 16) || !CreatePipe(&net_reads, &page_writes, NULL, 1 << 16)) return failed("its network's pipes");
+    if (!CreatePipe(&page_input, &way.page, NULL, 1 << 16) || !CreatePipe(&site_reads, &way.network, NULL, 0)) return failed("its requests");
+    way.window = GetStdHandle(STD_INPUT_HANDLE);
     HANDLE network = start_locked(L"network", NULL, NULL, 0, first, NETWORK);
     HANDLE page = network ? start_locked(arguments(), NULL, NULL, 0, 0, PAGE) : NULL;
     // Each side has to notice when the other is gone.
@@ -374,6 +432,11 @@ int pagehost_run_apart(void) {
     CloseHandle(page_writes);
     CloseHandle(net_reads);
     CloseHandle(net_writes);
+    CloseHandle(page_input);
+    CloseHandle(site_reads);
+    HANDLE passing = page ? CreateThread(NULL, 65536, pass_requests, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL) : NULL;
+    if (page && !passing) { TerminateProcess(page, 3); return failed("its requests"); }
+    if (passing) CloseHandle(passing);
     if (network) CloseHandle(network);
     if (page) { FreeConsole(); keep_index(first); }
     return finish(page);

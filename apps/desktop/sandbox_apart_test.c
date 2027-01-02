@@ -11,6 +11,7 @@ int pagehost_is_locked(void);
 int pagehost_is_apart(void);
 int pagehost_net_read(unsigned char *, size_t);
 int pagehost_net_write(const unsigned char *, size_t);
+int pagehost_site(unsigned char *, size_t);
 
 // What happened: 0 refused, 1 open.
 static int can_connect(const char *host) {
@@ -63,6 +64,26 @@ static int page(void) {
     bad += !is;
     is = pagehost_net_read(much, sizeof much) && much[0] == 7 && much[sizeof much - 1] == 7;
     tell("page", "3 MB from its network", is, 1);
+    bad += !is;
+    // The window's requests come through the starter, whole and in order. What the page says about a site counts nothing.
+    DWORD head[8], n, at;
+    static char text[200000];
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    const DWORD ops[] = {1, 41, 41, 9}, sizes[] = {0, 14, 14, 200000};
+    is = 1;
+    for (int i = 0; i < 4 && is; i++) {
+        for (at = 0; at < sizeof head && is; at += n) is = ReadFile(in, (char *)head + at, sizeof head - at, &n, NULL) && n;
+        is = is && head[0] == ops[i] && head[7] == sizes[i];
+        for (at = 0; is && at < sizes[i]; at += n) is = ReadFile(in, text + at, sizes[i] - at, &n, NULL) && n;
+    }
+    tell("page", "the window's requests", is, 1);
+    bad += !is;
+    WCHAR none[8];
+    is = GetEnvironmentVariableW(L"PAGEHOST_SITE", none, 8) != 0;
+    tell("page", "the way to name its site", is, 0);
+    bad += is;
+    is = pagehost_net_read(got, 4) && !memcmp(got, "site", 4);
+    tell("page", "its network knows the site", is, 1);
     return bad + !is;
 }
 
@@ -78,6 +99,10 @@ static int network(void) {
     WriteFile(out, reach ? "yes!" : "no..", 4, &n, NULL);
     memset(much, 7, sizeof much);
     WriteFile(out, much, sizeof much, &n, NULL);
+    unsigned char site[300];
+    int len = pagehost_site(site, sizeof site), right = len == 14 && !memcmp(site, "https://a.test", 14);
+    tell("network", "the site the window named first", right, 1);
+    WriteFile(out, right ? "site" : "no..", 4, &n, NULL);
     // Ends once the page does.
     ReadFile(in, word, 1, &n, NULL);
     return 0;
@@ -88,6 +113,20 @@ int main(int count, char **args) {
         if (!pagehost_is_locked()) return 9;
         return count > 2 && !strcmp(args[2], "network") ? network() : page();
     }
+    // This is the window and the starter in one: its requests wait in a pipe.
+    HANDLE reads, writes;
+    DWORD n, head[8] = {1, 800, 600, 96, 0, 0, 0, 0};
+    static char much[200000];
+    CreatePipe(&reads, &writes, NULL, 1 << 20);
+    WriteFile(writes, head, sizeof head, &n, NULL);
+    head[0] = 41;
+    head[7] = 14;
+    for (int i = 0; i < 2; i++) { WriteFile(writes, head, sizeof head, &n, NULL); WriteFile(writes, i ? "https://b.test" : "https://a.test", 14, &n, NULL); }
+    head[0] = 9;
+    head[7] = sizeof much;
+    WriteFile(writes, head, sizeof head, &n, NULL);
+    WriteFile(writes, much, sizeof much, &n, NULL);
+    SetStdHandle(STD_INPUT_HANDLE, reads);
     LARGE_INTEGER a, b, f;
     QueryPerformanceFrequency(&f);
     QueryPerformanceCounter(&a);
