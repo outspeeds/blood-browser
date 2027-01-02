@@ -67,8 +67,8 @@ test "a change behind a blurred backdrop reaches the rows of the blur" {
         pg.s.pool[glass].backdrop_filters = [.Blur(4.0)]
         pages.push(move pg)
     }
-    let now = (try pages.pop()).ok() ?? page(8.0, 8.0)
-    let was = (try pages.pop()).ok() ?? page(8.0, 8.0)
+    let now = pages.try_pop() ?? page(8.0, 8.0)
+    let was = pages.try_pop() ?? page(8.0, 8.0)
     let bands = other_bands(mut was, mut now)
     assert bands.contains(1) && bands.contains(4)
 }

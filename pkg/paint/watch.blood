@@ -145,7 +145,7 @@ priv fn Tally.replay_ops(mut t: Tally, ops: [Draw], asides: [Aside], tree: layou
         match op {
             .Save => { t.states.push(TallyState { m: t.m, clip: t.clip, around: t.around }) }
             .Restore => {
-                if t.states.pop() is .Some(s) {
+                if t.states.try_pop() is .Some(s) {
                     t.m = s.m
                     t.clip = s.clip
                     t.around = s.around
@@ -186,7 +186,7 @@ priv fn Tally.replay_ops(mut t: Tally, ops: [Draw], asides: [Aside], tree: layou
                 t.around = chained(t.around, own)
             }
             .EndLayer => {
-                if t.groups.pop() is .Some(g) {
+                if t.groups.try_pop() is .Some(g) {
                     t.around = g.around
                     let all = t.clip
                     if g.whole {
@@ -254,12 +254,14 @@ priv fn with_color(all: u64, c: base.Color) -> u64 {
 }
 
 priv fn with_path(all: u64, q: raster.Path) -> u64 {
+    let all = all
     for p in q.pts { all = chained(all, two(p.x, p.y)) }
     for v in q.verbs { all = chained(all, match v { .Move => 1, .Line => 2, .Quad => 3, .Cubic => 4, .Close => 5 }) }
     all
 }
 
 priv fn with_stroke(all: u64, st: raster.Stroke) -> u64 {
+    let all = all
     all = chained(chained(all, two(st.width, st.miter)), two(st.dash_offset, if st.prune_empty { 1.0 } else { 0.0 }))
     for b in std.bytes.of_str("${st.cap}${st.join}") { all = chained(all, b.to_u64()) }
     for d in st.dash { all = chained(all, two(d, 0.0)) }
@@ -267,6 +269,7 @@ priv fn with_stroke(all: u64, st: raster.Stroke) -> u64 {
 }
 
 priv fn with_stops(all: u64, stops: Vec<raster.Stop>, spread: raster.Spread, mixed_straight: bool) -> u64 {
+    let all = all
     all = chained(all, (if mixed_straight { 8 } else { 0 }) + (match spread { .Pad => 1, .Repeat => 2, .Reflect => 3 }))
     for s in stops { all = with_color(chained(all, two(s.at, 0.0)), s.color) }
     all
@@ -275,12 +278,12 @@ priv fn with_stops(all: u64, stops: Vec<raster.Stop>, spread: raster.Spread, mix
 priv fn with_source(all: u64, s: raster.Source) -> u64 {
     match s {
         .Solid(c) => with_color(all, c)
-        .Linear { from, to, stops, spread, straight: way } => with_stops(chained(chained(chained(all, 1), two(from.x, from.y)), two(to.x, to.y)), stops, spread, way)
-        .Radial { c0, r0, c1, r1, stops, spread, map, straight: way } => {
+        .Linear { from, to, stops, spread, straight } => with_stops(chained(chained(chained(all, 1), two(from.x, from.y)), two(to.x, to.y)), stops, spread, straight)
+        .Radial { c0, r0, c1, r1, stops, spread, map, straight } => {
             let x = chained(chained(chained(chained(all, 2), two(c0.x, c0.y)), two(c1.x, c1.y)), two(r0, r1))
-            with_stops(with_matrix(x, map), stops, spread, way)
+            with_stops(with_matrix(x, map), stops, spread, straight)
         }
-        .Conic { center, angle, stops, spread, straight: way } => with_stops(chained(chained(chained(all, 3), two(center.x, center.y)), two(angle, 0.0)), stops, spread, way)
+        .Conic { center, angle, stops, spread, straight } => with_stops(chained(chained(chained(all, 3), two(center.x, center.y)), two(angle, 0.0)), stops, spread, straight)
     }
 }
 
@@ -299,11 +302,13 @@ priv fn with_filter(all: u64, f: raster.Filter) -> u64 {
 }
 
 priv fn with_numbers(all: u64, m: [f32; 20]) -> u64 {
+    let all = all
     for x in m { all = chained(all, two(x, 0.0)) }
     all
 }
 
 priv fn with_pixels(all: u64, bm: raster.Bitmap) -> u64 {
+    let all = all
     all = chained(chained(all, bm.w.to_u64()), bm.h.to_u64())
     let px = bm.px.view_of()
     let i: u64 = 0
@@ -319,7 +324,7 @@ priv fn with_picture(all: u64, pic: Picture) -> u64 {
     match pic {
         .Pixels(bm) => with_pixels(all, bm)
         .Encoded(e) => {
-            all = chained(chained(all, e.bytes.len()), (e.w.to_u64() << 32) | e.h.to_u64())
+            let all = chained(chained(all, e.bytes.len()), (e.w.to_u64() << 32) | e.h.to_u64())
             let step = e.bytes.len() / 4096 + 1
             let i: u64 = 0
             while i < e.bytes.len() { all = chained(all, e.bytes[i].to_u64()); i += step }
