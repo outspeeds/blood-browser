@@ -86,3 +86,46 @@ test "a mask on a group covers all of it, also left of and above its origin" {
         assert pixel(bm,32,6) == base.WHITE && pixel(bm,32,34) == base.WHITE && pixel(bm,20,20) == base.WHITE
     }
 }
+
+test "clip-path shapes cut SVG elements, in the box around them" {
+    let pg = page(96.0,48.0)
+    let b = add_box(mut pg,1,"img",rect(0.0,0.0,96.0,48.0),base.TRANSPARENT)
+    pg.t.boxes[b].kind = .Replaced
+    let d = dom.Document.new()
+    let root = d.root
+    let svg = element(mut d,root,"svg",[("viewBox","0 0 96 48")])
+    // A path counts from the corner of the group's box, and so does a circle's middle.
+    let group = element(mut d,svg,"g",[("style","clip-path:path('M0 0L40 0L0 40z')")])
+    let _ = element(mut d,group,"rect",[("x","4"),("y","4"),("width","40"),("height","40"),("fill","red")])
+    let _ = element(mut d,svg,"rect",[("x","52"),("y","4"),("width","40"),("height","40"),("fill","blue"),("style","clip-path:circle(10px)")])
+    let _ = pg.im.add_node(pg.t.boxes[b].node,.Vector(move d))
+    let bm = shot(mut pg)
+    assert pixel(bm,8,8) == rgb(255,0,0) && pixel(bm,40,40) == base.WHITE
+    assert pixel(bm,72,24) == rgb(0,0,255) && pixel(bm,56,8) == base.WHITE && pixel(bm,72,40) == base.WHITE
+}
+
+test "a clip-path shape counts from the picture's own place" {
+    let pg = page(96.0,48.0)
+    let b = add_box(mut pg,1,"img",rect(0.0,0.0,96.0,48.0),base.TRANSPARENT)
+    pg.t.boxes[b].kind = .Replaced
+    let d = dom.Document.new()
+    let root = d.root
+    let svg = element(mut d,root,"svg",[("viewBox","0 0 96 48")])
+    let _ = element(mut d,svg,"image",[("href","dot.png"),("x","60"),("y","4"),("width","32"),("height","32"),("preserveAspectRatio","none"),("clip-path","circle(10px)")])
+    let solid = raster.Bitmap.new(4,4)
+    for i in 0..solid.px.len() { solid.px[i] = if i % 4 == 0 || i % 4 == 3 { 255 } else { 0 } }
+    let _ = pg.im.add("dot.png",.Pixels(move solid))
+    let _ = pg.im.add_node(pg.t.boxes[b].node,.Vector(move d))
+    let bm = shot(mut pg)
+    assert pixel(bm,76,20) == rgb(255,0,0) && pixel(bm,62,6) == base.WHITE && pixel(bm,48,24) == base.WHITE
+}
+
+test "the boxes a clip-path shape of an SVG element can name" {
+    let fill = rect(10.0,10.0,20.0,20.0)
+    let stroke = rect(8.0,8.0,24.0,24.0)
+    let size = base.Size { w:100.0,h:50.0 }
+    for (text,want) in [("inset(0)",stroke),("inset(2px) fill-box",rect(12.0,12.0,16.0,16.0)),("view-box inset(0)",rect(0.0,0.0,100.0,50.0)),("fill-box",fill)] {
+        assert svg_basic_shape(text,fill,stroke,size,16.0) is .Some(q) && path_bounds(q.0) == want
+    }
+    for text in ["none","nonsense",""] { assert svg_basic_shape(text,fill,stroke,size,16.0).is_none() }
+}

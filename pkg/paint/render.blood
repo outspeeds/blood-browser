@@ -693,9 +693,23 @@ pub fn color_filter(f: css.Filter) -> [f32; 20] {
     m
 }
 
+/// What `backdrop` would do, for a recording that says which rows can look different.
+priv fn note_backdrop(mut p: Painter,v: View,s: css.ComputedStyle,r: base.Rect) {
+    let what = with_path(chained(81,two(s.opacity,0.0)),path(radii(v.css,s,r,r)))
+    let reach: f32 = 0.0
+    for f in filters_of(p,v,s.backdrop_filters,r) {
+        what = with_filter(what,f)
+        // These only change colours, where they are.
+        reach += if f is .Matrix | .LinearMatrix { 0.0 } else { filter_spread(f) }
+    }
+    let far = reach * max2(raster.stretch(p.m),1.0)
+    p.c.asides.push(Aside { at: p.c.ops.len(),what,area: r,reach: far })
+}
+
 /// Sample the already-painted backdrop, not the contents of the new group.
 /// Reflect the input at the border and round only the output clip.
 priv fn backdrop(mut p: Painter,v: View,s: css.ComputedStyle,r: base.Rect) {
+    if p.c.watch && sees(p,r) { note_backdrop(mut p,v,s,r) }
     if p.c.record || !sees(p,r) || p.c.canvas.pixels().px.len() > 64_000_000 { return }
     let filters = filters_of(p,v,s.backdrop_filters,r)
     save(mut p)

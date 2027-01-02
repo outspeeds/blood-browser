@@ -4,7 +4,11 @@ namespace paint
 /// Draw picture `ix` into `dst`. `part` is the piece of it to show, as fractions of its size.
 priv fn paint_picture(mut p: Painter, mut db: fonts.FontDb, images: Images, ix: u32, dst: base.Rect, part: base.Rect, q: raster.Sampling, alpha: f32) {
     if ix >= images.items.len() || dst.is_empty() || part.is_empty() || !sees(p, dst) { return }
-    if p.c.record && images.items[ix] is .Pixels | .Encoded { p.c.ops.push(.Picture(ix, dst, part, alpha)); return }
+    if p.c.record && images.items[ix] is .Pixels | .Encoded {
+        p.c.note(match q { .Nearest => 1, .Smooth => 2, .Linear => 3, .Cubic => 4 })
+        p.c.ops.push(.Picture(ix, dst, part, alpha))
+        return
+    }
     match images.items[ix] {
         .Pixels(bm) => draw_bitmap(mut p.c.canvas, bm, dst, part, q, alpha)
         .Encoded(e) => {

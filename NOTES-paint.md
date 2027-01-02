@@ -15,11 +15,15 @@ Branch `work/paint`, started from 67d6e95. Goal: much faster drawing without cha
   refuses `cv_draw_ink`, `screenshot_clip` and `WindowSeed.close`. Keep state in `Painter` or in a map that exists.
 - **Tried and dropped:** building the whole browser twice to time real pages. The compiler failed after 44 minutes.
 - **Merged:** ab838b5, as 856b0a7 on work/next. Wikipedia on Windows 2.81 ms a scroll, before 3.4 to 3.67.
-- **Checked at cbeb6c6 (tests pass), full build next:**
-  - The scene is kept on pages that only declare a transition, and while fixed or sticky boxes move on a scroll.
-  - `Page.changed` (pkg/engine/web/changed.blood) says where running animations can have changed the page. The scroll job
-    has the commit and wires it into its easel.
-  - Positioned boxes inside a `preserve-3d` element move along with it. Meant for DuckDuckGo's side menu, which still has
-    to be looked at on the real page.
+- **cf73afc, in ready6:** the scene is kept on pages that only declare a transition and while fixed or sticky boxes move;
+  `Page.changed` says where animations changed the page; positioned boxes move along with a `preserve-3d` element.
+  Comparison run 53168884402: pictures identical, scrolling a page with a sticky header 2.2 to 1.2 ms. Run 53168884381:
+  208 paint and 68 raster tests pass, the Windows build compiles, `try` failed on the 3 s limit for local pages.
+- **NOT COMPILED, NOT TESTED:** `clip-path` shapes on SVG elements (shape.blood, svg.blood, two tests in
+  resource_tests.blood). GitHub Actions is blocked. A group's default box leaves out the strokes in it.
+- **Still to look at:** DuckDuckGo's side menu, the Rust logo and Google's sign-in button on the real pages.
+- **Waiting:** redraw for typing and hover (None from `Page.changed`). Idea: run the painting without pixels, hash the
+  commands per 256 rows from the top of the page, repaint the bands that differ. First the scroll job's split of the
+  25 ms redraw on GitHub's page into style and layout check, and painting.
 - **Next:** the top of the new profile for the text page. Ideas: a cheaper scene key than a hash of every box, drawing
   in bands on several threads, inset shadows, a scene that is updated instead of rebuilt.
