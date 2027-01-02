@@ -158,7 +158,7 @@ fn Stream.begin_webm(mut s: Stream, all: Element) {
                 _ => ()
             }
         }
-        t.codec = match name.trim_end_matches("\0") { "V_VP9" => .Vp9, "V_VP8" => .Vp8, "V_AV1" => .Av1, "A_OPUS" => .Opus, "A_VORBIS" => .Vorbis, _ => .Unknown }
+        t.codec = match name[..name.find("\0") ?? name.len()] { "V_VP9" => .Vp9, "V_VP8" => .Vp8, "V_AV1" => .Av1, "A_OPUS" => .Opus, "A_VORBIS" => .Vorbis, _ => .Unknown }
         // These two tell the decoder everything in front of the first samples.
         if t.codec is .Opus { t.rate = 48_000; t.setup = own.clone() }
         if t.codec is .Vorbis { t.setup = own.clone() }
@@ -180,7 +180,7 @@ fn Stream.begin_webm(mut s: Stream, all: Element) {
 }
 
 /// Microseconds, never beyond `FAR_US`.
-priv fn far(us: f64) -> i64 { std.num.max(-1e18, std.num.min(us, 1e18)).round().to_i64() }
+priv fn far(us: f64) -> i64 { std.num.max(-1e18f64, std.num.min(us, 1e18f64)).round().to_i64() }
 
 /// One sample, or several laced ones.
 fn Stream.block(mut s: Stream, x: Element, key: Option<bool>, ticks: u64) {
@@ -234,7 +234,7 @@ priv fn laces(b: [u8], from: u64, to: u64, how: u8) -> Vec<(u64, u64)> {
             if w > 8 { return [] }
             let v = (be(b, at, w) & ((1u64 << (7 * w)) - 1)).to_i64()
             at += w
-            size = if k == 1 { v } else { size + v - ((1i64 << (7 * w - 1)) - 1) }
+            size = if k == 1 { v } else { size + v - ((1u64 << (7 * w - 1)).to_i64() - 1) }
             if size < 0 { return [] }
             sizes.push(size.cast_unsigned())
         }
