@@ -37,7 +37,9 @@ priv fn park_page(mut io:Io, ticket:u64) needs { std.sys.Net, std.sys.Poll, std.
     io.permissions = []
     io.jar = Jar.new()
     io.dirty = []
-    for g in mut io.groups { g.waiting = []; g.dirty = false }
+    // A request for an issuer's certificate went with the others, so nobody may wait for it.
+    io.issuers.retain({ i => i.done_ns != 0 })
+    for g in mut io.groups { g.waiting = []; g.dirty = false; g.warm = false; g.paused = false }
     if !save {
         let key = [0u8;16]
         io.rng.take(mut key)
