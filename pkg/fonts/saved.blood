@@ -63,8 +63,9 @@ pub fn FontDb.save_index(db: FontDb) -> Vec<u8> {
     move bytes
 }
 
-/// After a successful read of an older version, refresh in the background rather than
+/// After a successful v1 read, refresh in the background rather than
 /// re-indexing all installed fonts just because the representation changed.
+/// Version 2 lacks families that Windows has, so the fonts are read again, once.
 pub fn old_index(bytes: [u8]) -> bool { bytes.len() > SAVED_MAGIC.len() && bytes[SAVED_MAGIC.len()] == 1 }
 
 /// Take from a saved index the files that are still as they were. `now` gives size and time by path.
