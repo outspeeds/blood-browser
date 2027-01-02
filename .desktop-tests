@@ -1,6 +1,11 @@
+pkg/css/invalidate_tests.blood
+pkg/engine/js/pressure_tests.blood
+pkg/paint/render_tests.blood
+pkg/paint/projection_tests.blood
+pkg/engine/web/changed_tests.blood
+pkg/paint/ink_tests.blood
 pkg/engine/web/long_script_tests.blood
 pkg/engine/web/input_mouse_tests.blood
-pkg/engine/js/pressure_tests.blood
 pkg/engine/web/scroll_parts_tests.blood
 pkg/engine/web/kept_tests.blood
 pkg/engine/web/win_popup_tests.blood
@@ -21,8 +26,6 @@ pkg/fonts/windows_tests.blood
 pkg/fonts/plan_tests.blood
 pkg/css/sheet_tests.blood
 pkg/layout/grid_limits_tests.blood
-pkg/css/invalidate_tests.blood
-pkg/paint/render_tests.blood
 pkg/engine/web/webapi_tests.blood
 pkg/engine/web/settle_tests.blood
 pkg/engine/web/csp_nonce_tests.blood
@@ -35,4 +38,3 @@ pkg/engine/js/string_tests.blood
 pkg/engine/web/worker_tests.blood
 pkg/paint
 pkg/raster
-pkg/engine/web/changed_tests.blood

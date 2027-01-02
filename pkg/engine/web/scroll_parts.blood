@@ -158,8 +158,13 @@ pub fn Page.part_with_focus(p: Page, all: Parts) -> u32 {
     if all.whole { return 0 }
     let n = p.host.html_api.focused.lookup(p.top) ?? base.NO_NODE
     if n.is_none() || n.ix >= p.host.view.tree.of_node.len() { return NO_SLOT }
-    let b = p.host.view.tree.of_node[n.ix]
-    while b != layout.NONE {
+    p.part_with_box(all, p.host.view.tree.of_node[n.ix])
+}
+
+/// The same for box `b`, as in `Change`.
+pub fn Page.part_with_box(p: Page, all: Parts, b: u32) -> u32 {
+    if all.whole { return 0 }
+    while b < p.host.view.tree.boxes.len() {
         for i in 0..all.parts.len() { if all.parts[i].box == b { return i.to_u32() } }
         b = p.host.view.tree.boxes[b].parent
     }
@@ -258,38 +263,6 @@ priv fn wheel_told(mut rt: js.Runtime, n: base.NodeId, at: base.Point, by: f32) 
     let init = mouse_init(rt, "wheel", 0, base.NO_NODE)
     let h = WheelEvent_new(mut rt, "wheel", WheelEventInit { base: move init, delta_y: by.to_f64() })
     dispatch_event(mut rt, node_target(rt.host.doc, n), h, true)
-}
-
-/// A number that changes when a document, its styles or its size do. Scrolling the page doesn't count.
-pub fn Page.looks(mut p: Page) -> u64 {
-    let back = p.host.at
-    let all: u64 = 0x9E37_79B9_7F4A_7C15
-    for d in 0u32..p.host.documents() {
-        p.host.enter(d)
-        if p.host.view.retired { continue }
-        let v: view View = p.host.view
-        let y = if d == p.top { 0.0 } else { v.scroll.y }
-        for x in [p.host.doc.version, v.style_pass, v.tree.version, v.scroll.x.to_bits().to_u64(), y.to_bits().to_u64(), v.tree.page.w.to_bits().to_u64(),
-            v.tree.page.h.to_bits().to_u64(), v.size.w.to_bits().to_u64(), v.size.h.to_bits().to_u64(), v.images.len()] {
-            all = (all ^ x).wrapping_mul(0x94D0_49BB_1331_11EB)
-            all ^= all >> 29
-        }
-    }
-    p.host.enter(back)
-    let scrolls: u64 = 0
-    p.host.cssom.scrolls.for_each { k, at =>
-        // In no particular order.
-        let one = ((k.0.to_u64() << 32) | k.1.to_u64()).wrapping_mul(0x94D0_49BB_1331_11EB)
-        scrolls = scrolls.wrapping_add((one ^ ((at.x.to_bits().to_u64() << 32) | at.y.to_bits().to_u64())).wrapping_mul(0xFF51_AFD7_ED55_8CCD))
-    }
-    all ^= (p.host.pictures.items.len() << 32) ^ p.host.db.version
-    all.wrapping_mul(0xFF51_AFD7_ED55_8CCD) ^ scrolls
-}
-
-/// Whether the page can look different from one moment to the next without `looks` changing.
-pub fn Page.moves_itself(p: Page) -> bool {
-    if p.host.canvases.nodes.len() > 0 || p.host.view.styles.motion != 0 { return true }
-    p.host.cssom.anims.any({ a => a.hold.is_none() && a.replaced == 0 && !(a.phase is .After) })
 }
 
 /// Give the page another viewport, in CSS px. Frames follow when they're laid out.
