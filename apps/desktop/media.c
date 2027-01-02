@@ -412,6 +412,8 @@ static int64_t pcm_length(Player *p) { return p->rate ? (int64_t)(p->pcm_count *
 
 static void decode_sounds(Player *p) {
     BOOL plain = !p->audio.mft;
+    // Otherwise the picture would wait for a sound that never comes.
+    if (!plain && p->has_audio && p->audio.formatted && (!p->audio.channels || p->audio.rate < 1000 || p->audio.rate > 768000)) { sound_failed(p); return; }
     while (p->has_audio && !p->audio_over && pcm_length(p) < (int64_t)(PCM_AHEAD_US * (p->speed > 1 ? p->speed : 1))) {
         if (!plain) {
             IMFSample *s;
@@ -423,6 +425,7 @@ static void decode_sounds(Player *p) {
             if (SUCCEEDED(hr)) {
                 if (SUCCEEDED(IMFSample_ConvertToContiguousBuffer(s, &b)) && SUCCEEDED(IMFMediaBuffer_Lock(b, &from, NULL, &len))) {
                     BOOL f = p->audio.format.Data1 == 3;
+                    // This sample may have brought new numbers, which the next turn refuses.
                     if (p->audio.channels) pcm_add(p, from, len / (p->audio.channels * (f ? 4 : 2)), f ? 132 : 16, p->audio.channels, p->audio.rate, pts);
                     IMFMediaBuffer_Unlock(b);
                 }
