@@ -37,6 +37,20 @@ pub fn Page.rest(mut p: Page, sleep: bool, free: (mut [u64]) -> ()) {
     p.host.db.rest(known)
 }
 
+/// Have the network wait for the page's next command, so that no other thread is at work. False when something is
+/// still open.
+pub fn Page.park(mut p: Page) -> bool {
+    if p.host.active > 0 || !p.host.backlog.is_empty() { return false }
+    let id = p.host.io.fresh_id()
+    p.host.io.send(.Park(id))
+    let until = std.perf.now_ns() + 1_000_000_000
+    loop {
+        let .Some(ev) = p.host.io.next_until(until) else { return false }
+        if event_id(ev) == id.raw { return ev is .Done { .. } }
+        p.host.backlog.push(move ev)
+    }
+}
+
 /// Bring back the font files `rest` dropped.
 pub fn Page.wake(mut p: Page) {
     let away = p.host.db.away()
