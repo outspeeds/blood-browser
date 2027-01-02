@@ -1,15 +1,16 @@
 /// Says no to cookie banners: presses the button that refuses, in the banners of well-known makers. It
-/// never agrees to anything. Banners without such a button are left to the filter list, which hides them.
+/// never agrees to anything, and only presses what can be seen: many makers keep their banner in the page after
+/// someone has chosen, and that choice stays. What the filter list hides is left alone, as nothing was agreed to.
 namespace pagehost
 
 /// The buttons that refuse, by maker. Each is a name of the maker's own, so nothing else is pressed.
-priv const REFUSALS: [str; 22] = [
+priv const REFUSALS: [str; 21] = [
     "#onetrust-reject-all-handler", ".ot-pc-refuse-all-handler", "#CybotCookiebotDialogBodyButtonDecline",
     "#didomi-notice-disagree-button", ".didomi-continue-without-agreeing", "#truste-consent-required",
     ".cky-btn-reject", ".cmplz-deny", ".osano-cm-denyAll", ".iubenda-cs-reject-btn",
     ".cm-btn-decline", "#tarteaucitronAllDenied2", "[data-cookiefirst-action=reject]", "#hs-eu-decline-button",
     "#cookiescript_reject", "[data-tid=banner-decline]", "#axeptio_btn_dismiss", ".moove-gdpr-infobar-reject-btn",
-    "#wt-cli-reject-btn", ".cn-refuse-cookie", "#cn-refuse-cookie", ".sp_choice_type_13",
+    "#wt-cli-reject-btn", ".cn-refuse-cookie", "#cn-refuse-cookie",
 ]
 
 /// How long after a page came a banner is looked for, and how often.
@@ -34,9 +35,9 @@ priv fn Banners.due(mut b: Banners, page: str, now: u64) -> bool {
 }
 
 priv fn refusal_script() -> str {
-    let out = "(() => { const press = b => { if (!b || typeof b.click !== 'function') return false; b.click(); return true }; for (const s of ["
+    let out = "(() => { const press = all => { for (const b of all) if (typeof b.click === 'function' && b.getClientRects().length > 0 && getComputedStyle(b).visibility === 'visible') { b.click(); return true } return false }; for (const s of ["
     for s in REFUSALS { out.push("'$s',") }
-    out.push("]) if (press(document.querySelector(s))) return 1; const u = document.querySelector('#usercentrics-root'); return u && u.shadowRoot && press(u.shadowRoot.querySelector('[data-testid=uc-deny-all-button]')) ? 1 : 0 })()")
+    out.push("]) if (press(document.querySelectorAll(s))) return 1; const u = document.querySelector('#usercentrics-root'); return u && u.shadowRoot && press(u.shadowRoot.querySelectorAll('[data-testid=uc-deny-all-button]')) ? 1 : 0 })()")
     move out
 }
 
