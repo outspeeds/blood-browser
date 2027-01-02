@@ -165,7 +165,10 @@ static void halt(Player *p) {
     p->time = time_now(p);
     p->running = FALSE;
     if (p->sound) sound_run(p->sound, FALSE);
-    if (p->has_video) media_send(M_HOLD, p->number, 0, NULL, 0, NULL, 0);
+    if (!p->has_video) return;
+    media_send(M_HOLD, p->number, 0, NULL, 0, NULL, 0);
+    // The window forgets those that went out with their pixels, and nobody sends them again.
+    if (pixels) for (int i = 0; i < SLOTS; i++) if (p->place[i].state == READY) p->place[i].state = FREE;
 }
 
 // ---- Pictures ----
@@ -309,8 +312,8 @@ static void turn_pictures(Player *p) {
         }
         int i = free_place(p);
         if (!p->ahead_count || i < 0) return;
-        // A page that isn't playing needs one picture, not four.
-        if (!p->play && p->seeked && any_ready(p)) return;
+        // While the clock stands still one picture is enough. Each would be shown at once, until none is left to start with.
+        if (!p->running && p->seeked) return;
         Picture k = p->ahead[0];
         memmove(p->ahead, p->ahead + 1, sizeof(Picture) * (size_t)--p->ahead_count);
         if (!show(p, &k, i)) { drop_picture(&k); video_failed(p); return; }
