@@ -453,6 +453,11 @@ fn paint_runs(mut bm: Bitmap, mut half: [f16], ox: i32, oy: i32, s: Scan, y: i32
             }
             continue
         }
+        // A canvas is cleared like this, whole and in every frame.
+        if half.is_empty() && ink.sh.kind is .Solid && ink.blend is .Copy && ink.alpha == 255 && r.v == 255 {
+            fill_span(mut row_of(mut bm, ox, oy, x0, x1, y), ink.sh.solid)
+            continue
+        }
         match ink.sh.kind {
             .Solid => fill_span(mut line[0..n * 4], ink.sh.solid)
             .Image => picture_row(ink.sh, ink.tex, img, ink.mip, ink.fraction, x0, y, n, mut taps, mut line)
