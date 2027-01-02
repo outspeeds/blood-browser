@@ -269,6 +269,8 @@ static HANDLE start_locked(const WCHAR *args, HANDLE out, HANDLE list, DWORD pri
     return child.hProcess;
 }
 
+int pagehost_is_locked(void);
+
 static int finish(HANDLE child) {
     DWORD code = 1;
     if (!child) return -1;
@@ -328,6 +330,11 @@ int pagehost_native_make(void) {
     // What starting took isn't needed again.
     SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
     return bb_kernel_serve((HANDLE)(ULONG_PTR)h[0], (HANDLE)(ULONG_PTR)h[1], (HANDLE)(ULONG_PTR)h[2], (HANDLE)(ULONG_PTR)h[3]) ? 0 : 1;
+}
+
+// The maker needs nothing of the program, so it never gets to `main`. That saves about 3 MB for a page with hot loops.
+__attribute__((constructor)) static void make_early(void) {
+    if (!wcscmp(arguments(), L"__locked maker") && pagehost_is_locked()) ExitProcess((UINT)pagehost_native_make());
 }
 
 // Waits for the page, and starts a maker for it when it first has a hot loop. The maker may map memory into the page

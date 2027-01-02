@@ -79,7 +79,7 @@ static DWORD WINAPI look(void *none) {
 
 int main(int count, char **args) {
     if (count > 2 && !strcmp(args[1], "__locked")) {
-        if (!strcmp(args[2], "maker")) return pagehost_native_make();
+        if (!strcmp(args[2], "maker")) return 99; // it never gets here
         if (!strcmp(args[2], "index-fonts")) return 1;
         if (!strcmp(args[2], "probe-sandbox") && count == 7)
             return pagehost_probe_inside(atoi(args[3]), atoi(args[4]), (unsigned char *)args[5], strlen(args[5]), (unsigned char *)args[6], strlen(args[6]));
