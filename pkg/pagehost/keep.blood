@@ -20,7 +20,7 @@ pub const PIECE_OF: u32 = 104
 /// {"id","ok"}: the file is whole and gets its name, or it goes.
 pub const CLOSE: u32 = 105
 pub const FORGET: u32 = 106
-pub const KEEPER_OPS: str = "50 100 101 102 103 104 105 106"
+pub const KEEPER_OPS: str = "50 100 101 102 103 104 105 106 107 108"
 
 /// See `apps/desktop/keep.c`.
 pub shareable extern service Keeping {
@@ -162,7 +162,10 @@ priv fn shelves_of(k: Keeper, site: str) -> Vec<web.Shelf> needs { std.sys.Fs, K
 fn Keeper.merge(mut k: Keeper, news: web.Kept, now: i64) needs { std.sys.Fs, Keeping } {
     if std.os.target() is .Windows { let _ = Keeping.enter() }
     if !news.cookies.is_empty() {
-        let (stay, session) = sorted_out(net.merge_cookie_changes(all_cookies(k), news.cookies, now))
+        let old = all_cookies(k)
+        let all = net.merge_cookie_changes(old.clone(), news.cookies, now)
+        keep_times(k, stamped(times_of(k), old, all, now))
+        let (stay, session) = sorted_out(all)
         let _ = write_kept(cookie_file(k), std.json.encode(stay))
         k.session = move session
     }
@@ -277,12 +280,20 @@ fn Keeper.answer(mut k: Keeper, r: Request, now: i64) -> str needs { std.sys.Fs,
             note_of("kept", std.json.encode(all))
         }
         MERGE => {
-            let news = std.json.decode<web.Kept>(r.text) ?? return ""
+            let (sites, body) = allowed(r.text)
+            let news = std.json.decode<web.Kept>(body) ?? return ""
+            if sites is .Some(mine) { news = only_for(mine, news) }
             k.merge(news, now)
             news.site = ""
             news.shelves = []
             note_of("share", std.json.encode(news))
         }
+        SHARE => {
+            let (sites, body) = allowed(r.text)
+            let news = std.json.decode<web.Kept>(body) ?? return ""
+            note_of("share", std.json.encode(only_for(sites ?? [], news)))
+        }
+        FORGET_SOME => { k.forget_some(r.text); "" }
         SAVE => {
             let s = std.json.decode<Saving>(r.text) ?? return ""
             let name = web.tidy_name(s.name)
@@ -319,7 +330,7 @@ fn Keeper.answer(mut k: Keeper, r: Request, now: i64) -> str needs { std.sys.Fs,
         }
         FORGET => {
             let f = std.json.decode<Forget>(r.text) ?? return ""
-            if f.what.contains("cookies") { k.session = []; let _ = try std.sys.Fs.remove(cookie_file(k)) }
+            if f.what.contains("cookies") { k.session = []; let _ = try std.sys.Fs.remove(cookie_file(k)); let _ = try std.sys.Fs.remove(std.path.join(k.folder, "times")) }
             if f.what.contains("storage") { clear_folder(std.path.join(k.folder, "storage")); clear_folder(std.path.join(k.folder, "data")) }
             ""
         }
