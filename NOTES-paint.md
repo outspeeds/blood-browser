@@ -57,4 +57,10 @@ Read from the tests' own sources. Nothing that they call is missing in the engin
 - **Fixed [uncompiled]:** `clearRect` on the whole canvas blended each pixel. It writes them now.
 - **To do, pkg/engine:** `cv_prepare` copies the pixels of every canvas for every picture, changed or not: 5 MB a frame
   at 1600 x 800, kept twice. Lend them to the painter instead, or copy only canvases drawn on since.
+- **Changed [uncompiled]:** a canvas's picture keeps its memory from frame to frame. It is still copied.
+- **To do, pkg/paint:** each SVG shape turns about 25 style values into text and parses them again (`svg_property`).
+- **Local checks:** on this PC `blood check pkg/paint` needs 1 GB (peak) and didn't end in three minutes; the tests of
+  pkg/raster needed 0.5 GB and didn't either. No result, good or bad, for anything on this branch.
+- **First thing when builds work:** `blood test pkg/raster pkg/paint`, above all watch_tests.blood, then `--motion`
+  before and after.
 - **Timing:** `raster.probe --motion` draws each kind alone and prints a sum of the picture.
