@@ -843,3 +843,22 @@ test "text that changes restyles nobody unless its element was or gets empty" {
     e.restyle(mut d,mut st)
     assert computed_text(st,b,.None,"width") == "9px"
 }
+
+test "the focus reaches an ancestor with focus-within when only the focus is said to change" {
+    let d = dom.Document.new()
+    let panel = d.create_element("main")
+    let cls = d.create_element("div")
+    d.set_attr(cls,base.atom.CLASS,"panel")
+    let field = d.create_element("input")
+    d.append(d.root,panel)
+    d.append(panel,cls)
+    d.append(cls,field)
+    let e = Engine.new(Media {})
+    e.set_sheets([parse_sheet(".panel:focus-within { width:27px }","")])
+    let st = e.style_all(mut d)
+    d.log_mutations = true
+    d.nodes[field.ix].flags |= dom.F_FOCUS
+    d.note_state(field,true,dom.SEES_FOCUS)
+    e.restyle(mut d,mut st)
+    assert computed_text(st,cls,.None,"width") == "27px"
+}
