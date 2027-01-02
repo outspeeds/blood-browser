@@ -1,0 +1,113 @@
+/// Which parts of the page can look different since a caller last asked, so that it needn't redraw the rest.
+namespace web
+
+/// What a caller of `Page.changed` saw last. It keeps this itself: the page's type is as large as Blood can check.
+pub struct Watched {
+    priv ready: bool = false
+    /// Everything that counts except the samples of animations.
+    priv stamp: u64 = 0
+    priv samples: u64 = 0
+    priv edition: u64 = 0
+    /// By animated element: its effects and where each was, and where the element showed.
+    priv points: Map<(u32, css.Pseudo), Vec<(u32, f64, f64, bool)>> = Map.new()
+    priv inks: Map<u32, base.Rect> = Map.new()
+}
+
+pub fn Watched.new() -> Watched { Watched {} }
+
+/// A place that can look different, in page CSS px, and the box that did it: one that is fixed or sticky, or in such
+/// a box, may be drawn apart from the page.
+@derive(Copy)
+pub struct Change { pub at: base.Rect, pub box: u32 }
+
+/// Where the page can look different from when `seen` was last here. Empty when nothing does, also after scrolling;
+/// None when it can be anywhere. Needs fresh styles and boxes, as after `screenshot_clip`.
+///
+/// Only running animations of the page's own document have a known place. A change of the document, its styles,
+/// boxes, pictures, fonts, selection, inner scrolling or frames gives None, and so does any `<canvas>`.
+pub fn Page.changed(mut p: Page, mut seen: Watched) -> Option<Vec<Change>> {
+    let back = p.host.at
+    let stamp = still_parts(mut p)
+    p.host.enter(p.top)
+    let known = seen.ready && seen.stamp == stamp && p.host.canvases.nodes.is_empty()
+    seen.ready = true
+    seen.stamp = stamp
+    let out: Vec<Change> = []
+    let placed = true
+    if !known || p.host.view.style_pass >> 32 != seen.samples { placed = moved_places(mut p.host, mut seen, mut out) }
+    p.host.enter(back)
+    if known && placed { .Some(out) } else { .None }
+}
+
+/// Finds what animations moved, and brings `seen` up to date. False when a place isn't known.
+priv fn moved_places(mut h: Host, mut seen: Watched, mut out: Vec<Change>) -> bool {
+    let points: Map<(u32, css.Pseudo), Vec<(u32, f64, f64, bool)>> = if h.cssom.sampled.get_view(h.at) is .Some(s) { s.points.clone() } else { Map.new() }
+    let all = h.cssom.motion_edition != seen.edition
+    // Each element once, and whether it can look different now.
+    let moved: Map<u32, bool> = Map.new()
+    for k in points.keys_view().to_vec() {
+        let same = !all && points.get_view(k) is .Some(x) && seen.points.get_view(k) is .Some(y) && x == y
+        let also = moved.lookup(k.0) ?? false
+        moved.insert(k.0, !same || also)
+    }
+    for k in seen.points.keys_view().to_vec() { if !points.contains(k) { moved.insert(k.0, true) } }
+    let nodes = moved.keys_view().to_vec()
+    let boxes: Vec<u32> = []
+    for n in nodes { boxes.push(if n < h.view.tree.of_node.len() { h.view.tree.of_node[n] } else { layout.NONE }) }
+    h.paint_cache.scene_for(h.at, h.view.style_pass)
+    let areas = paint.ink_areas(mut h.paint_cache, h.view.tree, h.doc, h.view.styles, boxes)
+    let inks: Map<u32, base.Rect> = Map.new()
+    let placed = true
+    for i in 0..nodes.len() {
+        let n = nodes[i]
+        let area: Option<base.Rect> = if boxes[i] == layout.NONE && is_hidden(h, n) { .Some(base.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }) } else { areas[i] }
+        if area is .Some(r) { inks.insert(n, r) }
+        if !(moved.lookup(n) ?? true) { continue }
+        if area is .Some(now) && seen.inks.lookup(n) is .Some(was) {
+            let at = now.union(was)
+            if !at.is_empty() { out.push(Change { at, box: boxes[i] }) }
+        } else { placed = false }
+    }
+    seen.samples = h.view.style_pass >> 32
+    seen.edition = h.cssom.motion_edition
+    seen.points = move points
+    seen.inks = move inks
+    placed
+}
+
+/// Whether an element has no box because it or something around it isn't shown.
+priv fn is_hidden(h: Host, n: u32) -> bool {
+    let id = css.style_id(h.view.styles, base.NodeId { ix: n }, .None)
+    id == css.NO_STYLE || h.view.styles.pool[id].display is .None
+}
+
+/// A number for everything about the page's look except samples of animations and where the page is scrolled to.
+priv fn still_parts(mut p: Page) -> u64 {
+    let back = p.host.at
+    let all: u64 = 0x9E37_79B9_7F4A_7C15
+    for d in 0u32..p.host.documents() {
+        p.host.enter(d)
+        if p.host.view.retired { continue }
+        let v: view View = p.host.view
+        let top = d == p.top
+        let list: [u64; 7] = [p.host.doc.version, if top { v.style_pass & 0xFFFF_FFFF } else { v.style_pass }, v.tree.version, v.images.len(),
+            if top { 0 } else { float_pair(v.scroll.x, v.scroll.y) }, float_pair(v.tree.page.w, v.tree.page.h), float_pair(v.size.w, v.size.h)]
+        for x in list { all = hashed_in(all, x) }
+        if v.selected_range is .Some(r) && r.start != r.end {
+            all = hashed_in(hashed_in(all, (r.start.node.ix.to_u64() << 32) | r.start.at.to_u64()), (r.end.node.ix.to_u64() << 32) | r.end.at.to_u64())
+        }
+    }
+    p.host.enter(back)
+    let scrolls: u64 = 0
+    // In no particular order.
+    p.host.cssom.scrolls.for_each { k, at => scrolls = scrolls.wrapping_add(hashed_in((k.0.to_u64() << 32) | k.1.to_u64(), float_pair(at.x, at.y))) }
+    for x in [scrolls, p.host.cssom.moves >> 32, p.host.pictures.items.len(), p.host.db.version] { all = hashed_in(all, x) }
+    all
+}
+
+priv fn float_pair(a: f32, b: f32) -> u64 { (a.to_bits().to_u64() << 32) | b.to_bits().to_u64() }
+
+priv fn hashed_in(all: u64, x: u64) -> u64 {
+    let h = (all ^ x).wrapping_mul(0x94D0_49BB_1331_11EB)
+    h ^ (h >> 29)
+}

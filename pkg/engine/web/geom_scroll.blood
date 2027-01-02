@@ -103,7 +103,8 @@ pub fn restore_scroll(mut h: Host) {
     if h.view.scroll_pending is .Some(to) { apply_reload_scroll(mut h, to) }
 }
 priv fn put_back(mut h: Host) {
-    h.cssom.moves += 1
+    // Layouts are counted apart from scrolling: changed.blood.
+    h.cssom.moves += 0x1_0000_0000
     let zero = base.Point { x: 0.0, y: 0.0 }
     keep_place(mut h)
     if h.view.scroll != zero {

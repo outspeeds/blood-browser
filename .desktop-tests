@@ -33,3 +33,6 @@ pkg/engine/web/shield_tests.blood
 pkg/engine/js/pack.blood
 pkg/engine/js/string_tests.blood
 pkg/engine/web/worker_tests.blood
+pkg/paint
+pkg/raster
+pkg/engine/web/changed_tests.blood

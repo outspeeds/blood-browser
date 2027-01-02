@@ -87,6 +87,7 @@ priv fn bench_pages(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std
         shots.push(paint.Options { clip: base.Rect { x: 7.0, y: end / 2.0, w, h }, scale: 1.25 })
         shots.push(paint.Options { clip: base.Rect { x: 0.0, y: 0.0, w: 500.0, h: 400.0 }, scale: 2.0, backdrop: base.TRANSPARENT })
         for o in shots {
+            tree.repin(base.Point { x: o.clip.x, y: o.clip.y })
             let b = paint.render_with(mut cache, tree, doc, styles, mut db, images, o)
             for v in [b.w, b.h] { for k in 0u32..4 { out.push(((v >> (8 * k)) & 255).to_u8()) } }
             out.append_copy(b.px)
@@ -97,15 +98,18 @@ priv fn bench_pages(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std
         let moved: Vec<u64> = []
         let fresh: Vec<u64> = []
         for k in 0..times {
+            tree.repin(base.Point { x: 0.0, y: 0.0 })
             let t = std.sys.Clock.now()
             let a = paint.render_with(mut cache, tree, doc, styles, mut db, images, shots[0])
             same.push(std.sys.Clock.now() - t)
             let y = (k * 24).to_f32()
             let o = paint.Options { clip: base.Rect { x: 0.0, y: if y > end { end } else { y }, w, h } }
+            tree.repin(base.Point { x: 0.0, y: o.clip.y })
             t = std.sys.Clock.now()
             let b = paint.render_with(mut cache, tree, doc, styles, mut db, images, o)
             moved.push(std.sys.Clock.now() - t)
             // A restyle, such as a hover, drops the scene but not the glyphs.
+            tree.repin(base.Point { x: 0.0, y: 0.0 })
             cache.forget_scene()
             cache.scene_for(1, 1)
             t = std.sys.Clock.now()
