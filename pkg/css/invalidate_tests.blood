@@ -713,6 +713,33 @@ test "a child that comes or goes at the end concerns only those who look there" 
     assert computed_text(st,p,.None,"top") == "1px"
 }
 
+test "a child at the end reaches those that a :has() speaks for" {
+    for (sheet,hit) in [(".list:has(.done) .title { color:red }","done"),(".title:has(~ .done) { color:red }","done")] {
+        let d = dom.Document.new()
+        let x = d.create_element("main")
+        d.append(d.root,x)
+        let list = d.create_element("div")
+        d.set_attr(list,base.atom.CLASS,"list")
+        d.append(x,list)
+        let title = d.create_element("p")
+        d.set_attr(title,base.atom.CLASS,"title")
+        d.append(list,title)
+        let e = Engine.new(Media {})
+        e.set_sheets([parse_sheet(sheet,"")])
+        let st = e.style_all(mut d)
+        d.log_mutations = true
+        let new = d.create_element("i")
+        d.set_attr(new,base.atom.CLASS,hit)
+        d.append(list,new)
+        e.restyle(mut d,mut st)
+        assert computed_text(st,title,.None,"color") == "rgb(255, 0, 0)"
+        d.changes.clear()
+        d.remove(new)
+        e.restyle(mut d,mut st)
+        assert computed_text(st,title,.None,"color") == "rgb(0, 0, 0)"
+    }
+}
+
 test "text that changes restyles nobody unless its element was or gets empty" {
     let d = dom.Document.new()
     let x = d.create_element("main")
