@@ -1,13 +1,17 @@
 /// Somebody has to talk to the window while a script stands still for an answer. That is a second thread: it
 /// takes over the window's requests when a question comes, and gives them back with the answer.
 ///
-/// The question is the note `ask` {"id","kind","text","value","from"}, kind being alert, confirm, prompt or
-/// leave. `ANSWER` ends it. Going elsewhere or stopping counts as no, and is done after that. Anything else
+/// The question is the note `ask` {"id","kind","text","value","from"}, kind being alert, confirm, prompt, leave or
+/// slow. The last is for a script that has run long: yes ends it, no lets it go on. `ANSWER` ends the question. Going
+/// elsewhere or stopping counts as no (and ends a slow script), and is done after that. Anything else
 /// gets the last picture again.
 namespace pagehost
 
 /// {"id","yes","text"}
 pub const ANSWER: u32 = 90
+
+/// With a no: nobody answered, because the page is to go or to stop.
+priv const GOING: str = "\u{2}"
 
 @derive(std.Json)
 pub struct Answered { pub id: u32, pub yes: bool, pub text: str }
@@ -90,10 +94,10 @@ priv fn attend(asks: std.sync.Channel<Vec<u8>>, still: std.sync.Channel<Vec<u8>>
         let owed = !between
         if move handed.try_recv() is .Ok(r) {
             // The answer to the last question wants an answer itself, and this question is one.
-            if r.op == ANSWER { owed = true } else { let _ = handed.send(move r); reply(back, false, ""); continue }
+            if r.op == ANSWER { owed = true } else { let _ = handed.send(move r); reply(back, false, GOING); continue }
         }
         // Whoever goes elsewhere isn't asked again on the way.
-        if gone { reply(back, false, ""); continue }
+        if gone { reply(back, false, GOING); continue }
         if move still.try_recv() is .Ok(b) { last = move b }
         let rest = std.text.from_utf8_lossy(question)
         let note = note_of("ask", "{\"id\":$id,${rest[1..]}")
@@ -120,13 +124,13 @@ priv fn attend(asks: std.sync.Channel<Vec<u8>>, still: std.sync.Channel<Vec<u8>>
                 }
             } else if r.op is OPEN | RELOAD | BACK | FORWARD || r.op == STOP {
                 let _ = handed.send(move r)
-                reply(back, false, "")
+                reply(back, false, GOING)
                 break
             } else if r.op is KEEP | FETCH | FILE { let _ = later.send(move r) }
             let sent = if unsaid { unsaid = false; try std.sys.Stdio.write_out(with_note(last, note).view_of()) } else { try std.sys.Stdio.write_out(last) }
             if sent is .Err(_) { gone = true }
         }
-        if gone { reply(back, false, "") }
+        if gone { reply(back, false, GOING) }
         id += 2
     }
 }

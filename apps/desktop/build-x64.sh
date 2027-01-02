@@ -4,7 +4,8 @@
 # A copy of packaging/windows/build-x64.sh without the command line's self-updater and version details.
 # LTO=thin turns link-time optimization on: Blood leaves one-line accessors of other files as real calls, even
 # @inline(always) ones, and only the linker can see through them. The link takes longer, so it is for releases.
-# PROFILE=FILE optimizes for what the engine did while profile.sh watched it.
+# PROFILE=FILE optimizes for what the engine did while profile.sh watched it. engine.profdata.xz here is such a
+# recording, of 23a4d71 with Clang 18: a function that has changed since is built as without it.
 set -euo pipefail
 ir=${1:?IR directory}; out=$(realpath -m "${2:?output .exe}")
 [ -d "$ir" ] && [ -f "$ir/MANIFEST.txt" ] || { echo "missing IR manifest: $ir" >&2; exit 2; }
@@ -17,6 +18,7 @@ syslib=/usr/x86_64-w64-mingw32/lib
 cd "$ir"
 obj=$(mktemp -d "${TMPDIR:-/tmp}/blood-win-obj.XXXXXX")
 trap 'rm -rf "$obj"' EXIT
+case "$profile" in *.xz) xz -dc "$profile" > "$obj/engine.profdata"; profile=$obj/engine.profdata;; esac
 cflags=$(sed -n 's/^cflags: //p' MANIFEST.txt)
 linking=()
 [ -z "$profile" ] || cflags="$cflags -fprofile-use=$profile -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled -Wno-backend-plugin"

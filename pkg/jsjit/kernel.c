@@ -21,6 +21,15 @@ __declspec(dllimport) int __stdcall SetThreadInformation(void *, int, void *, un
 __declspec(dllimport) int __stdcall FlushInstructionCache(void *, const void *, size_t);
 __declspec(dllimport) unsigned char __stdcall RtlAddFunctionTable(void *, unsigned long, uint64_t);
 __declspec(dllimport) unsigned char __stdcall RtlDeleteFunctionTable(void *);
+__declspec(dllimport) void *__stdcall CreateFileMappingW(void *, void *, unsigned long, unsigned long, unsigned long, const void *);
+__declspec(dllimport) void *__stdcall MapViewOfFile(void *, unsigned long, unsigned long, unsigned long, size_t);
+__declspec(dllimport) int __stdcall UnmapViewOfFile(const void *);
+__declspec(dllimport) int __stdcall CloseHandle(void *);
+__declspec(dllimport) int __stdcall SetEvent(void *);
+__declspec(dllimport) unsigned long __stdcall WaitForSingleObject(void *, unsigned long);
+__declspec(dllimport) unsigned long __stdcall WaitForMultipleObjects(unsigned long, void *const *, int, unsigned long);
+__declspec(dllimport) void *__stdcall GetModuleHandleW(const void *);
+__declspec(dllimport) void *__stdcall GetProcAddress(void *, const char *);
 enum { PROT_READ = 1, PROT_WRITE = 2, PROT_EXEC = 4, MAP_PRIVATE = 0, MAP_ANONYMOUS = 0, _SC_PAGESIZE = 0 };
 #define MAP_FAILED NULL
 static long sysconf(int name) { (void)name; return 4096; } // x64 Windows always uses 4 KiB pages
@@ -275,18 +284,13 @@ static void emit_lea_add_imm8(Assembler *a, int r_x, uint8_t imm) {
 
 int32_t bb_kernel_supported(void) { return sysconf(_SC_PAGESIZE) == PAGE; }
 
-// Fail closed before reserving a worker. Probe only the same private
-// W -> RX transition used below. There is no code and nothing is run.
-int32_t bb_kernel_permitted(void) {
-    if (!bb_kernel_supported()) return 0;
-    void *p = mmap(NULL, PAGE, PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (p == MAP_FAILED) return 0;
-    int ok = p && mprotect(p, PAGE, PROT_READ | PROT_EXEC) == 0;
-    munmap(p, PAGE);
-    return ok;
-}
+void bb_kernel_free(void *p);
 
 #ifdef _WIN64
+// Set in the maker alone (bb_kernel_serve), while it makes one page.
+static uint8_t *making;
+static int making_framed;
+
 // How to unwind a nested kernel, at the end of its page: the function table's entry, then the prologue backwards.
 // The other kernels never move the stack pointer, and Windows unwinds those without a table.
 enum { UNWIND = PAGE - 32 };
@@ -307,6 +311,12 @@ static void describe_frame(uint8_t *page, size_t len) {
 static void *publish(const Assembler *a, int framed) {
 #ifdef _WIN64
     if (framed && a->len > UNWIND) return NULL;
+    if (making) { // in the maker: only the bytes, nothing that runs
+        memcpy(making, a->bytes, a->len);
+        if (framed) describe_frame(making, a->len);
+        making_framed = framed;
+        return making;
+    }
 #endif
     void *p = mmap(NULL, PAGE, PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (p == MAP_FAILED) return NULL;
@@ -437,6 +447,7 @@ static int valid_flow_lim(Flow *f, const uint32_t *ops, size_t count, unsigned m
         unsigned op = w & 255u;
         uint8_t x = (uint8_t)(w >> 8), y = (uint8_t)(w >> 16);
         unsigned id = FIRST + (unsigned)i;
+        if (op == LITERAL) x = y = 128; // its bytes are a number, not places
         int64_t lx = (x >= 128) ? (int64_t)(x - 128u) : f->lo[x];
         int64_t hx = (x >= 128) ? (int64_t)(x - 128u) : f->hi[x];
         int64_t ly = (y >= 128) ? (int64_t)(y - 128u) : f->lo[y];
@@ -1097,6 +1108,7 @@ static int can_vectorize_nested(Flow *af, const uint32_t *ops, size_t count,
         unsigned op = w & 255u;
         uint8_t x = (uint8_t)(w >> 8), y = (uint8_t)(w >> 16);
         unsigned id = FIRST + (unsigned)i;
+        if (op == LITERAL) x = y = 128; // its bytes are a number, not places
         int64_t lx = (x >= 128) ? (int64_t)(x - 128u) : af->lo[x];
         int64_t hx = (x >= 128) ? (int64_t)(x - 128u) : af->hi[x];
         int64_t ly = (y >= 128) ? (int64_t)(y - 128u) : af->lo[y];
@@ -1836,7 +1848,7 @@ static void *build_nested(const uint32_t *ops, size_t count) {
     return p ? p : build_nested_impl(ops, count, 0);
 }
 
-void *bb_kernel_build(const uint32_t *ops, size_t count, uint32_t mode) {
+static void *make_kernel(const uint32_t *ops, size_t count, uint32_t mode) {
     if (mode == NESTED) return (ops && bb_kernel_supported()) ? build_nested(ops, count) : NULL;
     int flow = mode == FOLD || mode == TRANSFORM;
     if (!ops || !count || count > (flow ? MAX_FLOW : MAX_OPS) ||
@@ -1902,15 +1914,135 @@ void *bb_kernel_build(const uint32_t *ops, size_t count, uint32_t mode) {
     return publish(&a, 0);
 }
 
+#ifdef _WIN64
+// Code for a process that may not make any (docs/JS-JIT.md, "Under the lock"). A page asks another process, the
+// maker, through shared memory: the operations of a kernel, no address and no machine code. The maker takes a copy,
+// runs the same checks as ever, and maps the page into the asker, to read and run. The asker gets no handle to that
+// memory, so it can't write to it. Nothing connects the two yet; without bb_kernel_connect this is never used.
+enum { MAKER_OPS = 80, MAKER_LIMIT = 1024, MAKER_WAIT_MS = 2000 };
+typedef struct {
+    uint32_t mode, count, ops[MAKER_OPS]; // from the page
+    uint32_t framed;                      // from the maker, as is the address: 0 for no
+    uint64_t address;
+} MakerNote;
+
+static struct {
+    volatile MakerNote *note;
+    void *ask, *answer;
+    int lost;
+} maker;
+
+// In the page. The handles are a mapping of at least sizeof(MakerNote) bytes and two events that reset themselves.
+int32_t bb_kernel_connect(void *shared, void *ask, void *answer) {
+    if (maker.note || !shared || !ask || !answer) return 0;
+    maker.note = MapViewOfFile(shared, 2 | 4, 0, 0, sizeof(MakerNote));
+    maker.ask = ask;
+    maker.answer = answer;
+    return maker.note != NULL;
+}
+
+static void *ask_maker(const uint32_t *ops, size_t count, uint32_t mode) {
+    if (maker.lost || !ops || !count || count > MAKER_OPS) return NULL;
+    maker.note->mode = mode;
+    maker.note->count = (uint32_t)count;
+    for (size_t i = 0; i < count; ++i) maker.note->ops[i] = ops[i];
+    maker.note->address = 0;
+    // An answer that comes too late would be taken for the next one, so never ask again.
+    if (!SetEvent(maker.ask) || WaitForSingleObject(maker.answer, MAKER_WAIT_MS)) { maker.lost = 1; return NULL; }
+    uint8_t *p = (uint8_t *)maker.note->address;
+    if (p && maker.note->framed && !RtlAddFunctionTable(p + UNWIND, 1, (uint64_t)p)) { UnmapViewOfFile(p); return NULL; }
+    return p;
+}
+
+typedef void *(__stdcall *MapInto)(void *, void *, uint64_t, void *, size_t, unsigned long, unsigned long, unsigned long);
+
+static uint64_t hand_over(MapInto map, void *page, const uint8_t *code) {
+    void *memory = CreateFileMappingW((void *)-1, NULL, 0x40, 0, PAGE, NULL), *view;
+    if (!memory) return 0;
+    void *there = NULL;
+    if ((view = MapViewOfFile(memory, 2, 0, 0, PAGE))) {
+        memcpy(view, code, PAGE);
+        UnmapViewOfFile(view);
+        there = map(memory, page, 0, NULL, 0, 0, 0x20, (unsigned long)-1);
+        if (there) FlushInstructionCache(page, there, PAGE);
+    }
+    CloseHandle(memory);
+    return (uint64_t)there;
+}
+
+// Numbers of the script stand in the code as they are. Several free bytes in a row could be made into instructions
+// by somebody who already controls a jump, so the maker takes only those of one byte, followed by zeros.
+static int plain_numbers(const uint32_t *ops, uint32_t count, uint32_t mode) {
+    for (uint32_t i = mode == NESTED ? 2 : 0; i < count; ++i) if ((ops[i] & 255) == LITERAL && ops[i] >> 16) return 0;
+    return 1;
+}
+
+// In the maker: answers one page until it ends. Everything in the note comes from a process that may be hostile.
+// `page` needs the right PROCESS_VM_OPERATION, and SYNCHRONIZE to see its end. 1 if it served until then.
+int32_t bb_kernel_serve(void *page, void *shared, void *ask, void *answer) {
+    static uint8_t code[PAGE];
+    volatile MakerNote *note = MapViewOfFile(shared, 2 | 4, 0, 0, sizeof(MakerNote));
+    MapInto map = (MapInto)GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "MapViewOfFileNuma2");
+    if (!note || !map) return 0;
+    void *const either[2] = { page, ask };
+    unsigned made = 0;
+    while (WaitForMultipleObjects(2, either, 0, (unsigned long)-1) == 1) {
+        uint32_t ops[MAKER_OPS], count = note->count, mode = note->mode;
+        uint64_t address = 0;
+        if (count && count <= MAKER_OPS && made < MAKER_LIMIT) {
+            for (uint32_t i = 0; i < count; ++i) ops[i] = note->ops[i]; // once: the page could change them while we look
+            memset(code, 0xCC, sizeof code);
+            making = code;
+            making_framed = 0;
+            if (plain_numbers(ops, count, mode) && make_kernel(ops, count, mode)) address = hand_over(map, page, code);
+            making = NULL;
+            if (address) ++made;
+        }
+        note->framed = (uint32_t)making_framed;
+        note->address = address;
+        if (!SetEvent(answer)) return 0;
+    }
+    return 1;
+}
+#endif
+
+void *bb_kernel_build(const uint32_t *ops, size_t count, uint32_t mode) {
+#ifdef _WIN64
+    if (maker.note) return ask_maker(ops, count, mode);
+#endif
+    return make_kernel(ops, count, mode);
+}
+
+// Fail closed before reserving a worker. Probe only the same private
+// W -> RX transition used below. There is no code and nothing is run.
+int32_t bb_kernel_permitted(void) {
+    if (!bb_kernel_supported()) return 0;
+#ifdef _WIN64
+    if (maker.note) { // the smallest kernel there is, to see that one arrives
+        const uint32_t add = 1 << 16;
+        void *kernel = ask_maker(&add, 1, 0);
+        bb_kernel_free(kernel);
+        return kernel != NULL;
+    }
+#endif
+    void *p = mmap(NULL, PAGE, PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return 0;
+    int ok = p && mprotect(p, PAGE, PROT_READ | PROT_EXEC) == 0;
+    munmap(p, PAGE);
+    return ok;
+}
+
 int32_t bb_kernel_run(void *p, uint64_t *data, size_t size, uint32_t n, uint32_t offset) {
     if (!p || !data || size != HEADER + LANES || !n || n > 256 || offset > LANES - n) return 0;
     return ((int32_t (__attribute__((sysv_abi)) *)(uint64_t *, uint64_t *, uint32_t))p)(data, data + HEADER + offset, n);
 }
 
+// Only the thread that runs kernels may free one: nothing here waits for a kernel that is still running.
 void bb_kernel_free(void *p) {
     if (!p) return;
 #ifdef _WIN64
     RtlDeleteFunctionTable((uint8_t *)p + UNWIND); // finds nothing for a kernel without a frame
+    if (maker.note) { UnmapViewOfFile(p); return; }
 #endif
     munmap(p, PAGE);
 }

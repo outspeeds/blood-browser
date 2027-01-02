@@ -25,7 +25,8 @@ pub fn main() -> u8 {
             // Never with the user's rights.
             return if Windows.media_locked() == 1 { Windows.run_media(how).to_u8() } else { 2 }
         }
-        let config = net.Config { allow_file: false, windows_roots: std.os.target() is .Windows }
+        // A sixth of a page's memory limit: see `PAGE_ANSWERS` in pkg/netio.
+        let config = net.Config { allow_file: false, windows_roots: std.os.target() is .Windows, max_body: 268_435_456 }
         if args.len() == 3 && args[0] == "serve" && args[1] == "--block" {
             match block_list(args[2]) {
                 .Some(list) => config.block_hosts = hosts_in(list)

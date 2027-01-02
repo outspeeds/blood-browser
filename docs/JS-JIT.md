@@ -216,3 +216,38 @@ of each measured batch, including pilots, and prints JSON lines. Compare
 per-input medians within a run. First-use wall clocks can quantize to zero.
 `tests/test262/run.py` and `bench/js`'s native driver accept the same
 environment switch; keep compiler builds and timings separate.
+
+## Under the lock
+
+Not connected yet, and off. A locked page (`apps/desktop/sandbox.c`) may not make executable memory, and that stays
+so. Code can still come from another process: Windows checks the process that maps the memory, not the one that gets it.
+
+**Who does what.** The page writes the operations of a kernel into one shared page and sets an event. The *maker*, a
+process of its own, copies them, runs the validator, compiles, and maps the result into the page, to read and run
+(`bb_kernel_serve`, `bb_kernel_connect` in `kernel.c`). Its own writable view is gone by then. The page gets no handle
+to that memory. If the maker doesn't answer within 2 seconds, or refuses, the interpreter does the work.
+
+**Tested in plain C on Windows 11** (`tests/jsjit/maker.c`), with the same policy as the lock but without its container:
+all kernels run; the page can't make the code writable while it can run, by `VirtualProtect` or `WriteProcessMemory`.
+It can turn it into a private copy that it may write to, which then never runs again. Broken requests, 20,000 random
+ones and more than 1024 kernels are refused. Apart from that, six million random requests went through the compiler
+with checks for undefined behavior; they found one read outside an array, now fixed.
+
+**What is missing.**
+1. Starting the maker, in `sandbox.c`: with the page's lock except for the rule about code, in a container and job of
+   its own, without network, and only when a page first has a hot loop. Its only handle to the page has the rights
+   `PROCESS_VM_OPERATION` and `SYNCHRONIZE`. Its memory has to be measured; it needs no Blood heap.
+2. Passing the three handles to the page, and `bb_kernel_connect` before `jsjit.Native.permitted` is asked.
+3. `probe-sandbox` with a maker running, and the whole path in the real container.
+
+**Risks.**
+- A mistake in the compiler, which reads what a taken-over page wrote. It is small (80 words in, one page out) and the
+  maker is locked too. Somebody who takes over both can run any code in the page's process, still inside its lock.
+- Numbers from a script stand in the code. The maker refuses those of more than one byte, which leaves loops with larger
+  ones to the interpreter until such numbers are hidden. In a run over random kernels, which a time limit cut short,
+  changing one operation gave no four bytes in a row more than 163 different values, so at most one byte is free.
+- A kernel must not be freed while it runs. One thread has to do both.
+
+**What it brings.** Only what kernels bring: loops over integers and simple callbacks over arrays. Ordinary code, which
+fills Speedometer and most of Octane, needs the next tier (`JS-NEXT-TIER.md`), and that one works on the page's heap.
+Its requests would be larger, and a mistake in its code could damage the heap. This path is a condition for it.

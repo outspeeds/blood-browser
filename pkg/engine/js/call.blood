@@ -204,8 +204,11 @@ pub fn Runtime.poll(mut rt: Runtime, force_clock: bool = false) fails { Throw } 
     // The time limit is seconds and a poll covers microseconds; reading the clock at each was 1% of a page's CPU. Weighing
     // starts the count again, so it has to look at the clock too, or a script that allocates fast enough would never end.
     if rt.terminated || (rt.deadline_ns != 0 && (force_clock || heavy || rt.unweighed & 15 == 0) && std.perf.now_ns() >= rt.deadline_ns) {
-        rt.terminated = true
-        fail rt.range_error("Script execution timed out")
+        // The memory limits below hold for a script that goes on, too.
+        if rt.terminated || !web.goes_on(mut rt) {
+            rt.terminated = true
+            fail rt.range_error("Script execution timed out")
+        }
     }
     if heavy {
         rt.weighed = made

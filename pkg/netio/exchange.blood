@@ -485,6 +485,19 @@ priv fn Io.body_limit(io: Io, ji: u64) -> u64 {
     if io.jobs[ji].req.stream && io.jobs[ji].req.dest == .Other && io.jobs[ji].req.mode == .Navigate { 1u64 << 50 } else { io.config.max_body }
 }
 
+/// Up to here an answer is never held back for memory.
+priv const SMALL_BODY: u64 = 67_108_864
+/// What a process may use while a large answer comes in, in answers of the largest size. The page host allows 256 MB, so
+/// this is its limit for a page, `js.MAX_PAGE_LIMIT`.
+priv const PAGE_ANSWERS: u64 = 6
+
+/// Whether the process has room for an answer of `total` bytes. Scripts only notice a full page once they run, which
+/// is too late for one large answer. Its room can double when it grows, so as much again as it has must be free.
+priv fn Io.has_room(io: Io, ji: u64, total: u64) -> bool {
+    if total <= SMALL_BODY || io.body_limit(ji) > io.config.max_body { return true }
+    (std.perf.rss_bytes() ?? 0).saturating_add(total) <= io.config.max_body.saturating_mul(PAGE_ANSWERS)
+}
+
 /// Part of the body, still encoded.
 pub fn Io.job_body(mut io: Io, j: u32, bytes: [u8]) needs { std.sys.Net, std.sys.Poll } {
     let ji = j.to_u64()
@@ -494,6 +507,7 @@ pub fn Io.job_body(mut io: Io, j: u32, bytes: [u8]) needs { std.sys.Net, std.sys
     io.jobs[ji].encoded = io.jobs[ji].encoded.saturating_add(bytes.len())
     if io.jobs[ji].decoding.is_empty() {
         if bytes.len() > io.body_limit(ji) || io.jobs[ji].total > io.body_limit(ji) - bytes.len() { io.job_fail(j, .TooLarge, "the answer is larger than allowed"); return }
+        if !io.has_room(ji, io.jobs[ji].total + bytes.len()) { io.job_fail(j, .TooLarge, "the page has no memory left for this answer"); return }
         io.jobs[ji].total += bytes.len()
         io.cache_body(ji, bytes)
         if io.jobs[ji].req.stream {
@@ -516,6 +530,7 @@ priv fn Io.job_decoded(mut io: Io, j: u32, move out: Vec<u8>) -> bool needs { st
     let ji = j.to_u64()
     io.jobs[ji].total += out.len()
     if io.jobs[ji].total > io.body_limit(ji) { io.job_fail(j, .TooLarge, "the answer is larger than allowed"); return false }
+    if !io.has_room(ji, io.jobs[ji].total) { io.job_fail(j, .TooLarge, "the page has no memory left for this answer"); return false }
     io.cache_body(ji, out)
     if io.jobs[ji].req.stream { io.emit(.Data { id: io.jobs[ji].id, bytes: move out }) }
     else if io.jobs[ji].body.is_empty() { io.jobs[ji].body = move out }

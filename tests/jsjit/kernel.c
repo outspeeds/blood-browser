@@ -14,6 +14,9 @@ static int deny(void *addr, size_t n, int flags) {
 #define mprotect deny
 #endif
 #include "../../pkg/jsjit/kernel.c"
+#ifndef TEST_NUMBER
+#define TEST_NUMBER 2048u
+#endif
 
 #if defined(_WIN64) && !defined(BB_NO_JIT)
 // Names that the kernel declares in its own way.
@@ -21,6 +24,9 @@ static int deny(void *addr, size_t n, int flags) {
 #define SetThreadInformation windows_set
 #define RtlAddFunctionTable windows_add
 #define RtlDeleteFunctionTable windows_delete
+#define GetModuleHandleW windows_module
+#define GetProcAddress windows_address
+#define CreateFileMappingW windows_mapping
 #undef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
@@ -28,6 +34,9 @@ static int deny(void *addr, size_t n, int flags) {
 #undef SetThreadInformation
 #undef RtlAddFunctionTable
 #undef RtlDeleteFunctionTable
+#undef GetModuleHandleW
+#undef GetProcAddress
+#undef CreateFileMappingW
 // The same flags as below: read 1, write 2, execute 4.
 static int permissions(const void *p) {
     MEMORY_BASIC_INFORMATION m;
@@ -225,14 +234,14 @@ int main(void) {
     assert(!bb_kernel_build(seq,3,5));
     seq[1] = op(0,11,2);
     assert(!bb_kernel_build(seq,2,5));
-    // Keep x % 5 != 0, select x>7 ? x+1 : 2048, divide by 3
+    // Keep x % 5 != 0, select x>7 ? x+1 : TEST_NUMBER, divide by 3
     // and narrow. Verify live spills across the select, plus tags.
     seq[0] = op(4,2,133);
     seq[1] = op(15,11,128);
     seq[2] = op(22,12,0);
     seq[3] = op(18,2,135);
     seq[4] = op(0,2,129);
-    seq[5] = 21u | (2048u<<8);
+    seq[5] = 21u | (TEST_NUMBER<<8);
     seq[6] = op(20,15,16) | (14u<<24);
     seq[7] = op(5,17,131);
     seq[8] = op(10,18,128);
@@ -250,7 +259,7 @@ int main(void) {
     assert(data[0]==410);
     for (unsigned i=0;i<513;i++) {
         if (i%5==0) assert(data[32+i]>>32==0);
-        else assert(data[32+i]==tag+(i>7?i+1:2048)/3);
+        else assert(data[32+i]==tag+(i>7?i+1:TEST_NUMBER)/3);
     }
     data[32]=tag+UINT32_MAX;
     assert(!bb_kernel_run(p,data,4128,1,0));
@@ -269,7 +278,7 @@ int main(void) {
     data[0]=0;
     for (unsigned i=0;i<256;i++) {
         data[32+i]=tag+i;
-        if (i%5) expected = expected * 3u + (i>7?i+1:2048)/3;
+        if (i%5) expected = expected * 3u + (i>7?i+1:TEST_NUMBER)/3;
     }
     assert(bb_kernel_run(p,data,4128,256,0) && data[0]==expected && data[31]==204);
     bb_kernel_free(p);
