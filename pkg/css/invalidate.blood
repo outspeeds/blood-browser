@@ -271,6 +271,8 @@ priv fn read_more(mut reads:Map<u32,Subjects>, name:u32, subjects:[u32], place:u
 /// own way, or too much to ask one by one, makes it `ANY_VALUE`.
 priv const ANY_VALUE:str = "*"
 priv const MAX_ASKED:u64 = 2000
+/// The old value of an attribute that nobody wrote down.
+priv const UNKNOWN_VALUE:str = "\u{0}?"
 priv fn note_asked(mut to:Map<u32,str>, s:Selector) {
     for c in s.parts {
         for a in c.attrs {
@@ -306,6 +308,7 @@ priv fn answer(line:str, v:str, html:bool) -> bool {
 priv fn answers_differ(e:Engine, d:dom.Document, n:base.NodeId, name:base.Atom, old:Option<str>) -> bool {
     let .Some(all) = e.asked.get_view(hash_lower(d.atoms.text(name))) else { return false }
     if all == ANY_VALUE { return true }
+    if old is .Some(v) && v == UNKNOWN_VALUE { return true }
     let asked = base.own(all)
     let html = d.at(n).ns is .Html
     for a in asked.split("\n") {
@@ -524,7 +527,7 @@ priv fn names_in(d:dom.Document, top:base.NodeId, mut names:Set<u32>, mut left:u
 
 /// Which watches the changes since `first` can concern. Taken together: a node may have been changed
 /// first and moved later, so no single change says where a name was seen.
-priv fn concerned(e:Engine, d:dom.Document, changes:[dom.Change], fresh:Set<u32>) -> Concerned {
+priv fn concerned(e:Engine, d:dom.Document, changes:[dom.Change], fresh:Set<u32>, emptied:Set<u32>) -> Concerned {
     let out = Concerned {}
     if e.watches.is_empty() { return out }
     let names:Set<u32> = Set.new()
@@ -540,9 +543,9 @@ priv fn concerned(e:Engine, d:dom.Document, changes:[dom.Change], fresh:Set<u32>
                 }
             }
             .State { .. } => names.insert(hash_lower(STATE))
-            .Text { .. } => if !only_words(d,change,fresh) { structural = true }
+            .Text { .. } => if !only_words(d,change,fresh,emptied) { structural = true }
             .Children { added,removed,.. } => {
-                if only_words(d,change,fresh) { continue }
+                if only_words(d,change,fresh,emptied) { continue }
                 structural = true
                 for pass in 0..2 {
                     for top in (if pass == 0 { added.view_of() } else { removed.view_of() }) {
@@ -829,8 +832,27 @@ priv fn stays_filled(d:dom.Document, n:base.NodeId, added:Set<u32>) -> bool {
     }
     false
 }
+/// Elements that something was taken out of that they had before the changes.
+priv fn emptied(d:dom.Document, changes:[dom.Change], added:Set<u32>) -> Set<u32> {
+    let out:Set<u32> = Set.new()
+    for c in changes {
+        let .Children { target,removed,.. } = c else { continue }
+        for x in removed { if fills(d,x) && !added.contains(x.ix) { let _ = out.insert(target.ix) } }
+    }
+    out
+}
+priv fn filled(d:dom.Document, n:base.NodeId) -> bool {
+    let left:u32 = 64
+    let x = d.at(n).first
+    while x.is_some() && left != 0 {
+        left -= 1
+        if fills(d,x) { return true }
+        x = d.at(x).next
+    }
+    false
+}
 /// Nothing but text came, went or changed, in an element that wasn't empty and isn't: no selector sees that.
-priv fn only_words(d:dom.Document, c:dom.Change, added:Set<u32>) -> bool {
+priv fn only_words(d:dom.Document, c:dom.Change, added:Set<u32>, emptied:Set<u32>) -> bool {
     match c {
         .Text { target,old } => !old.is_empty() && !d.at(target).text.is_empty() ||
             d.at(target).parent.is_some() && stays_filled(d,d.at(target).parent,added)
@@ -841,7 +863,8 @@ priv fn only_words(d:dom.Document, c:dom.Change, added:Set<u32>) -> bool {
             let now = false
             for x in came { if d.at(x).kind is .Element { return false }; now = now || d.at(x).parent == target && fills(d,x) }
             for x in removed { if d.at(x).kind is .Element { return false }; before = before || fills(d,x) && !added.contains(x.ix) }
-            before && now || stays_filled(d,target,added)
+            // A script puts the new text in before it takes the old one out, or after: two changes.
+            before && now || stays_filled(d,target,added) || emptied.contains(target.ix) && filled(d,target)
         }
         _ => false
     }
@@ -875,7 +898,8 @@ priv fn unseen(d:dom.Document, styled:[u32], added:Set<u32>, n:base.NodeId) -> b
 priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change], sheets:bool) -> Plan {
     let plan = Plan {}
     let added = added_nodes(changes)
-    let w = concerned(e,d,changes,added)
+    let gone = emptied(d,changes,added)
+    let w = concerned(e,d,changes,added,gone)
     let seen:Set<u32> = Set.new()
     for name in w.subjects { plan.only.insert(name) }
     // Lists where children came or went, and those where only text changed: that says less, for slots.
@@ -889,7 +913,7 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
         if own.is_some() && unseen(d,styled,added,own) { continue }
         // All that a list of children says is the same for the next child that comes or goes there.
         let kids = match changes[i] { .Children { target,.. } => target, .Text { target,.. } => d.at(target).parent, _ => base.NO_NODE }
-        let words = kids.is_some() && only_words(d,changes[i],added)
+        let words = kids.is_some() && only_words(d,changes[i],added,gone)
         if words && auto_from(d,kids).is_none() { plan.why |= 4; continue }
         let end = kids.is_some() && at_end(d,changes[i],added)
         if kids.is_some() && (told.contains(kids.ix) || changes[i] is .Text { .. } && worded.contains(kids.ix) || end && ended.contains(kids.ix)) {

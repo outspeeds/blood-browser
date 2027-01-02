@@ -689,9 +689,9 @@ test "a child that comes or goes at the end concerns only those who look there" 
     d.append(x,new)
     e.restyle(mut d,mut st)
     let (_,tally) = e.explain(mut st)
-    let sum:u64 = 0
-    for n in tally { sum += n }
-    assert sum < 30
+    // The two sections whose size changed hand that on to their 20 children each, which are not matched again.
+    assert tally[3] == 40
+    assert tally[0] + tally[1] + tally[2] + tally[4] < 30
     assert computed_text(st,last,.None,"width") == "auto"
     assert computed_text(st,last,.None,"height") == "5px"
     assert computed_text(st,rows[18],.None,"height") == "auto"
