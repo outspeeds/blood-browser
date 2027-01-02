@@ -295,9 +295,14 @@ priv fn format_lines(mut rt: js.Runtime, top: base.NodeId, a: Bound, b: Bound, n
             let to: str = match name { "justifycenter" => "center", "justifyright" => "right", "justifyfull" => "justify", _ => "left" }
             for n in lines {
                 let old: Vec<str> = []
-                for part in ha(rt.host.doc, n, "style").split(";") { if !part.trim_view().is_empty() && lower(part.split(":")[0].trim_view()) != "text-align" { old.push(base.own(part.trim_view())) } }
+                let style = base.own(ha(rt.host.doc, n, "style"))
+                for part in style.split(";") {
+                    let p = part.trim()
+                    if !p.is_empty() && lower(p.split(":")[0].trim()) != "text-align" { old.push(base.own(p)) }
+                }
                 old.push("text-align: $to")
-                html_attr(mut rt, n, "style", .Some("${std.text.join(old, "; ")};"))
+                let all = std.text.join(old, "; ")
+                html_attr(mut rt, n, "style", .Some("$all;"))
             }
         }
     }
