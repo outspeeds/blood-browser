@@ -39,7 +39,16 @@ priv fn motion() needs { std.sys.Host } {
     let d = Dice { at: 7 }
 
     let c = raster.Canvas.new(1600, 800)
+    c.fill_rect(base.Rect { x: 0.0, y: 0.0, w: 1600.0, h: 800.0 }, tones[0])
     let t = std.sys.Clock.now()
+    for _ in 0..50 {
+        let p = raster.Path.new()
+        p.rect(base.Rect { x: 0.0, y: 0.0, w: 1600.0, h: 800.0 })
+        c.fill(p, .NonZero, .Solid(base.TRANSPARENT), .Copy)
+    }
+    lap("clears", 50, t, c)
+
+    t = std.sys.Clock.now()
     for i in 0..20000 {
         let angle = d.next() * 6.2831855
         let x = 300.0 + 1000.0 * d.next()
