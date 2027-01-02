@@ -43,7 +43,7 @@ processes, each in a container and a job of its own:
 They share two pipes and nothing else. Over them go `net.Cmd` and `net.Event` as bytes (`pkg/net/line.blood`), passed on by
 a thread for each direction (`pkg/netfar`). The network believes nothing it reads: every length is checked before memory
 is taken for it, and a message that makes no sense ends both. What only tools and the user may ask isn't on the pipe:
-files of their choice, other proxies, bad certificates, the whole cookie jar. `sandbox_apart_test.c` shows what is refused.
+files of their choice (the network reads only fonts it listed itself), other proxies, bad certificates, the whole cookie jar. `sandbox_apart_test.c` shows what is refused.
 
 What a taken-over page can still do there: load any address, and name any site as the one that asks. So next:
 
@@ -52,7 +52,8 @@ What a taken-over page can still do there: load any address, and name any site a
    site, not by what a request says, about cookies, CORS and cross-site state.
 2. **Redirects stay in the network.** Today each one of a page goes back to the page's process, which asks for the next.
    When a page leaves its site, the network tells the window, which starts new processes.
-3. **Cookies stay there**, those that scripts may not read above all. The keeper hands them to the network, not to the page.
+3. **Cookies stay there**, those that scripts may not read above all. The keeper hands them to the network, not to the
+   page, and the page's commands to load, clear and list whole cookies leave the pipe. Until then it can put in any.
 4. **One network for all pages**, which shares connections and the cache and saves a process for each tab.
 
 This is an unofficial fork of [Blood Browser](https://github.com/context-dot-dev/blood-browser).

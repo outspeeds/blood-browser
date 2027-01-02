@@ -275,6 +275,8 @@ priv fn Taker.request(mut t: Taker, b: [u8]) -> Request {
     r.non_replayable = t.flag(b)
     r.stream = t.flag(b)
     r.chain.hops = t.u32(b)
+    // The network counts on from here, and allows far fewer.
+    if r.chain.hops > 1000 { t.bad = true }
     r.chain.end_ns = t.u64(b)
     r.chain.rel = t.pick(b, RELS)
     r.priority = t.pick(b, PRIORITIES)
