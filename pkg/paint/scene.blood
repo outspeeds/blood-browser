@@ -188,6 +188,31 @@ priv fn place_boxes(tree: layout.Tree, mut sc: Scene) {
     }
 }
 
+/// Scrolling moves fixed and sticky boxes, and nothing about the order of painting. Gives a kept scene their new places.
+/// False when it has to be built again.
+priv fn follow_pins(tree: layout.Tree, st: css.Styles, mut sc: Scene) -> bool {
+    let moved = false
+    for pin in tree.pins {
+        let b = pin.box
+        let o = tree.boxes[b].origin
+        let x = tree.boxes[b].x
+        let y = tree.boxes[b].y
+        if o != NONE {
+            x += sc.at[o].x - tree.boxes[o].scroll_x
+            y += sc.at[o].y - tree.boxes[o].scroll_y
+        }
+        if sc.at[b].x != sane(x) || sc.at[b].y != sane(y) { moved = true; break }
+    }
+    if !moved { return true }
+    // Shared space puts its items in order by where they are.
+    if !sc.spatial.is_empty() { return false }
+    place_boxes(tree, mut sc)
+    for i in 0..sc.ink.len() { sc.ink[i] = EMPTY }
+    sc.projections.clear()
+    measure_ink(tree, st, mut sc)
+    true
+}
+
 /// The root element's background covers the whole canvas, or `<body>`'s when the root has none
 /// (css-backgrounds 2.11.2). The same goes for `overflow` and the viewport.
 priv fn find_canvas(tree: layout.Tree, doc: dom.Document, st: css.Styles, mut sc: Scene) {
@@ -400,7 +425,13 @@ priv fn measure_ink(tree: layout.Tree, st: css.Styles, mut sc: Scene) {
                 } else { reach = map_rect(box_transform(st,s,r),reach) }
             }
         }
-        if separate { for c in sc.items[k].kids { reach = reach.union(sc.items[c].reach) } }
+        if separate {
+            let m = flat_matrix(sc, k.to_u32())
+            for c in sc.items[k].kids {
+                let r = sc.items[c].reach
+                reach = reach.union(if r.is_empty() || sc.spatial.lookup(c).is_some() { r } else { map_rect(m, r) })
+            }
+        }
         sc.items[k].reach = reach
     }
 }

@@ -51,6 +51,14 @@ test "non-locale casing of ASCII strings, slices and ropes" {
         """, "@az[az{/@AZ[AZ{/2/yes/AABB/ASS/aé/ii̇/ıı")?
 }
 
+test "casing and comparing single characters" {
+    verify_script("""
+        let out='', s='aZ{@é_Ω'; for(let i=0;i<s.length;i++) out+=s[i].toUpperCase()+s[i].toLowerCase()+(s[i].toLowerCase()===s[i]);
+        let x='xay'.slice(1,2), e='';
+        out+[x==='a','a'===x,x!=='a',x==='b','é'===s[4],'Ω'===s[6],s[0]===s[1],''.toUpperCase()===e,'I'.toLocaleLowerCase('tr')]
+        """, "AatrueZzfalse{{true@@trueÉétrue__trueΩωfalsetrue,true,false,false,true,true,false,true,ı")?
+}
+
 test "TextEncoder and TextDecoder split scalars, retain streaming state and reject malformed sequences" {
     verify_script("let e=new TextEncoder();let b=e.encode('a😀');new TextDecoder().decode(b)", "a😀")?
     verify_script("let b=new Uint8Array(4);let r=new TextEncoder().encodeInto('a😀',b);r.read+':'+r.written", "1:1")?

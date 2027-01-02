@@ -429,7 +429,8 @@ priv fn rx_replace_fast_plain(mut rt: Runtime, o: Value, text: Value, rep: Value
     let any = false
     let hits: u64 = 0
     loop {
-        if hits & 255 == 0 { rx_poll(mut rt, hits) catch { e => { rt.latin.truncate(out_start); fail e } } }
+        // What was written so far goes with the next collection. Cutting it off here would take the error's own text with it.
+        if hits & 255 == 0 { rx_poll(mut rt, hits)? }
         // Re-slice rt.latin each step since output writes append to rt.latin.
         let matched = rt.regexp_cache.programs[slot].program.exec_linear_latin(
             rt.latin[t_off..t_off + t_len], at, sticky, mut caps_arr)
@@ -516,7 +517,8 @@ priv fn rx_replace_run_latin(mut rt: Runtime, o: Value, slot: u64, run_idx: u64,
         i += 1
         while i < t_len && bitset_has(b0, b1, b2, b3, rt.latin[t_off + i]) { i += 1 }
         if i - m0 < least { continue }
-        if hits & 255 == 0 { rx_poll(mut rt, hits) catch { e => { rt.latin.truncate(out_start); fail e } } }
+        // What was written so far goes with the next collection. Cutting it off here would take the error's own text with it.
+        if hits & 255 == 0 { rx_poll(mut rt, hits)? }
         hits += 1
         if !any {
             any = true

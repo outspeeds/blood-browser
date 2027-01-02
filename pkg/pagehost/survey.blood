@@ -51,7 +51,7 @@ pub fn halves(script: str) -> (str, str) {
 }
 
 priv fn survey(move io: net.Handle, url: str, script: str) -> u8 needs { std.sys.Stdio } {
-    let o = person()
+    let o = command()
     o.console = true
     let p = web.Page.open(move io, move o)
     defer p.close()

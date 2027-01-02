@@ -97,7 +97,12 @@ priv fn quick_equal(rt: Runtime, op: u32, x: Value, y: Value) -> Value {
     if x.is_string() && y.is_string() {
         let a = rt.heap[x.ix()]
         let b = rt.heap[y.ix()]
-        return if a.to_u32() != b.to_u32() || a & b & HF_ATOM != 0 { Value.bool(!same) } else { EMPTY }
+        if a.to_u32() != b.to_u32() || a & b & HF_ATOM != 0 { return Value.bool(!same) }
+        // Scripts that walk a text compare single characters all the time.
+        if a.to_u32() == 1 && (a | b) & (HF_WIDE | HF_ROPE) == 0 {
+            return Value.bool((rt.latin[rt.heap[x.ix() + 1].to_u32()] == rt.latin[rt.heap[y.ix() + 1].to_u32()]) == same)
+        }
+        return EMPTY
     }
     if x.is_bigint() || y.is_bigint() { return EMPTY }
     if op >= 14 { return if x.is_number() && y.is_number() { EMPTY } else { Value.bool(!same) } }

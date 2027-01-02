@@ -14,5 +14,12 @@ Branch `work/paint`, started from 67d6e95. Goal: much faster drawing without cha
 - **Blood's limit:** no new fields in anything `web.Page` holds (`paint.Cache`, `Glyphs`, `raster.Canvas`), or the check
   refuses `cv_draw_ink`, `screenshot_clip` and `WindowSeed.close`. Keep state in `Painter` or in a map that exists.
 - **Tried and dropped:** building the whole browser twice to time real pages. The compiler failed after 44 minutes.
+- **Merged:** ab838b5, as 856b0a7 on work/next. Wikipedia on Windows 2.81 ms a scroll, before 3.4 to 3.67.
+- **Checked at cbeb6c6 (tests pass), full build next:**
+  - The scene is kept on pages that only declare a transition, and while fixed or sticky boxes move on a scroll.
+  - `Page.changed` (pkg/engine/web/changed.blood) says where running animations can have changed the page. The scroll job
+    has the commit and wires it into its easel.
+  - Positioned boxes inside a `preserve-3d` element move along with it. Meant for DuckDuckGo's side menu, which still has
+    to be looked at on the real page.
 - **Next:** the top of the new profile for the text page. Ideas: a cheaper scene key than a hash of every box, drawing
   in bands on several threads, inset shadows, a scene that is updated instead of rebuilt.
