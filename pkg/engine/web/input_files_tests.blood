@@ -12,7 +12,7 @@ test "files dragged from elsewhere: a page sees their kinds first, and what they
     """)?
     let n = p.find("#x")?
     let at = Pointer { at: base.Point { x: 60.0, y: 30.0 } }
-    let kinds = ["image/png", "text/plain"]
+    let kinds: Vec<str> = ["image/png", "text/plain"]
     let .Some(h) = p.open_heap(0) else { assert false; return }
     assert !user_files_over(mut p.runtimes[h.ix], n, at, kinds, true)
     user_files_leave(mut p.runtimes[h.ix], at, kinds)
