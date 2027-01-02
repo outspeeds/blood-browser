@@ -1,0 +1,64 @@
+/// Says no to cookie banners: presses the button that refuses, in the banners of well-known makers. It
+/// never agrees to anything. Banners without such a button are left to the filter list, which hides them.
+namespace pagehost
+
+/// The buttons that refuse, by maker. Each is a name of the maker's own, so nothing else is pressed.
+priv const REFUSALS: [str; 22] = [
+    "#onetrust-reject-all-handler", ".ot-pc-refuse-all-handler", "#CybotCookiebotDialogBodyButtonDecline",
+    "#didomi-notice-disagree-button", ".didomi-continue-without-agreeing", "#truste-consent-required",
+    ".cky-btn-reject", ".cmplz-deny", ".osano-cm-denyAll", ".iubenda-cs-reject-btn",
+    ".cm-btn-decline", "#tarteaucitronAllDenied2", "[data-cookiefirst-action=reject]", "#hs-eu-decline-button",
+    "#cookiescript_reject", "[data-tid=banner-decline]", "#axeptio_btn_dismiss", ".moove-gdpr-infobar-reject-btn",
+    "#wt-cli-reject-btn", ".cn-refuse-cookie", "#cn-refuse-cookie", ".sp_choice_type_13",
+]
+
+/// How long after a page came a banner is looked for, and how often.
+priv const PATIENCE_NS: u64 = 15_000_000_000
+priv const STEP_NS: u64 = 500_000_000
+
+pub struct Banners { on: bool = false, page: str = "", until: u64 = 0, next: u64 = 0 }
+
+/// The window's switch: a line `banners 1` beside the other switches.
+pub fn Banners.take(mut b: Banners, text: str) {
+    b.on = false
+    for line in text.lines() { if line.trim() == "banners 1" { b.on = true } }
+}
+
+/// Whether to look now. At most once per half second, and not for long.
+priv fn Banners.due(mut b: Banners, page: str, now: u64) -> bool {
+    if !b.on { return false }
+    if b.page != page { b.page = page.clone(); b.until = now + PATIENCE_NS; b.next = now + STEP_NS; return false }
+    if now < b.next || now > b.until { return false }
+    b.next = now + STEP_NS
+    true
+}
+
+priv fn refusal_script() -> str {
+    let out = "(() => { const press = b => { if (!b || typeof b.click !== 'function') return false; b.click(); return true }; for (const s of ["
+    for s in REFUSALS { out.push("'$s',") }
+    out.push("]) if (press(document.querySelector(s))) return 1; const u = document.querySelector('#usercentrics-root'); return u && u.shadowRoot && press(u.shadowRoot.querySelector('[data-testid=uc-deny-all-button]')) ? 1 : 0 })()")
+    move out
+}
+
+/// Refuses a banner if one is there. Returns whether it did.
+pub fn Banners.look(mut b: Banners, mut p: web.Page) -> bool {
+    if p.host.tools.scripts_off || !b.due(p.host.doc.url, std.perf.now_ns()) { return false }
+    let said = try { p.evaluate(refusal_script())? }
+    if said is .Ok(s) { if s == "1" { b.until = 0; return true } }
+    false
+}
+
+test "a banner is looked for a few times on each page" {
+    let b = Banners {}
+    assert !b.due("https://a.test/", 1)
+    b.take("lists x\nusual 1110\nbanners 1\n")
+    assert b.on && !b.due("https://a.test/", 1)
+    assert !b.due("https://a.test/", 100) && b.due("https://a.test/", 1 + STEP_NS) && !b.due("https://a.test/", 2 + STEP_NS)
+    assert !b.due("https://a.test/", 2 + PATIENCE_NS)
+    b.take("usual 1110\n")
+    assert !b.on
+}
+
+test "only refusals are pressed" {
+    for s in REFUSALS { assert !s.contains("accept") && !s.contains("allow") && !s.contains("'") }
+}

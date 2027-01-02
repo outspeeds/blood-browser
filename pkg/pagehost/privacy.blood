@@ -8,9 +8,9 @@ pub const OP_SHIELDS: u32 = 30
 /// `net.Trackers.text` describes.
 pub const OP_TRACKERS: u32 = 31
 
-pub struct Shielding { on: bool = false, seen: Map<u64, (u64, u64)> = Map.new(), next_ns: u64 = 0, asked: u32 = 0, stopped: u32 = 0 }
+pub struct Shielding { on: bool = false, seen: Map<u64, (u64, u64)> = Map.new(), next_ns: u64 = 0, asked: u32 = 0, stopped: u32 = 0, banners: Banners = Banners {} }
 
-pub fn Shielding.take(mut s: Shielding, mut p: web.Page, text: str) { p.host.protect(text); s.on = true }
+pub fn Shielding.take(mut s: Shielding, mut p: web.Page, text: str) { p.host.protect(text); s.on = true; s.banners.take(text) }
 
 /// Hides ads that turned up and counts again. Returns whether the page looks different now.
 pub fn Shielding.look(mut s: Shielding, mut p: web.Page) -> bool {
@@ -19,7 +19,8 @@ pub fn Shielding.look(mut s: Shielding, mut p: web.Page) -> bool {
     s.next_ns = std.perf.now_ns() + 50_000_000
     if s.seen.len() > 500 { s.seen = Map.new() }
     if p.host.shield_counts() is .Some(n) { s.asked = n.0; s.stopped = n.1 }
-    p.host.hide_new(mut s.seen)
+    let refused = s.banners.look(mut p)
+    p.host.hide_new(mut s.seen) || refused
 }
 
 /// Requests stopped on this page, for the upper half of an answer's flags.
