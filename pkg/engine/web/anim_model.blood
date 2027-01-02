@@ -460,15 +460,14 @@ pub fn new_anim(mut h: Host, effect: u32, move kind: AnimKind) -> u32 {
     id
 }
 /// `anims_of` also keeps the entries of `anims` and `effects` to use again, under a document that can't be.
-priv const FREE_ANIMS: (u32, u32) = (NO_SLOT, 0)
-priv const FREE_EFFECTS: (u32, u32) = (NO_SLOT, 1)
-priv fn take_free(mut h: Host, of: (u32, u32)) -> u32 {
-    if !h.cssom.anims_of.contains(of) { return NO_SLOT }
-    let list = h.cssom.anims_of.remove(of) ?? []
+priv const FREE_ANIMS: u32 = 0
+priv const FREE_EFFECTS: u32 = 1
+priv fn take_free(mut h: Host, which: u32) -> u32 {
+    let list = h.cssom.anims_of.remove((NO_SLOT, which)) ?? []
     if list.is_empty() { return NO_SLOT }
     let id = list[list.len() - 1]
     list.truncate(list.len() - 1)
-    if !list.is_empty() { h.cssom.anims_of.insert(of, move list) }
+    if !list.is_empty() { h.cssom.anims_of.insert((NO_SLOT, which), move list) }
     id
 }
 /// Empties the entries of this document's CSS animations that are over, if nothing can name them any more.
@@ -498,9 +497,9 @@ pub fn free_anims(mut h: Host) {
         }
         let effect = h.cssom.anims[a].effect
         h.cssom.effects[effect] = Effect {}
-        h.cssom.anims_of.push_entry(FREE_EFFECTS, effect)
+        h.cssom.anims_of.push_entry((NO_SLOT, FREE_EFFECTS), effect)
         h.cssom.anims[a] = Anim { doc: NO_SLOT }
-        h.cssom.anims_of.push_entry(FREE_ANIMS, a)
+        h.cssom.anims_of.push_entry((NO_SLOT, FREE_ANIMS), a)
         h.cssom.motion_dirty = true
     }
 }
