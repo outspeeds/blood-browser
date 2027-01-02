@@ -18,6 +18,8 @@ pub struct Eyes {
     dark: Darkness = Darkness {}
     mark: (u64, u64, u64) = (0, 0, 0)
     next_ns: u64 = 0
+    /// Whether the page got dark colours from here.
+    done: bool = false
     /// The page under the reader view, to show it again in another look.
     under: str = ""
     at: str = ""
@@ -54,11 +56,13 @@ fn Eyes.look(mut e: Eyes, mut p: web.Page) -> bool {
     p.host.prefer_dark(on)
     if !on { return p.host.is_darkened() && p.host.darken(false) }
     let mark = p.host.colours_mark()
-    if mark == e.mark && p.host.is_darkened() { return false }
-    // A site that has its own stays without, and isn't read again until it changes.
-    if mark == e.mark { return false }
+    // A site that has its own stays without, and isn't read again until it changes. The sheet that hides ads can
+    // have taken the place of this one.
+    if mark == e.mark && p.host.is_darkened() == e.done { return false }
     e.mark = mark
-    p.host.darken(true)
+    let new = p.host.darken(true)
+    e.done = p.host.is_darkened()
+    new
 }
 
 test "a host covers the ones below it" {

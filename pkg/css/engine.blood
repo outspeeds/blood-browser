@@ -386,7 +386,7 @@ pub fn Engine.set_user_sheets(mut e: Engine, move sheets: Vec<Sheet>) {
 
 /// Whether the user sheet with this address is in force.
 pub fn Engine.has_user_sheet(e: Engine, name: str) -> bool {
-    for i in 1..e.author_start { if e.sheets[i].base_url == name { return true } }
+    for i in 1..e.author_start { if e.sheets[i].base_url == name && !e.sheets[i].rules.is_empty() { return true } }
     false
 }
 
