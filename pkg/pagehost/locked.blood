@@ -15,6 +15,8 @@ pub shareable extern service Lock {
     fn probe() -> i32 = "pagehost_probe_sandbox";
     @target(os: "windows")
     fn probe_inside(pid: u32, port: u32, file: [u8], shared: [u8]) -> i32 = "pagehost_probe_inside";
+    @target(os: "windows")
+    fn prepare() -> i32 = "pagehost_prepare";
     /// Lets locked processes read a file: for whoever writes the filter lists.
     @target(os: "windows")
     fn share(path: [u8]) -> i32 = "pagehost_share";
@@ -48,6 +50,8 @@ pub fn lock(mut args: Vec<str>) -> Option<u8> needs { Lock } {
             return .None
         }
         if args[0] == "probe-sandbox" { return .Some(Lock.probe().to_u8()) }
+        // For an installer, or a window that has just opened.
+        if args[0] == "prepare" { return .Some(Lock.prepare().to_u8()) }
         if args[0] is "serve" | "probe" | "load" | "trace" | "survey" {
             let (out, list) = files_of(args)
             let code = Lock.run(std.bytes.of_str(out), std.bytes.of_str(list))
@@ -66,6 +70,7 @@ pub fn with_io<R>(config: net.Config, body: (move net.Handle) -> R) -> R needs {
     if std.os.target() is .Windows { c.allow_private = false }
     // Only the font index is there, to read.
     c.profile_dir = std.sys.Env.var("PAGEHOST_FONTS") ?? ""
+    c.index_coming = std.sys.Env.var("PAGEHOST_FONTS_SOON") is .Some(_)
     let asks: std.sync.Channel<net.RootAsk> = std.sync.Channel.unbounded()
     let said: std.sync.Channel<net.RootSaid> = std.sync.Channel.unbounded()
     let ask = asks.sink()

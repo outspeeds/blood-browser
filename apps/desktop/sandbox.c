@@ -150,10 +150,23 @@ static const WCHAR *index_folder(void) {
     return path;
 }
 
+static ULONGLONG changed(const WCHAR *path) {
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &a)) return 0;
+    return ((ULONGLONG)a.ftLastWriteTime.dwHighDateTime << 32) | a.ftLastWriteTime.dwLowDateTime;
+}
+
+static int has_index(void) {
+    WCHAR path[MAX_PATH + 16];
+    if (!*index_folder()) return 0;
+    swprintf(path, MAX_PATH + 16, L"%ls\\fonts.idx", index_folder());
+    return changed(path) != 0;
+}
+
 // Starts this program again as `__locked args`. `out` is its standard output if not NULL, and `list` a file it
 // can read through pagehost_list. NULL if it couldn't be locked: then nothing ran.
-static HANDLE start_locked(const WCHAR *args, HANDLE out, HANDLE list, DWORD priority) {
-    WCHAR exe[1024], root[MAX_PATH], env[3 * MAX_PATH + 128];
+static HANDLE start_locked(const WCHAR *args, HANDLE out, HANDLE list, DWORD priority, int index_coming) {
+    WCHAR exe[1024], root[MAX_PATH], env[3 * MAX_PATH + 160];
     DWORD n = GetModuleFileNameW(NULL, exe, 1024);
     UINT r = GetWindowsDirectoryW(root, MAX_PATH);
     if (!n || n >= 1024 || !r || r >= MAX_PATH) return nothing("its path");
@@ -180,6 +193,7 @@ static HANDLE start_locked(const WCHAR *args, HANDLE out, HANDLE list, DWORD pri
     // Names in an environment are in alphabetical order, each ends in a zero, and so does the whole.
     size_t at = 0;
     if (*index_folder()) at += swprintf(env + at, MAX_PATH + 24, L"PAGEHOST_FONTS=%ls", index_folder()) + 1;
+    if (index_coming) at += swprintf(env + at, 32, L"PAGEHOST_FONTS_SOON=1") + 1;
     if (list) at += swprintf(env + at, 64, L"PAGEHOST_LIST=%llu", (unsigned long long)(ULONG_PTR)list) + 1;
     at += swprintf(env + at, MAX_PATH + 16, L"SystemRoot=%ls", root) + 1;
     at += swprintf(env + at, MAX_PATH + 16, L"windir=%ls", root) + 1;
@@ -224,7 +238,7 @@ static int finish(HANDLE child) {
 }
 
 // Runs `args` locked and gives what it returned, or -1.
-int pagehost_lock(const WCHAR *args, HANDLE out, HANDLE list) { return finish(start_locked(args, out, list, 0)); }
+int pagehost_lock(const WCHAR *args, HANDLE out, HANDLE list) { return finish(start_locked(args, out, list, 0, 0)); }
 
 // A new file that the user can change and locked processes can read.
 static HANDLE create_index(const WCHAR *path) {
@@ -289,15 +303,9 @@ int pagehost_share_lists(WCHAR *path, size_t room) {
     return share_file(path);
 }
 
-static ULONGLONG changed(const WCHAR *path) {
-    WIN32_FILE_ATTRIBUTE_DATA a;
-    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &a)) return 0;
-    return ((ULONGLONG)a.ftLastWriteTime.dwHighDateTime << 32) | a.ftLastWriteTime.dwLowDateTime;
-}
-
 // Reading all system fonts takes a page half a second, so an index of them is kept for all pages. A locked
 // process without a page makes it, and only this starter writes the file: a page can't change what others read.
-static void keep_index(void) {
+static void keep_index(int in_a_hurry) {
     WCHAR fonts[MAX_PATH + 8], path[MAX_PATH + 16], fresh[MAX_PATH + 16];
     const WCHAR *folder = index_folder();
     FILETIME now;
@@ -316,7 +324,7 @@ static void keep_index(void) {
     CreateDirectoryW(folder, NULL);
     HANDLE file = create_index(fresh);
     if (file == INVALID_HANDLE_VALUE) return; // another starter is at it
-    HANDLE maker = start_locked(L"index-fonts", file, NULL, BELOW_NORMAL_PRIORITY_CLASS);
+    HANDLE maker = start_locked(L"index-fonts", file, NULL, in_a_hurry ? 0 : BELOW_NORMAL_PRIORITY_CLASS, 0);
     int ok = finish(maker) == 0 && GetFileSize(file, NULL) > 0 && SetEndOfFile(file);
     CloseHandle(file);
     if (!ok || !MoveFileExW(fresh, path, MOVEFILE_REPLACE_EXISTING)) DeleteFileW(fresh);
@@ -331,12 +339,20 @@ int pagehost_run_locked(const unsigned char *out, size_t out_len, const unsigned
         return failed("the block list");
     WCHAR lists[MAX_PATH];
     pagehost_share_lists(lists, MAX_PATH);
-    HANDLE page = start_locked(arguments(), file, block, 0);
+    // A first page waits for the index that is made next to it, and doesn't read all fonts as well.
+    int first = *index_folder() && !has_index();
+    HANDLE page = start_locked(arguments(), file, block, 0, first);
     if (file) CloseHandle(file);
     // For a page with pipes, Windows' hidden console process would only take up memory.
     if (page && !out_len) FreeConsole();
-    if (page) keep_index();
+    if (page) keep_index(first);
     return finish(page);
+}
+
+// What the first page on a PC would otherwise wait for: the index, and Windows' check of a new program.
+int pagehost_prepare(void) {
+    keep_index(1);
+    return has_index() ? 0 : 1;
 }
 
 // Whether this process is in a container. A page is never opened without one.
