@@ -3,13 +3,7 @@ namespace web
 
 /// Whether the page is through with loading. Requests may still be open: many pages always keep one, and answers
 /// that come meanwhile wait until the page goes on.
-pub fn Page.at_rest(p: Page) -> bool { !(p.host.view.phase is .Requested | .Loading | .Interactive) && p.host.going().is_none() && !p.plays() }
-
-/// A player that runs, in any document of the page.
-pub fn Page.plays(p: Page) -> bool {
-    for x in p.host.html_api.media { if !x.paused && x.network != 0 { return true } }
-    false
-}
+pub fn Page.at_rest(p: Page) -> bool { !(p.host.view.phase is .Requested | .Loading | .Interactive) && p.host.going().is_none() }
 
 /// Drop glyphs, decoded pictures and the last scene. What is selected stays.
 pub fn Host.forget_drawn(mut h: Host) {

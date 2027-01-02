@@ -43,7 +43,7 @@ pub fn Rest.after(mut r: Rest, mut p: web.Page, op: u32, now: u64) -> bool needs
         return false
     }
     // A page that is still loading goes on. The window sees that in the answer and asks again later.
-    if !p.at_rest() { return false }
+    if !p.at_rest() || p.plays() { return false }
     give(mut p, true)
     r.asleep = true
     r.due = 0

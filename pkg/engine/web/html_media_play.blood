@@ -836,6 +836,16 @@ pub fn Page.media_takes(mut p: Page) -> Vec<u8> {
     put_studio(p.host, move s)
     out
 }
+/// Whether a player runs in any document of the page. Such a page doesn't sleep.
+pub fn Page.plays(mut p: Page) -> bool {
+    if !media_on(p.host) { return false }
+    let s = studio(mut p.host)
+    let any = false
+    for x in s.players { if !x.paused { any = true } }
+    put_studio(p.host, move s)
+    any
+}
+
 pub fn Page.media_speaks(mut p: Page) -> bool {
     if !media_on(p.host) { return false }
     let s = studio(mut p.host)
