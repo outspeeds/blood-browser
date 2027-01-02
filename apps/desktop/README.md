@@ -54,12 +54,15 @@ took over its process can still read what its tab has, and use a click to reach 
 With the network process that ends, in this order, and each step works by itself:
 
 1. **One site for one process.** A navigation to another site stops at the page's process, also in the middle of a
-   redirect. The page says "the person goes to X", the window starts a process for X, and the old picture stays
+   redirect. The network process follows the redirects itself and tells the window "this goes to X", not the page. The
+   window starts a process for X, and the old picture stays
    until the new one has something. The window then keeps the history, since back and forward change processes. A
    form sent to another site travels with its body, at most 64 MB. A spare process that is already running hides
    the start.
-2. **Requests through the pipe.** The network process knows the pipe's site and adds the cookies. It sends the page
-   no `Set-Cookie` and no `HttpOnly` cookie, and `document.cookie` becomes a question to it. Frames of other sites
+2. **Requests through the pipe.** The window names the site once, before the first address. The starter passes it on by
+   a pipe that the page has no end of, so a spare process can wait without a site. The network process loads nothing
+   before it, takes no second one, and adds the cookies. It sends the page
+   no `Set-Cookie` and no `HttpOnly` cookie, and `document.cookie` becomes a question to it, for the pipe's site only, also when it writes. Frames of other sites
    share the page's process, so their requests name the frame's origin. It can only be believed to be a frame
    of this page, so their cookies stay in the partition of the pipe's site.
 3. **The keeper moves in.** Cookies and storage files are then read and written beside the jar, one copy for all tabs,
