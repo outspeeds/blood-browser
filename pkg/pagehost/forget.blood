@@ -1,0 +1,195 @@
+/// Who may read and change what is kept, and how parts of it are forgotten.
+///
+/// A page's process can be taken over, so its word isn't enough. The window knows where the person sent each tab. It
+/// puts a line before a page's own text: `sites a.test b.test`. A page can't write there, because its text only
+/// begins after that line.
+namespace pagehost
+
+/// What of a page's news is for a tab that has the sites of the first line. Gives `share`.
+pub const SHARE: u32 = 107
+/// {"what","url","since"}: what goes is cookies, storage or both, of the site of `url` or of all when that is empty, and only
+/// what came since that Unix second when it isn't 0. Gives `forgot` {"ok"}, false when something couldn't be removed.
+pub const FORGET_SOME: u32 = 108
+
+@derive(std.Json)
+priv struct ForgetSome { what: str, url: str, since: i64 }
+
+/// When a cookie came. Those from before this was written down have none, and count as old.
+@derive(std.Json)
+pub struct Stamp { pub key: str, pub at: i64 }
+
+/// The window's line, if there is one, and the page's text.
+pub fn allowed(text: str) -> (Option<Vec<str>>, str) {
+    if !text.starts_with("sites ") { return (.None, net.own(text)) }
+    let end = text.find("\n") ?? text.len()
+    let sites: Vec<str> = []
+    let line = net.own(text[6..end])
+    for s in line.split(" ") { if !s.is_empty() { sites.push(net.own(s)) } }
+    (.Some(move sites), if end < text.len() { net.own(text[end + 1..]) } else { "" })
+}
+
+priv fn belongs(c: net.Cookie, sites: Vec<str>) -> bool {
+    if !c.partition.is_empty() { return sites.contains(web.kept_site(c.partition)) }
+    sites.contains(net.site_of(c.domain))
+}
+
+/// What of `all` is about these sites.
+pub fn only_for(sites: Vec<str>, all: web.Kept) -> web.Kept {
+    let out = web.Kept { site: "", cookies: [], shelves: [], changes: [] }
+    for c in all.cookies { if belongs(c, sites) { out.cookies.push(c.clone()) } }
+    for c in all.changes { if sites.contains(web.kept_site(c.origin)) { out.changes.push(c.clone()) } }
+    for x in all.databases { if sites.contains(web.kept_site(x.origin)) { out.databases.push(x.clone()) } }
+    move out
+}
+
+pub fn stamp_key(c: net.Cookie) -> str { "${c.name}\n${c.domain}\n${c.path}\n${c.partition}" }
+
+/// The times of all cookies there are now, after `old` became `all`.
+pub fn stamped(times: Vec<Stamp>, old: Vec<net.Cookie>, all: Vec<net.Cookie>, now: i64) -> Vec<Stamp> {
+    let known: Map<str, i64> = Map.new()
+    for c in old { known.insert(stamp_key(c), 0) }
+    for t in times { known.insert(t.key.clone(), t.at) }
+    let out: Vec<Stamp> = []
+    for c in all {
+        let key = stamp_key(c)
+        let at = known.lookup(key) ?? now
+        if at != 0 { out.push(Stamp { key: move key, at }) }
+    }
+    move out
+}
+
+/// The cookies that stay when those of `site`, or all, that came since `since` go.
+pub fn spared(all: Vec<net.Cookie>, times: Vec<Stamp>, site: str, since: i64) -> Vec<net.Cookie> {
+    let known: Map<str, i64> = Map.new()
+    for t in times { known.insert(t.key.clone(), t.at) }
+    let sites: Vec<str> = [net.own(site)]
+    let out: Vec<net.Cookie> = []
+    for c in all {
+        let here = site.is_empty() || belongs(c, sites)
+        let late = since == 0 || (known.lookup(stamp_key(c)) ?? 0) >= since
+        if !(here && late) { out.push(c.clone()) }
+    }
+    move out
+}
+
+priv fn times_file(k: Keeper) -> str { std.path.join(k.folder, "times") }
+/// Times of cookies that end with this window, and of the saved ones.
+pub fn split_times(times: Vec<Stamp>, session: Vec<net.Cookie>) -> (Vec<Stamp>, Vec<Stamp>) {
+    let ends: Map<str, i64> = Map.new()
+    for c in session { ends.insert(stamp_key(c), 1) }
+    let mine: Vec<Stamp> = []
+    let saved: Vec<Stamp> = []
+    for t in times { if ends.contains(t.key) { mine.push(t.clone()) } else { saved.push(t.clone()) } }
+    (move mine, move saved)
+}
+
+fn times_of(k: Keeper) -> Vec<Stamp> needs { std.sys.Fs, Keeping } {
+    let all = std.json.decode<Vec<Stamp>>(read_kept(times_file(k))) ?? []
+    for t in k.session_times { all.push(t.clone()) }
+    move all
+}
+
+fn Keeper.keep_times(mut k: Keeper, times: Vec<Stamp>, session: Vec<net.Cookie>) needs { std.sys.Fs, Keeping } {
+    let (mine, saved) = split_times(times, session)
+    k.session_times = move mine
+    let _ = write_kept(times_file(k), std.json.encode(saved))
+}
+
+/// Removes a file that changed since then. True when it is gone or didn't have to go.
+priv fn drop_since(path: str, since: i64) -> bool needs { std.sys.Fs } {
+    let there = try std.sys.Fs.stat(path)
+    let .Ok(s) = there else { return true }
+    if s.modified.ns / 1_000_000_000 < since { return true }
+    (try std.sys.Fs.remove(path)) is .Ok(_)
+}
+
+/// Files of sites that changed since then, or all. As elsewhere, a site's storage goes as a whole.
+priv fn clear_since(folder: str, since: i64) -> bool needs { std.sys.Fs } {
+    let list = try std.sys.Fs.list(folder)
+    let .Ok(all) = list else { return false }
+    let gone = true
+    for e in all { if !drop_since(std.path.join(folder, e.name), since) { gone = false } }
+    gone
+}
+
+/// False when something that had to go is still there.
+fn Keeper.forget_some(mut k: Keeper, text: str) -> bool needs { std.sys.Fs, Keeping } {
+    let f = std.json.decode<ForgetSome>(text) ?? return false
+    let site = if f.url.is_empty() { "" } else { web.kept_site(f.url) }
+    // An address without a site has nothing kept. It must not count as all of them.
+    if !f.url.is_empty() && site.is_empty() { return true }
+    if std.os.target() is .Windows { let _ = Keeping.enter() }
+    let gone = true
+    if f.what.contains("cookies") {
+        let times = times_of(k)
+        let left = spared(all_cookies(k), times, site, f.since)
+        let (stay, session) = sorted_out(left)
+        if write_kept(cookie_file(k), std.json.encode(stay)) { k.keep_times(stamped(times, left, left, 0), session) } else { gone = false }
+        k.session = move session
+    }
+    if f.what.contains("storage") {
+        if site.is_empty() {
+            if !clear_since(std.path.join(k.folder, "storage"), f.since) { gone = false }
+            if !clear_since(std.path.join(k.folder, "data"), f.since) { gone = false }
+        } else {
+            if !drop_since(shelf_file(k, site), f.since) { gone = false }
+            if !drop_since(data_file(k, site), f.since) { gone = false }
+        }
+    }
+    if std.os.target() is .Windows { let _ = Keeping.leave() }
+    gone
+}
+
+priv fn bit(name: str, domain: str) -> net.Cookie { net.Cookie { name: net.own(name), value: "1", domain: net.own(domain) } }
+
+priv fn names_in(left: Vec<net.Cookie>) -> str {
+    let out = ""
+    for c in left { out = "$out ${c.name}@${c.domain}" }
+    out
+}
+
+test "a page's text can't say which sites it may change" {
+    let (sites, body) = allowed("sites a.test b.test\nsites bank.test\n{}")
+    assert sites == .Some(["a.test", "b.test"]) && body == "sites bank.test\n{}"
+    let (none, same) = allowed("{\"site\":\"sites a\"}")
+    assert none.is_none() && same == "{\"site\":\"sites a\"}"
+    let (empty, rest) = allowed("sites \n{}")
+    assert empty is .Some(list) && list.is_empty() && rest == "{}"
+}
+
+test "a tab changes and hears of its own sites only" {
+    let inside = bit("p", "ads.test")
+    inside.partition = "https://a.test"
+    let outside = bit("q", "a.test")
+    outside.partition = "https://bank.test"
+    let all = web.Kept { site: "bank.test", cookies: [bit("a", "www.a.test"), bit("b", "bank.test"), inside, outside], shelves: [], changes: [
+        web.ShelfChange { origin: "https://bank.test", url: "", key: .Some("k"), value: .Some("v"), first: false }
+        web.ShelfChange { origin: "https://x.a.test", url: "", key: .Some("k"), value: .Some("v"), first: false }
+    ] }
+    let got = only_for(["a.test"], all)
+    let names: Vec<str> = []
+    for c in got.cookies { names.push(c.name.clone()) }
+    assert names == ["a", "p"] && got.site.is_empty() && got.changes.len() == 1 && got.changes[0].origin == "https://x.a.test"
+    assert only_for([], all).cookies.is_empty()
+}
+
+test "the last hour and one site can be forgotten" {
+    let old: Vec<net.Cookie> = [bit("before", "a.test")]
+    let all: Vec<net.Cookie> = [bit("before", "a.test"), bit("new", "a.test"), bit("new", "b.test")]
+    let times = stamped([], old, all, 5000)
+    // Nobody knows when the first one came, so it's old.
+    assert times.len() == 2 && times[0].at == 5000
+    // Setting it again doesn't make a cookie new.
+    assert stamped(times, all, all, 9000)[0].at == 5000
+    assert names_in(spared(all, times, "", 4000)) == " before@a.test"
+    assert names_in(spared(all, times, "", 6000)) == " before@a.test new@a.test new@b.test"
+    assert names_in(spared(all, times, "a.test", 0)) == " new@b.test"
+    assert names_in(spared(all, times, "a.test", 4000)) == " before@a.test new@b.test"
+    assert spared(all, times, "", 0).is_empty()
+}
+
+test "the times of session cookies stay with their window" {
+    let times = stamped([], [], [bit("s", "a.test"), bit("k", "a.test")], 7)
+    let (mine, saved) = split_times(times, [bit("s", "a.test")])
+    assert mine.len() == 1 && mine[0].key.starts_with("s\n") && saved.len() == 1 && saved[0].key.starts_with("k\n")
+}
