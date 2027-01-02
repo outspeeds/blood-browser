@@ -127,3 +127,11 @@ test "what measures a page can tell that it wasn't made ahead of time" {
     assert p.evaluate("'activationStart' in PerformanceNavigationTiming.prototype")? == "true"
     assert p.evaluate("performance.getEntriesByType('navigation').every(e => e.activationStart === 0 && e.toJSON().activationStart === 0)")? == "true"
 }
+
+test "an html element emptied through innerHTML still has a head and a body" {
+    let p = input_page("")?
+    defer p.close()
+    assert p.evaluate("var h=document.createElement('html'); h.innerHTML=''; h.outerHTML")? == "\"<html><head></head><body></body></html>\""
+    assert p.evaluate("var d=document.createElement('div'); d.innerHTML='<b></b>'; d.innerHTML=''; d.childNodes.length")? == "0"
+    assert p.evaluate("document.documentElement.innerHTML=''; document.body.childNodes.length")? == "0"
+}
