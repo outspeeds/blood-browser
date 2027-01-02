@@ -61,6 +61,20 @@ pub fn user_files_drop(mut rt: js.Runtime, n: base.NodeId, p: Pointer, move file
     true
 }
 
+/// A picture or files from the clipboard. Only the page can do something with them, in its `paste` event. False when
+/// it didn't.
+pub fn user_paste_files(mut rt: js.Runtime, move files: Vec<Upload>) -> bool {
+    activate(mut rt.host)
+    let bytes: u64 = 0
+    for u in files {
+        if u.data.len() > rt.heap_limit - bytes { return false }
+        bytes += u.data.len()
+    }
+    let (_, go) = clip_event(mut rt, "paste", "", move files)
+    rt.charge(bytes)
+    !go
+}
+
 priv fn takes_files(d: dom.Document, n: base.NodeId) -> bool {
     d.is_element(n, base.atom.INPUT) && input_type(d, n) == "file" && !control_disabled(d, n)
 }

@@ -6,6 +6,9 @@ namespace pagehost
 /// the page takes them, each time that changes.
 pub const DRAG: u32 = 76
 
+/// Pastes the files that came before with `FILE`, for picker 0: a picture on the clipboard is one, `image.png`.
+pub const PASTE_FILES: u32 = 77
+
 @derive(std.Json)
 priv struct Dragged { names: Vec<str> }
 
@@ -34,6 +37,15 @@ fn Daily.drag(mut d: Daily, mut p: web.Page, r: Request) {
     if r.amount == 2 { d.picks.retain { k => k.id != 0 }; return }
     if first || ok != d.picks[i].ok { d.say("drag", "{\"ok\":$ok}") }
     d.picks[i].ok = ok
+}
+
+fn Daily.paste_files(mut d: Daily, mut p: web.Page) {
+    let i = d.carried(p.top)
+    let files = std.mem.take(mut d.picks[i].files)
+    d.picks.retain { k => k.id != 0 }
+    if files.is_empty() || p.host.view.phase is .Empty { return }
+    let doc = key_doc(mut p)
+    if p.open_heap(doc) is .Some(h) { let _ = web.user_paste_files(mut p.runtimes[h.ix], move files); p.close_heap(h) }
 }
 
 /// Where the files of a drag are kept: a picker that no page asked for.

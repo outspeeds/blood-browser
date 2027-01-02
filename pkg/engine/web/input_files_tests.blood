@@ -44,3 +44,13 @@ test "a file field takes what is dropped on it, one file unless it has multiple"
     p.close_heap(h)
     assert p.evaluate("log")? == "\"a;a,b;\""
 }
+
+test "a picture on the clipboard reaches the page's paste event" {
+    let p = input_page("<textarea id=x></textarea>")?
+    defer p.close()
+    let _ = p.evaluate("var log='',x=document.querySelector('#x');x.onpaste=e=>{let d=e.clipboardData,f=d.items[0].getAsFile();log=[d.types.join(),d.files.length,f.name,f.type,f.size].join(' ');e.preventDefault()};x.focus()")?
+    let .Some(h) = p.open_heap(0) else { assert false; return }
+    assert user_paste_files(mut p.runtimes[h.ix], [Upload { name: "image.png", mime: "image/png", data: [1, 2] }])
+    p.close_heap(h)
+    assert p.evaluate("log")? == "\"Files 1 image.png image/png 2\""
+}
