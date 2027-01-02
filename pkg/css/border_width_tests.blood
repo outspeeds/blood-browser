@@ -26,3 +26,21 @@ test "fractional border lengths snap before intrinsic sizing, after unit convers
     assert computed_text(s,x,.None,"border-bottom-width") == "0px"
     assert computed_text(s,x,.None,"border-left-width") == "2px"
 }
+
+test "an automatic minimum is auto for items only, also through boxes that are not made" {
+    let d = dom.Document.new()
+    let row = d.create_element("div")
+    d.append(d.root,row)
+    let none = d.create_element("span")
+    d.append(row,none)
+    let item = d.create_element("p")
+    d.append(none,item)
+    let inner = d.create_element("p")
+    d.append(item,inner)
+    let e = Engine.new(Media {})
+    e.set_sheets([parse_sheet("div { display:flex } span { display:contents }","")])
+    let st = e.style_all(mut d)
+    assert computed_text(st,none,.None,"min-height") == "0px"
+    assert computed_text(st,item,.None,"min-height") == "auto"
+    assert computed_text(st,inner,.None,"min-height") == "0px"
+}
