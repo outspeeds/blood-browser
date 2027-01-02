@@ -11,6 +11,8 @@ pub fn FontDb.instance(mut db: FontDb, id: FaceId, settings: Vec<(str, f32)>) ->
 pub fn FontDb.css_instance(mut db: FontDb, id: FaceId, size: f32, settings: Vec<(str, f32)>) -> FaceId {
     if id.ix >= db.faces.len() { return NO_FACE }
     if db.info(id).axes.is_empty() { return id }
+    // Chrome varies the page's own fonts only, not the installed ones.
+    if db.as_windows() && db.faces[id.ix].rule.is_none() { return id }
     if settings.is_empty() {
         let optical = false
         for a in db.info(id).axes { if a.tag == 0x6F70737A { optical = true; break } }

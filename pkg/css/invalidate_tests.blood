@@ -586,3 +586,200 @@ test "a checkbox made indeterminate is styled as that and not as checked" {
     e.restyle(mut d,mut st)
     assert computed_text(st,next,.None,"width") == "2px"
 }
+
+test "a class that no question about the class attribute is about restyles its own element only" {
+    let d = dom.Document.new()
+    let x = d.create_element("main")
+    d.append(d.root,x)
+    let a = d.create_element("section")
+    d.set_attr(a,base.atom.CLASS,"zone")
+    d.append(x,a)
+    let b = d.create_element("aside")
+    d.append(x,b)
+    let first = d.create_element("p")
+    d.append(a,first)
+    for _i in 0..200 { let p = d.create_element("p"); d.append(a,p); let q = d.create_element("p"); d.append(b,q) }
+    let e = Engine.new(Media {})
+    e.explaining = true
+    e.set_sheets([parse_sheet("""
+    [class*="dark"] p { color:red }
+    [class^="wide"] + aside { width:70px }
+    main:has([class$="_open"]) p { height:9px }
+    [data-kind="big"] p { margin-left:4px }
+    [type="x"] p { padding-left:6px }
+    main:has([style*="display: none"]) p { min-width:3px }
+    input:checked + p { top:1px }
+    ""","")])
+    let st = e.style_all(mut d)
+    d.log_mutations = true
+    let _ = e.explain(mut st)
+    let kind = d.atoms.intern("data-kind")
+    d.set_attr(a,base.atom.CLASS,"zone zone-1-observer")
+    d.set_attr(a,kind,"small")
+    d.set_attr(a,base.atom.STYLE,"top:3px")
+    e.restyle(mut d,mut st)
+    let (_,tally) = e.explain(mut st)
+    let sum:u64 = 0
+    for n in tally { sum += n }
+    assert sum < 4
+    d.changes.clear()
+    d.set_attr(a,base.atom.CLASS,"zone is-dark")
+    e.restyle(mut d,mut st)
+    assert computed_text(st,first,.None,"color") == "rgb(255, 0, 0)"
+    d.changes.clear()
+    d.set_attr(a,base.atom.CLASS,"wide")
+    e.restyle(mut d,mut st)
+    assert computed_text(st,first,.None,"color") == "rgb(0, 0, 0)"
+    assert computed_text(st,b,.None,"width") == "70px"
+    d.changes.clear()
+    d.set_attr(a,base.atom.CLASS,"menu_open")
+    e.restyle(mut d,mut st)
+    assert computed_text(st,b,.None,"width") == "auto"
+    assert computed_text(st,first,.None,"height") == "9px"
+    d.changes.clear()
+    d.set_attr(a,kind,"big")
+    d.set_attr(a,base.atom.TYPE,"x")
+    e.restyle(mut d,mut st)
+    assert computed_text(st,first,.None,"margin-left") == "4px"
+    assert computed_text(st,first,.None,"padding-left") == "6px"
+    d.changes.clear()
+    d.set_attr(a,kind,"small")
+    e.restyle(mut d,mut st)
+    assert computed_text(st,first,.None,"margin-left") == "0px"
+    d.changes.clear()
+    d.set_attr(b,base.atom.STYLE,"display: none")
+    e.restyle(mut d,mut st)
+    assert computed_text(st,first,.None,"min-width") == "3px"
+    d.changes.clear()
+    d.set_attr(b,base.atom.STYLE,"top:0")
+    e.restyle(mut d,mut st)
+    assert computed_text(st,first,.None,"min-width") != "3px"
+}
+
+test "a child that comes or goes at the end concerns only those who look there" {
+    let d = dom.Document.new()
+    let x = d.create_element("main")
+    d.append(d.root,x)
+    let rows:Vec<base.NodeId> = []
+    for _i in 0..20 {
+        let a = d.create_element("section")
+        d.append(x,a)
+        for _j in 0..20 { let p = d.create_element("p"); d.append(a,p) }
+        rows.push(a)
+    }
+    let e = Engine.new(Media {})
+    e.explaining = true
+    e.set_sheets([parse_sheet("""
+    section:first-child p { color:red }
+    section + section p { top:1px }
+    section ~ .late p { left:2px }
+    section:last-child { width:30px }
+    section:nth-last-child(2) { height:5px }
+    p:empty { min-width:6px }
+    ""","")])
+    let st = e.style_all(mut d)
+    d.log_mutations = true
+    let _ = e.explain(mut st)
+    let last = rows[19]
+    assert computed_text(st,last,.None,"width") == "30px"
+    let new = d.create_element("section")
+    d.set_attr(new,base.atom.CLASS,"late")
+    let inner = d.create_element("p")
+    d.append(new,inner)
+    d.append(x,new)
+    e.restyle(mut d,mut st)
+    let (_,tally) = e.explain(mut st)
+    let sum:u64 = 0
+    for n in tally { sum += n }
+    assert sum < 30
+    assert computed_text(st,last,.None,"width") == "auto"
+    assert computed_text(st,last,.None,"height") == "5px"
+    assert computed_text(st,rows[18],.None,"height") == "auto"
+    assert computed_text(st,new,.None,"width") == "30px"
+    assert computed_text(st,inner,.None,"top") == "1px"
+    assert computed_text(st,inner,.None,"left") == "2px"
+    d.changes.clear()
+    d.remove(new)
+    e.restyle(mut d,mut st)
+    assert computed_text(st,last,.None,"width") == "30px"
+    assert computed_text(st,rows[18],.None,"height") == "5px"
+    // At the front everybody can come out different.
+    d.changes.clear()
+    let first = d.create_element("section")
+    d.insert(x,first,rows[0])
+    e.restyle(mut d,mut st)
+    let p = d.at(rows[0]).first
+    assert computed_text(st,p,.None,"color") == "rgb(0, 0, 0)"
+    assert computed_text(st,p,.None,"top") == "1px"
+}
+
+test "a child at the end reaches those that a :has() speaks for" {
+    for (sheet,hit) in [(".list:has(.done) .title { color:red }","done"),(".title:has(~ .done) { color:red }","done")] {
+        let d = dom.Document.new()
+        let x = d.create_element("main")
+        d.append(d.root,x)
+        let list = d.create_element("div")
+        d.set_attr(list,base.atom.CLASS,"list")
+        d.append(x,list)
+        let title = d.create_element("p")
+        d.set_attr(title,base.atom.CLASS,"title")
+        d.append(list,title)
+        let e = Engine.new(Media {})
+        e.set_sheets([parse_sheet(sheet,"")])
+        let st = e.style_all(mut d)
+        d.log_mutations = true
+        let new = d.create_element("i")
+        d.set_attr(new,base.atom.CLASS,hit)
+        d.append(list,new)
+        e.restyle(mut d,mut st)
+        assert computed_text(st,title,.None,"color") == "rgb(255, 0, 0)"
+        d.changes.clear()
+        d.remove(new)
+        e.restyle(mut d,mut st)
+        assert computed_text(st,title,.None,"color") == "rgb(0, 0, 0)"
+    }
+}
+
+test "text that changes restyles nobody unless its element was or gets empty" {
+    let d = dom.Document.new()
+    let x = d.create_element("main")
+    d.append(d.root,x)
+    let a = d.create_element("p")
+    d.append(x,a)
+    let b = d.create_element("i")
+    d.append(x,b)
+    let t = d.create_text("one")
+    d.append(a,t)
+    for _i in 0..50 { let p = d.create_element("b"); d.append(x,p) }
+    let e = Engine.new(Media {})
+    e.explaining = true
+    e.set_sheets([parse_sheet("p:empty + i { width:9px } main:has(p:empty) i { height:4px } b:last-child { top:1px } b:first-child i { top:1px }","")])
+    let st = e.style_all(mut d)
+    d.log_mutations = true
+    let _ = e.explain(mut st)
+    d.set_text(t,"two")
+    e.restyle(mut d,mut st)
+    d.changes.clear()
+    let u = d.create_text("three")
+    d.append(a,u)
+    d.remove(t)
+    e.restyle(mut d,mut st)
+    let (_,tally) = e.explain(mut st)
+    for n in tally { assert n == 0 }
+    assert st.version == d.version
+    assert computed_text(st,b,.None,"width") == "auto"
+    d.changes.clear()
+    d.set_text(u,"")
+    e.restyle(mut d,mut st)
+    assert computed_text(st,b,.None,"width") == "9px"
+    assert computed_text(st,b,.None,"height") == "4px"
+    d.changes.clear()
+    d.append(a,t)
+    e.restyle(mut d,mut st)
+    assert computed_text(st,b,.None,"width") == "auto"
+    assert computed_text(st,b,.None,"height") == "auto"
+    d.changes.clear()
+    d.remove(t)
+    e.restyle(mut d,mut st)
+    assert computed_text(st,b,.None,"width") == "9px"
+}

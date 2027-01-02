@@ -449,8 +449,9 @@ priv fn right_at(d: dom.Document, n: base.NodeId, s: Selector, ix: u64, scope: b
     }
     if c.ns != "*" && !((c.ns == "svg" && el.ns is .Svg) || (c.ns == "html" && el.ns is .Html) || (c.ns == "" && el.ns is .None) || (c.ns == "math" && el.ns is .MathMl)) { return false }
     if !indexed && c.id != "" && !selector_name(d, d.atoms.text(el.id), c.id) { return false }
-    let first:u64 = if indexed && c.id == "" && !c.classes.is_empty() { 1 } else { 0 }
-    for i in first..c.classes.len() {
+    // `key_class` is the one that is proven.
+    let known:u64 = if indexed && c.id == "" && !c.classes.is_empty() { 1 } else { 0 }
+    for i in 0..c.classes.len() - known {
         let cl = c.classes[i]
         // Most ancestor probes see zero or one class. For these a direct
         // comparison is cheaper than probing the document's atom map.
@@ -550,7 +551,7 @@ priv fn ending(d:dom.Document, s:Selector, ix:u64, mut out:Vec<Ending>) -> bool 
     let e = Ending { ix }
     if !(d.quirks is .Yes) {
         if c.id != "" { e.kind = 1; e.name = d.atoms.find(c.id) ?? return false }
-        else if !c.classes.is_empty() { e.kind = 2; e.name = d.atoms.find(c.classes[0]) ?? return false }
+        else if !c.classes.is_empty() { e.kind = 2; e.name = d.atoms.find(key_class(c)) ?? return false }
     }
     if e.kind == 0 && !c.attrs.is_empty() {
         e.kind = 3

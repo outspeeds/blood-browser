@@ -383,7 +383,7 @@ priv fn index_prefix(d: [u8], gap: IndexGap) -> bool {
         for i in 0..n {
             let r = at + 12 + i * 16
             match rd32(d, r) {
-                0x68656164 | 0x68686561 | 0x6D617870 | 0x6E616D65 | 0x636D6170 | 0x4F532F32 | 0x706F7374 | 0x66766172 => {
+                0x68656164 | 0x68686561 | 0x6D617870 | 0x6E616D65 | 0x636D6170 | 0x4F532F32 | 0x706F7374 | 0x66766172 | 0x53544154 => {
                     let size = off32(d, r + 12)
                     let .Some(pos) = gap.offset(off32(d, r + 8), size) else { return false }
                     if pos + size > d.len() { return false }

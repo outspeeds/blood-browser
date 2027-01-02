@@ -5,6 +5,10 @@ priv fn bit(name: str) -> u64 {
     1u64 << (h & 63)
 }
 
+/// The class that a compound is filed under, of one that has some. The last says most: sheets made by tools begin
+/// thousands of rules with a class that every element has, as in `.dir.atm_9s_1txwivl`.
+priv fn key_class(c: Compound) -> view str { c.classes[c.classes.len() - 1] }
+
 /// A necessary subject name from each branch. An unconstrained branch
 /// disables rejection for the whole list. Never invert an approximate
 /// match for :not(), or assume anything about :has() descendants.
@@ -16,7 +20,7 @@ priv fn subject_mask(c: Compound) -> u64 {
         for s in t.sub.items {
             let item = s.parts[s.parts.len() - 1]
             let m = if item.id != "" { bit(item.id) }
-                else if !item.classes.is_empty() { bit(item.classes[0]) }
+                else if !item.classes.is_empty() { bit(key_class(item)) }
                 else if item.tag != "" { bit(item.tag) }
                 else { subject_mask(item) }
             if m == 0 { mask = 0; break }
@@ -560,6 +564,7 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
             for cl in el.classes {
                 if selector_bucket(e.index.classes, doc.atoms.text(cl), e.quirks) is .Some(rs) { collect(e, doc, n, rs.view_of(), tree, masks[level], subject, ordinal, st, mut hits, mut left, mut work) }
             }
+            collect_trees(e, doc, n, tree, masks[level], subject, ordinal, st, mut hits, mut left, mut work)
             }
             // Equal img attributes can have different source hints.
             let share = !(el.name == base.atom.IMG && doc.is_element(el.parent,base.atom.PICTURE))
@@ -953,7 +958,8 @@ pub fn Engine.restyle(mut e: Engine, mut doc: dom.Document, mut styles: Styles) 
     // The prints don't say in which order the sheets are, and one that comes back can have another place.
     // Rules kept for animations go by the number of their sheet, which may be another one now.
     if from_sheets { styles.made.clear(); styles.made_whole.clear(); styles.base_prints.clear(); styles.hits_of.clear() }
-    let known = logged || (inline && !from_sheets)
+    // Without the log nobody knows what `[style*=x]` said before.
+    let known = logged || (inline && !from_sheets && !e.asked.contains(hash_lower("style")))
     let plan = if !known {
         // Something changed and nobody wrote down what.
         let whole = Plan { all:true,everywhere:true,why:W_UNLOGGED }
