@@ -91,7 +91,10 @@ pub fn File.give(mut f: File, from: u64, bytes: [u8], size: u64) {
 }
 
 fn File.give_webm(mut f: File, from: u64, bytes: [u8]) {
-    if from != f.at { return }
+    // A server that can't send parts sends everything.
+    if from > f.at || f.at - from >= bytes.len() && !bytes.is_empty() { return }
+    let bytes = bytes[f.at - from..]
+    f.live.once = true
     std.mem.swap(mut f.lanes, mut f.live.lanes)
     f.live.append(bytes)
     std.mem.swap(mut f.lanes, mut f.live.lanes)

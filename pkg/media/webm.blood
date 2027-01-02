@@ -105,7 +105,8 @@ fn Stream.append_webm(mut s: Stream, bytes: [u8]) {
                 if y.id == 0x2ad7b1 { s.webm.tick = std.num.max(1, std.num.min(be(s.held, y.from, y.to - y.from), 1_000_000_000)) }
                 if y.id == 0x4489 { s.webm.length = real(s.held, y.from, y.to) }
             }
-            0x1654ae6b => s.begin_webm(x)
+            // Whoever plays a file counts on its lanes staying.
+            0x1654ae6b => if !(s.once && s.known) { s.begin_webm(x) }
             0xe7 => { s.webm.time = std.num.min(be(s.held, x.from, x.to - x.from), 1_000_000_000_000).to_i64(); s.webm.anew = true }
             0xa3 => s.block(x, .None, 0)
             0xa0 => {
@@ -267,8 +268,10 @@ fn Stream.add_block(mut s: Stream, i: u64, when: i64, length: u32, key: bool, c:
     let pts = when + s.offset
     // The one before lasted until now, if nothing else said so.
     let n = s.lanes[i].units.len()
-    let gone = pts - s.webm.last[i]
-    if n > 0 && s.lanes[i].track.codec.is_picture() && s.lanes[i].units[n - 1].pts == s.webm.last[i] && gone > 0 && gone < 1_000_000 { s.lanes[i].units[n - 1].length = gone.to_u32() }
+    if n > 0 && s.lanes[i].track.codec.is_picture() && s.lanes[i].units[n - 1].pts == s.webm.last[i] {
+        let gone = pts - s.webm.last[i]
+        if gone > 0 && gone < 1_000_000 { s.lanes[i].units[n - 1].length = gone.to_u32() }
+    }
     if pts < s.from || pts + length.to_i64() > s.until { s.lanes[i].cut = true; return }
     if s.lanes[i].cut && !key { return }
     s.lanes[i].cut = false

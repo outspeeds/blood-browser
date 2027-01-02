@@ -25,6 +25,8 @@ pub struct Stream {
     /// The first bytes were WebM's.
     is_webm: bool = false
     webm: Webm = Webm {}
+    /// It is one file, whose tracks are named once.
+    once: bool = false
     /// What the last moof box lists, by place in `held`, how many of those were taken, and where that box ends. 0: no
     /// moof waits for its samples.
     priv plan: Vec<Spot> = []
@@ -50,6 +52,12 @@ pub fn Stream.append(mut s: Stream, bytes: [u8]) {
         let first = s.held.clone()
         first.push_bytes(bytes[..std.num.min(bytes.len(), 4)])
         s.is_webm = starts_webm(first)
+        if s.is_webm {
+            // What another kind of file said before doesn't count for this one.
+            s.known = false
+            s.ids.clear()
+            s.plan.clear()
+        }
     }
     if s.is_webm { s.append_webm(bytes); return }
     let b = bytes

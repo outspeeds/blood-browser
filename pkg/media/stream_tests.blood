@@ -66,3 +66,91 @@ test "a box between moof and mdat that comes in parts is passed over" {
     for k in 0..b.len() { s.append(b[k..k + 1]) }
     assert !s.broken && s.lanes[0].units.len() == 4 && s.lanes[0].units[3].data == whole.lanes[0].units[3].data
 }
+
+priv fn element(id: [u8], body: [u8]) -> Vec<u8> {
+    let b = id.to_vec()
+    // A length of eight bytes.
+    b.push(1)
+    for k in 0..7u64 { b.push((body.len() >> (8 * (6 - k)) & 255).to_u8()) }
+    b.push_bytes(body)
+    b
+}
+
+priv fn webm_track(number: u8, kind: u8, codec: str, extra: [u8]) -> Vec<u8> {
+    let b = element([0xd7], [number])
+    b.push_bytes(element([0x83], [kind]))
+    b.push_bytes(element([0x86], codec))
+    b.push_bytes(extra)
+    element([0xae], b)
+}
+
+/// Pictures every 40 ms and sound every 20 ms in two clusters of 200 ms. With `both` off, only the picture's track.
+priv fn webm_head(both: bool) -> Vec<u8> {
+    let size = element([0xb0], [1, 64])
+    size.push_bytes(element([0xba], [180]))
+    let all = webm_track(1, 1, "V_VP9", element([0xe0], size))
+    if both { all.push_bytes(webm_track(2, 2, "A_OPUS", element([0xe1], element([0x9f], [2])))) }
+    let b = element([0x1a, 0x45, 0xdf, 0xa3], element([0x42, 0x82], "webm"))
+    b.push_bytes([0x18u8, 0x53, 0x80, 0x67, 1, 255, 255, 255, 255, 255, 255, 255])
+    b.push_bytes(element([0x15, 0x49, 0xa9, 0x66], element([0x44, 0x89], [0x43, 0xc8, 0, 0])))
+    b.push_bytes(element([0x16, 0x54, 0xae, 0x6b], all))
+    b
+}
+
+priv fn webm_clusters() -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in 0..2u64 {
+        let b = element([0xe7], [(c * 200).to_u8()])
+        for k in 0..10u64 {
+            if k % 2 == 0 { b.push_bytes(element([0xa3], [0x81, 0, (k * 20).to_u8(), if k == 0 { 128 } else { 0 }, 9, k.to_u8()])) }
+            b.push_bytes(element([0xa3], [0x82, 0, (k * 20).to_u8(), 128, 0xfc, 7]))
+        }
+        out.push_bytes(element([0x1f, 0x43, 0xb6, 0x75], b))
+    }
+    out
+}
+
+test "WebM in pieces of any size gives its samples" {
+    let file = webm_head(true)
+    file.push_bytes(webm_clusters())
+    for step in [1_000_000u64, 97, 1] {
+        let s = Stream.new()
+        let at: u64 = 0
+        while at < file.len() { let to = std.num.min(at + step, file.len()); s.append(file[at..to]); at = to }
+        assert !s.broken && s.known && s.length == 400_000 && s.lanes.len() == 2
+        assert s.lanes[0].track.codec is .Vp9 && s.lanes[0].track.w == 320 && s.lanes[0].track.h == 180 && s.lanes[0].units.len() == 10
+        assert s.lanes[0].units[5].pts == 200_000 && s.lanes[0].units[5].key && !s.lanes[0].units[6].key && s.lanes[0].units[6].data == [9u8, 2] && s.lanes[0].units[3].length == 40_000
+        assert s.lanes[1].units.len() == 20 && s.lanes[1].units[19].pts == 380_000 && s.lanes[1].ranges() == [(0, 400_000)]
+    }
+}
+
+test "a WebM file is read, jumped in and read from a server that sends everything" {
+    let file = webm_head(true)
+    file.push_bytes(webm_clusters())
+    let f = File.new()
+    f.give(0, file, file.len())
+    assert f.stage is .Ready && f.length == 400_000 && f.lanes[0].done && f.lanes[1].units.len() == 20 && f.wants(10_000_000) is .None
+    let g = File.new()
+    let first = file.len() - 300
+    g.give(0, file[..first], file.len())
+    assert g.stage is .Ready && g.wants(10_000_000) == .Some((first, file.len() - 1))
+    g.give(0, file, file.len())
+    assert g.lanes[0].done && g.lanes[0].units.len() == 10 && g.lanes[1].units.len() == 20
+    // Tracks named again don't change what is played.
+    let h = File.new()
+    let again = webm_head(false)
+    again.push_bytes(webm_head(true))
+    again.push_bytes(webm_clusters())
+    h.give(0, again, again.len())
+    assert h.lanes.len() == 1
+}
+
+test "a WebM start after an MP4 doesn't use the old one's tracks" {
+    let s = Stream.new()
+    s.append(fragments())
+    let b = element([0x1a, 0x45, 0xdf, 0xa3], element([0x42, 0x82], "webm"))
+    b.push_bytes(element([0xa3], [0x81, 0, 0, 128, 1, 2]))
+    b.push_bytes(element([0xa3], [0x82, 0, 0, 128, 1, 2]))
+    s.append(b)
+    assert !s.known || s.broken
+}
