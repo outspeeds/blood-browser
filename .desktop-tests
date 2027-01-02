@@ -27,3 +27,6 @@ pkg/engine/web/webapi_tests.blood
 pkg/engine/web/settle_tests.blood
 pkg/engine/web/csp_nonce_tests.blood
 pkg/paint/decoded.blood
+pkg/engine/web/css_sheets_perf_tests.blood
+pkg/engine/web/sheet_sync_tests.blood
+pkg/engine/web/shield_tests.blood

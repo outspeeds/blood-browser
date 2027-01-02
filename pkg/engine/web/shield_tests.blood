@@ -1,0 +1,31 @@
+namespace web
+
+test "ads in shadow trees are hidden, whether the tree or the rule comes first" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, """
+        <!doctype html><style>.ad-box, .page { display: block } .page { height: 9px }</style>
+        <div id=light class=ad-box></div><div id=host></div><div id=later></div>
+    """)
+    rt.host.doc.log_mutations = true
+    let first = ".old-ad{display:none!important}"
+    hide(mut rt.host, std.bytes.of_str(first))
+    // Drawn before its rule is known.
+    assert run(mut rt, """
+        var shadow = host.attachShadow({ mode: 'open' });
+        shadow.innerHTML = '<div id=ad class=ad-box></div><p id=text class=page>text</p><div id=old class=old-ad></div><div id=deep></div>';
+        var nested = shadow.getElementById('deep').attachShadow({ mode: 'open' });
+        nested.innerHTML = '<div id=ad class=ad-box></div>';
+        var show = (root, id) => getComputedStyle(root.getElementById(id)).display;
+        [show(shadow, 'ad'), show(shadow, 'text'), show(shadow, 'old'), show(nested, 'ad')].join()
+    """) == "block,block,none,block"
+    let all = "$first.ad-box,#no-such{display:none!important}"
+    hide_more(mut rt.host, std.bytes.of_str(all), first.len())
+    assert run(mut rt, "[show(shadow, 'ad'), show(shadow, 'text'), show(nested, 'ad'), show(document, 'light')].join()") == "none,block,none,none"
+    // A tree that comes after the rule, and the page's own rules still stay outside.
+    assert run(mut rt, """
+        var late = later.attachShadow({ mode: 'open' });
+        late.innerHTML = '<div id=ad class=ad-box></div><p id=text class=page></p>';
+        [show(late, 'ad'), show(late, 'text'), getComputedStyle(late.getElementById('text')).height].join()
+    """) == "none,block,0px"
+}
