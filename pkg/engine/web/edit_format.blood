@@ -62,7 +62,7 @@ priv fn format_edit(mut rt: js.Runtime, top: base.NodeId, name: str, value: str)
         } else {
             let plain: Vec<base.NodeId> = []
             for t in texts { if !look.attr.is_empty() || !shows_look(mut rt, t, name) { plain.push(t) } }
-            if look.attr.is_empty() || name == "createlink" { plain = widened(rt.host.doc, top, plain) }
+            if look.attr.is_empty() || name == "createlink" { plain = widened_texts(rt.host.doc, top, plain) }
             wrap_all(mut rt, top, plain, look)
         }
     }
@@ -205,7 +205,7 @@ priv fn unwrap_node(mut rt: js.Runtime, n: base.NodeId) {
 }
 
 /// For text that is all there is in some formatting, that formatting: `<b>` goes around an `<i>`, not into it.
-priv fn widened(d: dom.Document, top: base.NodeId, texts: Vec<base.NodeId>) -> Vec<base.NodeId> {
+priv fn widened_texts(d: dom.Document, top: base.NodeId, texts: Vec<base.NodeId>) -> Vec<base.NodeId> {
     let out: Vec<base.NodeId> = []
     for t in texts {
         let at = t
@@ -355,16 +355,16 @@ priv fn pour(mut rt: js.Runtime, from: base.NodeId, to: base.NodeId) {
 }
 
 /// The item around `n`, if its list is in `top` too.
-priv fn item_of(d: dom.Document, top: base.NodeId, n: base.NodeId) -> base.NodeId {
+priv fn list_item_of(d: dom.Document, top: base.NodeId, n: base.NodeId) -> base.NodeId {
     let li = tagged(d, top, n, ["li"])
     if li.is_some() && d.at(li).parent != top && html_tag(d, d.at(li).parent) is "ul" | "ol" { li } else { base.NO_NODE }
 }
 
 priv fn list_lines(mut rt: js.Runtime, top: base.NodeId, lines: Vec<base.NodeId>, tag: str) fails { js.Throw } {
-    let same = lines.all({ n => let li = item_of(rt.host.doc, top, n); li.is_some() && html_tag(rt.host.doc, rt.host.doc.at(li).parent) == tag })
+    let same = lines.all({ n => let li = list_item_of(rt.host.doc, top, n); li.is_some() && html_tag(rt.host.doc, rt.host.doc.at(li).parent) == tag })
     if same { for n in lines { let _ = outdent_line(mut rt, top, n)? }; return }
     for n in lines {
-        let li = item_of(rt.host.doc, top, n)
+        let li = list_item_of(rt.host.doc, top, n)
         if li.is_some() {
             let list = rt.host.doc.at(li).parent
             if html_tag(rt.host.doc, list) == tag { continue }
@@ -388,7 +388,7 @@ priv fn list_lines(mut rt: js.Runtime, top: base.NodeId, lines: Vec<base.NodeId>
 }
 
 priv fn indent_line(mut rt: js.Runtime, top: base.NodeId, n: base.NodeId) {
-    let li = item_of(rt.host.doc, top, n)
+    let li = list_item_of(rt.host.doc, top, n)
     let what = if li.is_some() { li } else { n }
     let up = rt.host.doc.at(what).parent
     let before = rt.host.doc.at(what).prev
@@ -413,7 +413,7 @@ priv fn outdent_line(mut rt: js.Runtime, top: base.NodeId, n: base.NodeId) -> bo
         unwrap_node(mut rt, holder)
         return true
     }
-    if item_of(rt.host.doc, top, n) != holder { return false }
+    if list_item_of(rt.host.doc, top, n) != holder { return false }
     let list = rt.host.doc.at(holder).parent
     cut_apart(mut rt, list, holder)?
     unwrap_node(mut rt, list)
