@@ -142,7 +142,7 @@ priv fn peer_enter(mut rt: js.Runtime, target: u32) -> ReturnTo fails { js.Throw
     let own = std.mem.replace(mut rt.depth, depth + CROSSING)
     rt.no_gc += 1
     if fresh { initialize_realm(mut rt) }
-    let host_deadline = rt.host.deadline
+    let host_deadline = asked_until(rt.host)
     let deadline = if caller_deadline == 0 { host_deadline } else if host_deadline == 0 { caller_deadline } else { std.num.min(caller_deadline, host_deadline) }
     rt.set_deadline(deadline)
     ReturnTo { doc, pos, depth: own, nav_from }

@@ -72,3 +72,24 @@ test "a script for every document runs before the page's own" {
     let _ = p.set_content("<script>var late = early</script>", "https://events.test/")
     assert p.evaluate("late")? == "\"undefined\""
 }
+
+test "a person's page may call into a frame after its turn of the loop is over" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { visuals: false, scripts: true, settle_ms: 0 })
+    defer p.close()
+    let _ = p.set_content("""
+        <!doctype html><iframe></iframe><script>
+        var got = "nothing"
+        setTimeout(() => {
+            const count = document.querySelector("iframe").contentWindow.Function("var n=0; for (var i=0; i<300000; i++) n++; return n")
+            for (const t = Date.now(); Date.now() - t < 80;);
+            try { got = count() } catch (e) { got = String(e) }
+        }, 1)</script>
+    """, "https://events.test/")
+    for _ in 0..40 {
+        let until = deadline_in(20)
+        p.host.deadline = until
+        while now() < until { let _ = p.pump(until) }
+    }
+    p.host.deadline = deadline_in(5000)
+    assert p.evaluate("got")? == "300000"
+}

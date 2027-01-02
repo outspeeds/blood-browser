@@ -21,7 +21,7 @@ priv fn ua_bool(rt: js.Runtime, key: str) -> bool {
 }
 
 pub fn NavigatorUAData_mobile(rt: js.Runtime) -> bool { ua_bool(rt,"mobile") }
-pub fn NavigatorUAData_platform(rt: js.Runtime) -> str { ua_text(rt,"platform","Linux") }
+pub fn NavigatorUAData_platform(rt: js.Runtime) -> str { ua_text(rt,"platform",net.SYSTEM_NAME) }
 
 priv fn ua_brands(mut rt: js.Runtime, key: str, version: str) -> js.Value {
     let list: Vec<js.Value> = []
