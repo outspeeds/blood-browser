@@ -1,0 +1,2 @@
+/// What makes pages good to read: an article alone in the person's own look, and dark colours for sites that have none.
+Package { name: "reading", caps: [], deps: [Dep { name: "base" }, Dep { name: "dom" }], test_deps: [Dep { name: "html" }] }

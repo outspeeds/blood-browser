@@ -1,0 +1,187 @@
+/// Colours of style sheets, and what they become on a dark page.
+namespace reading
+
+/// Red, green and blue from 0 to 1, and how opaque.
+@derive(Copy)
+pub struct Colour { pub r: f64, pub g: f64, pub b: f64, pub a: f64 = 1.0 }
+
+/// What a colour is for. Each use has its own range of brightness, so that any text stays readable on any background.
+@derive(Copy, Eq)
+pub enum Use { Back, Text, Line }
+
+/// No background is brighter than this, and no text darker than `TEXT_LEAST`: 4.5 to 1 between any two.
+priv const BACK_MOST: f64 = 0.06
+priv const TEXT_LEAST: f64 = 0.445
+
+priv const NAMES: [(str, u32); 48] = [
+    ("white", 0xffffff), ("black", 0), ("red", 0xff0000), ("green", 0x008000), ("blue", 0x0000ff), ("yellow", 0xffff00)
+    ("gray", 0x808080), ("grey", 0x808080), ("silver", 0xc0c0c0), ("maroon", 0x800000), ("navy", 0x000080), ("teal", 0x008080)
+    ("olive", 0x808000), ("purple", 0x800080), ("orange", 0xffa500), ("lime", 0x00ff00), ("aqua", 0x00ffff), ("cyan", 0x00ffff)
+    ("fuchsia", 0xff00ff), ("magenta", 0xff00ff), ("whitesmoke", 0xf5f5f5), ("snow", 0xfffafa), ("ivory", 0xfffff0), ("beige", 0xf5f5dc)
+    ("lightgray", 0xd3d3d3), ("lightgrey", 0xd3d3d3), ("darkgray", 0xa9a9a9), ("darkgrey", 0xa9a9a9), ("dimgray", 0x696969), ("dimgrey", 0x696969)
+    ("gainsboro", 0xdcdcdc), ("ghostwhite", 0xf8f8ff), ("aliceblue", 0xf0f8ff), ("azure", 0xf0ffff), ("linen", 0xfaf0e6), ("lavender", 0xe6e6fa)
+    ("lightblue", 0xadd8e6), ("lightyellow", 0xffffe0), ("pink", 0xffc0cb), ("tomato", 0xff6347), ("gold", 0xffd700), ("crimson", 0xdc143c)
+    ("darkblue", 0x00008b), ("darkred", 0x8b0000), ("darkgreen", 0x006400), ("steelblue", 0x4682b4), ("royalblue", 0x4169e1), ("brown", 0xa52a2a)
+]
+
+priv fn of_bits(v: u32) -> Colour {
+    Colour { r: (v >> 16 & 255).to_f64() / 255.0, g: (v >> 8 & 255).to_f64() / 255.0, b: (v & 255).to_f64() / 255.0 }
+}
+
+priv fn hex_digit(b: u8) -> Option<u32> {
+    if b >= 48 && b <= 57 { return .Some((b - 48).to_u32()) }
+    if b >= 97 && b <= 102 { return .Some((b - 87).to_u32()) }
+    if b >= 65 && b <= 70 { return .Some((b - 55).to_u32()) }
+    .None
+}
+
+/// The numbers in `s`, each with the unit after it. Nothing if there is anything else, like a variable.
+priv fn numbers(s: str) -> Option<Vec<(f64, str)>> {
+    let b = std.bytes.of_str(s)
+    let out: Vec<(f64, str)> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == 32 || b[i] == 44 || b[i] == 47 || b[i] == 10 || b[i] == 9 || b[i] == 13 { i += 1; continue }
+        let minus = b[i] == 45
+        if minus || b[i] == 43 { i += 1 }
+        let start = i
+        let v: f64 = 0.0
+        let part: f64 = 0.0
+        while i < b.len() && (b[i] >= 48 && b[i] <= 57 || b[i] == 46 && part == 0.0) {
+            if b[i] == 46 { part = 1.0 } else {
+                v = v * 10.0 + (b[i] - 48).to_f64()
+                if part > 0.0 { part *= 10.0 }
+            }
+            i += 1
+        }
+        if i == start { return .None }
+        if part > 1.0 { v = v / part }
+        let unit = i
+        while i < b.len() && (b[i] == 37 || b[i] >= 97 && b[i] <= 122 || b[i] >= 65 && b[i] <= 90) { i += 1 }
+        out.push((if minus { -v } else { v }, base.own(s[unit..i])))
+    }
+    .Some(move out)
+}
+
+priv fn unit(v: f64) -> f64 { if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
+
+/// A colour as a style sheet writes it: a name, `#`, `rgb()` or `hsl()`. Nothing for other ways and for variables.
+pub fn colour_of(text: str) -> Option<Colour> {
+    let s = std.text.ascii_lower_str(base.own(text.trim_view()))
+    if s.starts_with("#") {
+        let b = std.bytes.of_str(s)
+        let d: Vec<u32> = []
+        for i in 1..b.len() { d.push(hex_digit(b[i]) ?? return .None) }
+        if d.len() == 3 || d.len() == 4 { d = [d[i / 2] for i in 0..d.len() * 2] }
+        if d.len() != 6 && d.len() != 8 { return .None }
+        let c = of_bits(d[0] << 20 | d[1] << 16 | d[2] << 12 | d[3] << 8 | d[4] << 4 | d[5])
+        if d.len() == 8 { c.a = (d[6] * 16 + d[7]).to_f64() / 255.0 }
+        return .Some(c)
+    }
+    if s.ends_with(")") {
+        let open = s.find("(") ?? return .None
+        let name: view str = s[..open]
+        let v = numbers(s[open + 1..s.len() - 1]) ?? return .None
+        if v.len() != 3 && v.len() != 4 { return .None }
+        let a = if v.len() == 4 { unit(if v[3].1 == "%" { v[3].0 / 100.0 } else { v[3].0 }) } else { 1.0 }
+        if name == "rgb" || name == "rgba" {
+            let p: Vec<f64> = [unit(if v[i].1 == "%" { v[i].0 / 100.0 } else { v[i].0 / 255.0 }) for i in 0..3u64]
+            return .Some(Colour { r: p[0], g: p[1], b: p[2], a })
+        }
+        if name == "hsl" || name == "hsla" {
+            let turn = if v[0].1 == "turn" { v[0].0 * 360.0 } else if v[0].1 == "rad" { v[0].0 * 57.29578 } else { v[0].0 }
+            return .Some(of_hsl(turn, unit(v[1].0 / 100.0), unit(v[2].0 / 100.0), a))
+        }
+        return .None
+    }
+    for n in NAMES { if n.0 == s { return .Some(of_bits(n.1)) } }
+    .None
+}
+
+priv fn of_hsl(h: f64, s: f64, l: f64, a: f64) -> Colour {
+    let turn = h
+    while turn < 0.0 { turn += 360.0 }
+    while turn >= 360.0 { turn -= 360.0 }
+    let half = s * (if l < 0.5 { l } else { 1.0 - l })
+    let at = { n: f64 =>
+        let k = n + turn / 30.0
+        if k >= 12.0 { k -= 12.0 }
+        let edge = if k - 3.0 < 9.0 - k { k - 3.0 } else { 9.0 - k }
+        l - half * (if edge < -1.0 { -1.0 } else if edge > 1.0 { 1.0 } else { edge })
+    }
+    Colour { r: at(0.0), g: at(8.0), b: at(4.0), a }
+}
+
+priv fn hsl_of(c: Colour) -> (f64, f64, f64) {
+    let hi = if c.r > c.g { if c.r > c.b { c.r } else { c.b } } else if c.g > c.b { c.g } else { c.b }
+    let lo = if c.r < c.g { if c.r < c.b { c.r } else { c.b } } else if c.g < c.b { c.g } else { c.b }
+    let l = (hi + lo) / 2.0
+    let d = hi - lo
+    if d < 0.0001 { return (0.0, 0.0, l) }
+    let s = d / (if l < 0.5 { hi + lo } else { 2.0 - hi - lo })
+    let h = if hi == c.r { (c.g - c.b) / d } else if hi == c.g { (c.b - c.r) / d + 2.0 } else { (c.r - c.g) / d + 4.0 }
+    (h * 60.0, s, l)
+}
+
+/// How bright it looks, from 0 to 1, as contrast is reckoned.
+pub fn Colour.light(c: Colour) -> f64 {
+    let line = { v: f64 => if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).pow(2.4) } }
+    0.2126 * line(c.r) + 0.7152 * line(c.g) + 0.0722 * line(c.b)
+}
+
+/// From 1 to 21.
+pub fn contrast(a: Colour, b: Colour) -> f64 {
+    let x = a.light()
+    let y = b.light()
+    if x > y { (x + 0.05) / (y + 0.05) } else { (y + 0.05) / (x + 0.05) }
+}
+
+/// The colour for the same use on a dark page. The hue stays.
+pub fn on_dark(c: Colour, what: Use) -> Colour {
+    let (h, s, l) = hsl_of(c)
+    match what {
+        .Back => {
+            // White is the page, and what was a little darker than it stands out a little.
+            let to = if l < 0.25 { if l < 0.07 { 0.07 } else { l } } else { 0.1 + (1.0 - l) * 0.2 }
+            let out = of_hsl(h, s * 0.8, to, c.a)
+            while out.light() > BACK_MOST { to -= 0.01; out = of_hsl(h, s * 0.8, to, c.a) }
+            out
+        }
+        .Text => {
+            let to = if l < 0.5 { 0.9 - l * 0.5 } else if l < 0.65 { 0.65 } else { l }
+            let out = of_hsl(h, s * 0.9, to, c.a)
+            while out.light() < TEXT_LEAST { to += 0.01; out = of_hsl(h, s * 0.9, to, c.a) }
+            out
+        }
+        .Line => of_hsl(h, s * 0.6, if l > 0.5 { 0.45 - (l - 0.5) * 0.3 } else { 0.45 }, c.a)
+    }
+}
+
+priv fn byte_of(v: f64) -> u32 { (unit(v) * 255.0).round().to_u32() }
+
+pub fn Colour.css(c: Colour) -> str {
+    let a = (c.a * 1000.0).round() / 1000.0
+    if c.a >= 1.0 { "rgb(${byte_of(c.r)},${byte_of(c.g)},${byte_of(c.b)})" } else { "rgba(${byte_of(c.r)},${byte_of(c.g)},${byte_of(c.b)},$a)" }
+}
+
+test "colours are read in every usual way" {
+    for s in ["#fff", "#FFFFFF", "white", "rgb(255, 255, 255)", "rgb(100% 100% 100% / 1)", "hsl(120, 50%, 100%)", "#ffff"] {
+        let .Some(c) = colour_of(s) else { assert false; return }
+        assert c.css() == "rgb(255,255,255)"
+    }
+    assert (colour_of("hsl(0 100% 50%)") ?? return).css() == "rgb(255,0,0)"
+    assert (colour_of("rgba(0,0,0,.5)") ?? return).css() == "rgba(0,0,0,0.5)"
+    for s in ["#12", "#ggg", "rgb(var(--x))", "inherit", "rgb(1,2)", ""] { assert colour_of(s) is .None }
+}
+
+test "any text stays readable on any background" {
+    let steps: Vec<u32> = [0, 51, 102, 153, 204, 255]
+    let backs: Vec<Colour> = []
+    let texts: Vec<Colour> = []
+    for r in steps { for g in steps { for b in steps {
+        let c = of_bits(r << 16 | g << 8 | b)
+        backs.push(on_dark(c, .Back))
+        texts.push(on_dark(c, .Text))
+    } } }
+    for b in backs { for t in texts { assert contrast(b, t) >= 4.49 } }
+}

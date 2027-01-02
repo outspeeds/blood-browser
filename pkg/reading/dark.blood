@@ -1,0 +1,359 @@
+/// Dark colours for a site that has none. Its style sheets are read again, and every rule that sets a colour
+/// gets a twin that sets the dark one: the same selector, nothing but colours. The twins are a user sheet with
+/// `!important`, so pictures, layout and what scripts read of the page's own sheets stay as they are.
+namespace reading
+
+/// What goes before the twins: the page itself, and dark scroll bars and fields from the engine.
+pub const GROUND: str = ":root{color-scheme:dark!important}html{background-color:rgb(26,26,26)!important;color:rgb(230,230,230)}"
+
+/// Blocks nested deeper than this are left out.
+priv const DEEPEST: u32 = 24
+
+/// Where the text or comment that starts at `i` ends, or `i` if none does.
+priv fn past_quiet(b: [u8], i: u64) -> u64 {
+    if b[i] == 47 && i + 1 < b.len() && b[i + 1] == 42 {
+        let j = i + 2
+        while j + 1 < b.len() && !(b[j] == 42 && b[j + 1] == 47) { j += 1 }
+        return std.num.min(j + 2, b.len())
+    }
+    if b[i] == 92 { return std.num.min(i + 2, b.len()) }
+    if b[i] != 34 && b[i] != 39 { return i }
+    let j = i + 1
+    while j < b.len() && b[j] != b[i] && b[j] != 10 { j += if b[j] == 92 { 2 } else { 1 } }
+    std.num.min(j + 1, b.len())
+}
+
+/// The next `;`, `{` or `}` from `i` on that isn't in a text or in brackets.
+priv fn next_mark(b: [u8], from: u64, to: u64) -> u64 {
+    let i = from
+    let deep: u64 = 0
+    while i < to {
+        let j = past_quiet(b, i)
+        if j > i { i = j; continue }
+        if b[i] == 40 || b[i] == 91 { deep += 1 }
+        else if b[i] == 41 || b[i] == 93 { if deep > 0 { deep -= 1 } }
+        else if deep == 0 && (b[i] == 59 || b[i] == 123 || b[i] == 125) { return i }
+        i += 1
+    }
+    to
+}
+
+/// The `}` for a block whose content starts at `from`.
+priv fn block_end(b: [u8], from: u64, to: u64) -> u64 {
+    let i = from
+    let deep: u64 = 0
+    while i < to {
+        let j = past_quiet(b, i)
+        if j > i { i = j; continue }
+        if b[i] == 123 { deep += 1 }
+        else if b[i] == 125 { if deep == 0 { return i }; deep -= 1 }
+        i += 1
+    }
+    to
+}
+
+/// `s` without comments and the space around it.
+priv fn plain(s: str) -> str {
+    if !s.contains("/*") { return base.own(s.trim_view()) }
+    let b = std.bytes.of_str(s)
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        let j = past_quiet(b, i)
+        if j > i && b[i] == 47 { out.push(s[from..i]); out.push(" "); from = j }
+        i = if j > i { j } else { i + 1 }
+    }
+    out.push(s[from..])
+    base.own(out.trim_view())
+}
+
+/// The dark twins of a style sheet's rules.
+pub fn twins(sheet: str) -> str {
+    let out = ""
+    rules(sheet, 0, sheet.len(), mut out, 0)
+    out
+}
+
+priv fn rules(s: str, from: u64, to: u64, mut out: str, deep: u32) {
+    if deep > DEEPEST { return }
+    let b = std.bytes.of_str(s)
+    let i = from
+    while i < to {
+        let k = next_mark(b, i, to)
+        if k >= to { return }
+        if b[k] != 123 { i = k + 1; continue }
+        let head = plain(s[i..k])
+        // What some pages still put around a sheet.
+        if head.starts_with("<!--") { head = base.own(head[4..].trim_view()) }
+        let end = block_end(b, k + 1, to)
+        block(s, head, k + 1, end, mut out, deep)
+        i = end + 1
+    }
+}
+
+priv fn block(s: str, head: str, from: u64, to: u64, mut out: str, deep: u32) {
+    let inside = ""
+    if head.starts_with("@") {
+        let name = std.text.ascii_lower_str(base.own(head.split(" ")[0].split("(")[0]))
+        if name == "@layer" {
+            // Importance turns the order of layers around, so their twins do without.
+            rules(s, from, to, mut out, deep + 1)
+            return
+        }
+        if name != "@media" && name != "@supports" && name != "@container" { return }
+        rules(s, from, to, mut inside, deep + 1)
+    } else { declarations(s, from, to, mut inside, deep) }
+    if inside.is_empty() || head.is_empty() { return }
+    out.push(head)
+    out.push("{")
+    out.push(inside)
+    out.push("}\n")
+}
+
+priv fn declarations(s: str, from: u64, to: u64, mut out: str, deep: u32) {
+    if deep > DEEPEST { return }
+    let b = std.bytes.of_str(s)
+    let i = from
+    while i < to {
+        let k = next_mark(b, i, to)
+        if k < to && b[k] == 123 {
+            let end = block_end(b, k + 1, to)
+            block(s, plain(s[i..k]), k + 1, end, mut out, deep + 1)
+            i = end + 1
+            continue
+        }
+        twin(plain(s[i..k]), mut out)
+        i = k + 1
+    }
+}
+
+/// The dark twin of `name: value`, if it sets a colour.
+priv fn twin(decl: str, mut out: str) {
+    let colon = decl.find(":") ?? return
+    let name = base.own(decl[..colon].trim_view())
+    let value = base.own(decl[colon + 1..].trim_view())
+    if value.find("!") is .Some(at) && std.text.ascii_lower_str(base.own(value[at..])).contains("important") { value = base.own(value[..at].trim_view()) }
+    if value.is_empty() { return }
+    if name.starts_with("--") {
+        if three(value) || has_colour(value) {
+            for what in [Use.Back, Use.Text, Use.Line] { set(mut out, "${prefix(what)}${name[2..]}", recolour(value, what)) }
+        }
+        return
+    }
+    name = std.text.ascii_lower_str(move name)
+    if name == "background" {
+        let (colour, pictures, other) = layers(value)
+        set(mut out, "background-color", if !colour.is_empty() { recolour(colour, .Back) } else { "transparent" })
+        // Gradients are colours. A picture stays with the rule that has it.
+        if !pictures.is_empty() && !other { set(mut out, "background-image", recolour(pictures, .Back)) }
+        return
+    }
+    if name == "background-image" {
+        if value.contains("gradient(") && !value.contains("url(") { set(mut out, name, recolour(value, .Back)) }
+        return
+    }
+    if name is "background-color" { set(mut out, name, recolour(value, .Back)); return }
+    if name is "color" | "fill" | "stroke" | "caret-color" | "text-decoration-color" | "-webkit-text-fill-color" {
+        // An icon that is drawn with a pattern keeps it.
+        if !value.contains("url(") { set(mut out, name, recolour(value, .Text)) }
+        return
+    }
+    let line = name.starts_with("border") || name.starts_with("outline") || name.starts_with("column-rule")
+    if !line { return }
+    if name.ends_with("-color") { set(mut out, name, recolour(value, .Line)); return }
+    if name is "border" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-block" | "border-inline" | "border-block-start" | "border-block-end"
+        | "border-inline-start" | "border-inline-end" | "outline" | "column-rule" {
+        let (colour, _, _) = layers(value)
+        if !colour.is_empty() { set(mut out, "$name-color", recolour(colour, .Line)) }
+    }
+}
+
+priv fn set(mut out: str, name: str, value: str) {
+    out.push(name)
+    out.push(":")
+    out.push(value)
+    out.push("!important;")
+}
+
+/// A variable can be used for anything, so it gets a twin for each use.
+priv fn prefix(what: Use) -> str {
+    match what { .Back => "--dark-back-", .Text => "--dark-text-", .Line => "--dark-line-" }
+}
+
+/// Three numbers for `rgb(var(--x))`.
+priv fn three(value: str) -> bool {
+    let v = numbers(value) ?? return false
+    v.len() == 3 && v.all({ x => x.1.is_empty() && x.0 >= 0.0 && x.0 <= 255.0 }) && v.any({ x => x.0 > 1.0 })
+}
+
+priv fn letter(b: u8) -> bool { b >= 97 && b <= 122 || b >= 65 && b <= 90 || b >= 48 && b <= 57 || b == 45 || b == 95 || b >= 128 }
+
+/// The pieces of a value: words, `#` colours, whole functions, and what stands between them.
+priv fn pieces(s: str) -> Vec<str> {
+    let b = std.bytes.of_str(s)
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < b.len() {
+        let start = i
+        let quiet = past_quiet(b, i)
+        if quiet > i { i = quiet }
+        else if b[i] == 35 || letter(b[i]) {
+            i += 1
+            while i < b.len() && (letter(b[i]) || b[i] == 46) { i += 1 }
+            if i < b.len() && b[i] == 40 {
+                let deep: u64 = 0
+                while i < b.len() {
+                    let j = past_quiet(b, i)
+                    if j > i { i = j; continue }
+                    if b[i] == 40 { deep += 1 } else if b[i] == 41 { deep -= 1 }
+                    i += 1
+                    if deep == 0 { break }
+                }
+            }
+        } else { i += 1 }
+        out.push(base.own(s[start..i]))
+    }
+    out
+}
+
+priv fn has_colour(s: str) -> bool {
+    pieces(s).any({ p => p.starts_with("var(") || colour_of(p) is .Some(_) || p.contains("(") && !p.starts_with("url(") && (p.contains("rgb") || p.contains("hsl") || p.contains("#") || p.contains("var(")) })
+}
+
+/// A value with its colours made dark. Everything else in it stays.
+pub fn recolour(s: str, what: Use) -> str {
+    if three(s) {
+        let v = numbers(s) ?? return base.own(s)
+        let c = on_dark(Colour { r: v[0].0 / 255.0, g: v[1].0 / 255.0, b: v[2].0 / 255.0 }, what)
+        let gap = if s.contains(",") { "," } else { " " }
+        return "${byte_of(c.r)}$gap${byte_of(c.g)}$gap${byte_of(c.b)}"
+    }
+    let out = ""
+    for p in pieces(s) {
+        if colour_of(p) is .Some(c) { out.push(on_dark(c, what).css()); continue }
+        let open = p.find("(") ?? { out.push(p); continue }
+        if p.starts_with("url(") || !p.ends_with(")") { out.push(p); continue }
+        let inner = base.own(p[open + 1..p.len() - 1])
+        if p.starts_with("var(") {
+            let comma = inner.find(",")
+            let name = base.own((if comma is .Some(at) { inner[..at] } else { inner[..] }).trim_view())
+            if !name.starts_with("--") { out.push(p); continue }
+            // Without a twin it is set by a script, or is no colour.
+            out.push("var(${prefix(what)}${name[2..]},var($name")
+            if comma is .Some(at) { out.push(","); out.push(recolour(inner[at + 1..], what)) }
+            out.push("))")
+            continue
+        }
+        out.push(p[..open + 1])
+        // The numbers in `rgb()` and `hsl()` with a variable are parts of a colour.
+        out.push(if three(inner) { base.own(inner) } else { recolour(inner, what) })
+        out.push(")")
+    }
+    out
+}
+
+/// Of a shorthand: its colour, its gradients, and whether it has a picture.
+priv fn layers(s: str) -> (str, str, bool) {
+    let colour = ""
+    let variable = ""
+    let pictures = ""
+    let other = false
+    for p in pieces(s) {
+        if colour_of(p) is .Some(_) || p.starts_with("rgb") || p.starts_with("hsl") || p.starts_with("color-mix(") || p.starts_with("light-dark(") { colour = p.clone() }
+        else if p.contains("gradient(") { if !pictures.is_empty() { pictures.push(",") }; pictures.push(p) }
+        else if p.starts_with("var(") { variable = p.clone() }
+        else if p.contains("(") && !p.starts_with("calc(") { other = true }
+        else if p is "transparent" | "inherit" | "initial" | "unset" | "currentcolor" | "currentColor" { colour = p.clone() }
+    }
+    (if colour.is_empty() { variable } else { colour }, pictures, other)
+}
+
+/// Whether a sheet has dark colours of its own: for people who prefer them, or for everybody.
+pub fn has_dark(sheet: str) -> bool {
+    let tight = std.text.ascii_lower_str(plain(sheet).replace(" ", ""))
+    if tight.contains("prefers-color-scheme:dark") { return true }
+    let b = std.bytes.of_str(sheet)
+    let dark = false
+    let i: u64 = 0
+    while i < sheet.len() {
+        let k = next_mark(b, i, sheet.len())
+        if k >= sheet.len() { break }
+        if b[k] != 123 { i = k + 1; continue }
+        let end = block_end(b, k + 1, sheet.len())
+        let head = plain(sheet[i..k])
+        if head.split(",").any({ x => x.trim_view() is "html" | "body" | ":root" }) {
+            for decl in sheet[k + 1..end].split(";") {
+                let d = plain(decl)
+                let colon = d.find(":") ?? continue
+                let name: view str = d[..colon].trim_view()
+                if name != "background" && name != "background-color" { continue }
+                let (colour, _, _) = layers(d[colon + 1..].split("!")[0])
+                if colour_of(colour) is .Some(c) { dark = c.a > 0.5 && c.light() < 0.05 }
+            }
+        }
+        i = end + 1
+    }
+    dark
+}
+
+/// Twins for the colours that stand in the elements themselves.
+pub fn inline_twins(d: dom.Document) -> str {
+    let out = ""
+    let seen: Set<str> = Set.new()
+    for i in 0..d.nodes.len() {
+        let x: view dom.Node = d.nodes[i]
+        if !(x.kind is .Element) { continue }
+        for a in x.attrs {
+            let name: view str = d.atoms.text(a.name)
+            if name != "style" && name != "bgcolor" && name != "color" { continue }
+            if a.value.len() > 2000 || seen.len() > 3000 || a.value.contains("\n") { continue }
+            let key = "$name=${a.value}"
+            if !seen.insert(key) { continue }
+            let inside = ""
+            if name == "style" { declarations(a.value, 0, a.value.len(), mut inside, 0) }
+            else if colour_of(a.value) is .Some(c) {
+                if name == "bgcolor" { set(mut inside, "background-color", on_dark(c, .Back).css()) } else { set(mut inside, "color", on_dark(c, .Text).css()) }
+            }
+            if inside.is_empty() { continue }
+            let value = a.value.replace("\\", "\\\\").replace("\"", "\\\"")
+            // An element's own style counts more than any rule.
+            if name == "style" { out.push(":is([style=\"$value\"],#_#_#_)") } else { out.push("[$name=\"$value\"]") }
+            out.push("{")
+            out.push(inside)
+            out.push("}\n")
+        }
+    }
+    out
+}
+
+test "only colours get a twin" {
+    assert twins("p{margin:0} .a , .b{ color : #000 ; padding:1px}") == ".a , .b{color:rgb(230,230,230)!important;}\n"
+    assert twins("@font-face{color:red} @import 'x'; /* p{color:red} */ i{width:1px}") == ""
+    assert twins("a{background:url(x.png;{) no-repeat #fff}") == "a{background-color:rgb(26,26,26)!important;}\n"
+    assert twins("a{background:none}") == "a{background-color:transparent!important;}\n"
+    assert twins("a::after{content:'}{;';color:inherit}") == "a::after{color:inherit!important;}\n"
+}
+
+test "conditions and nested rules stay around their twins" {
+    assert twins("@media (min-width:9px){a{color:white}b{top:0}}") == "@media (min-width:9px){a{color:rgb(255,255,255)!important;}\n}\n"
+    assert twins("@layer x{a{color:white}}") == "a{color:rgb(255,255,255)!important;}\n"
+    assert twins("a{top:0;&:hover{color:white}}") == "a{&:hover{color:rgb(255,255,255)!important;}\n}\n"
+}
+
+test "variables have a twin for each use" {
+    let t = twins(":root{--w:#fff;--gap:4px;--n:255, 255, 255}a{background:var(--w);border:1px solid var(--w, red)}b{background:rgb(var(--n))}")
+    assert t.contains("--dark-back-w:rgb(26,26,26)!important;--dark-text-w:rgb(255,255,255)!important;")
+    assert !t.contains("gap") && t.contains("--dark-back-n:26,26,26!important;")
+    assert t.contains("background-color:var(--dark-back-w,var(--w))!important;border-color:var(--dark-line-w,var(--w,")
+    assert t.contains("b{background-color:rgb(var(--dark-back-n,var(--n)))!important;}")
+}
+
+test "a site's own dark colours are noticed" {
+    assert has_dark("@media (prefers-color-scheme : dark){p{color:white}}") && has_dark("html, body{margin:0;background:#111}")
+    assert !has_dark("body{background:#fff} .x{background:#000}") && !has_dark("/* prefers-color-scheme: dark */")
+}
+
+test "a broken sheet ends" {
+    for s in ["a{color:red", "{", "}}}", "a{b{c{", "/*", "'", "a{color:rgb(", "@media{", "\\", "a{--x:", "a{background:var(}"] { let _ = twins(s); let _ = has_dark(s) }
+}
