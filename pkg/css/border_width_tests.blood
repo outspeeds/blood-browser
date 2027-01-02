@@ -44,3 +44,35 @@ test "an automatic minimum is auto for items only, also through boxes that are n
     assert computed_text(st,item,.None,"min-height") == "auto"
     assert computed_text(st,inner,.None,"min-height") == "0px"
 }
+
+test "a class that every rule begins with doesn't make every element ask all of them" {
+    let d = dom.Document.new()
+    let nodes:Vec<base.NodeId> = []
+    let css = ".dir { top:1px } .dir.a0.b { bottom:7px }"
+    for i in 0..300 {
+        css.push(".dir.a${i} { left:${i}px } .dir.a${i}:hover { right:3px }")
+        if i < 20 {
+            let x = d.create_element("p")
+            d.set_attr(x,base.atom.CLASS,"dir a${i}")
+            d.append(d.root,x)
+            nodes.push(x)
+        }
+    }
+    let e = Engine.new(Media {})
+    e.set_sheets([parse_sheet(css,"")])
+    let st = e.style_all(mut d)
+    for i in 0..20 { assert computed_text(st,nodes[i],.None,"left") == "${i}px" && computed_text(st,nodes[i],.None,"top") == "1px" }
+    assert computed_text(st,nodes[0],.None,"bottom") == "auto"
+    let most:u64 = 0
+    for rs in e.index.classes.values_view() { most = std.num.max(most,rs.len()) }
+    assert most == 2
+    // Of two that a rule names either can come last.
+    d.log_mutations = true
+    d.set_attr(nodes[0],base.atom.CLASS,"dir b a0")
+    e.restyle(mut d,mut st)
+    assert computed_text(st,nodes[0],.None,"bottom") == "7px"
+    d.changes.clear()
+    d.set_attr(nodes[0],base.atom.CLASS,"a0 b")
+    e.restyle(mut d,mut st)
+    assert computed_text(st,nodes[0],.None,"bottom") == "auto" && computed_text(st,nodes[0],.None,"left") == "auto"
+}

@@ -123,7 +123,7 @@ priv fn in_tree(tree: base.NodeId) -> str { "<${tree.ix}" }
 priv fn across(tree: base.NodeId) -> str { ">${tree.ix}" }
 /// What an element must have for a rule that is in no bucket.
 priv fn named_mask(c: Compound) -> u64 {
-    if c.id != "" { bit(c.id) } else if !c.classes.is_empty() { bit(c.classes[0]) }
+    if c.id != "" { bit(c.id) } else if !c.classes.is_empty() { bit(key_class(c)) }
     else if c.tag != "" && c.foreign_tag == "" { bit(c.tag) } else { subject_mask(c) }
 }
 // Keep filters out of the hit list: it is sorted and copied for sharing.
@@ -505,7 +505,7 @@ priv fn index_rule(mut e: Engine, rule: Rule, origin: u8, sheet_idx: u32, rule_i
             e.index.tags.push_entry(if r.projected { across(if tree.is_some() { tree } else { NO_TREE }) } else { in_tree(tree) }, r)
         } else if r.projected { e.index.other.push(r) }
         else if c.id != "" { index_named(mut e.index.ids, if e.quirks { to_lower(c.id) } else { c.id.clone() }, r) }
-        else if !c.classes.is_empty() { index_named(mut e.index.classes, if e.quirks { to_lower(c.classes[0]) } else { c.classes[0].clone() }, r) }
+        else if !c.classes.is_empty() { index_named(mut e.index.classes, if e.quirks { to_lower(key_class(c)) } else { base.own(key_class(c)) }, r) }
         else if c.tag != "" {
             e.index.tags.push_entry(c.tag.clone(), r)
             if c.foreign_tag != "" { e.index.tags.push_entry(c.foreign_tag.clone(), r) }

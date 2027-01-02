@@ -5,6 +5,10 @@ priv fn bit(name: str) -> u64 {
     1u64 << (h & 63)
 }
 
+/// The class that a compound is filed under, of one that has some. The last says most: sheets made by tools begin
+/// thousands of rules with a class that every element has, as in `.dir.atm_9s_1txwivl`.
+priv fn key_class(c: Compound) -> view str { c.classes[c.classes.len() - 1] }
+
 /// A necessary subject name from each branch. An unconstrained branch
 /// disables rejection for the whole list. Never invert an approximate
 /// match for :not(), or assume anything about :has() descendants.
@@ -16,7 +20,7 @@ priv fn subject_mask(c: Compound) -> u64 {
         for s in t.sub.items {
             let item = s.parts[s.parts.len() - 1]
             let m = if item.id != "" { bit(item.id) }
-                else if !item.classes.is_empty() { bit(item.classes[0]) }
+                else if !item.classes.is_empty() { bit(key_class(item)) }
                 else if item.tag != "" { bit(item.tag) }
                 else { subject_mask(item) }
             if m == 0 { mask = 0; break }

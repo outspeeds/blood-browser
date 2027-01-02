@@ -429,7 +429,7 @@ priv struct Concerned { all:bool = false, down:Set<u32> = Set.new(), side:Set<u3
 
 priv fn key_of(c:Compound) -> u32 {
     if c.id != "" { hash_lower(c.id) }
-    else if !c.classes.is_empty() { hash_lower(c.classes[0]) }
+    else if !c.classes.is_empty() { hash_lower(key_class(c)) }
     else if !c.attrs.is_empty() { hash_lower(c.attrs[0].name) }
     else if c.tag != "" { hash_lower(c.tag) }
     else { 0 }
