@@ -110,7 +110,7 @@ priv fn format_caret(mut rt: js.Runtime, top: base.NodeId, at: Bound, name: str,
         }
     }
     let el = look_element(mut rt, top, look)
-    rt.host.events.input.styles.insert(0, el)
+    let _ = try rt.host.events.input.styles.insert(0, el)
     true
 }
 
