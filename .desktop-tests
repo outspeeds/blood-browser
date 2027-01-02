@@ -40,3 +40,6 @@ pkg/engine/web/worker_tests.blood
 pkg/paint
 pkg/raster
 pkg/engine/web/changed_tests.blood
+pkg/css/append_rules_tests.blood
+pkg/css/shadow_tests.blood
+pkg/css

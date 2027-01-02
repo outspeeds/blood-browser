@@ -238,3 +238,50 @@ test "rules added to a user sheet hide what they match and leave the rest alone"
     assert computed_text(st, other, .None, "display") == "none"
     assert first_difference(d, st, e.style_all(mut d)) == ""
 }
+
+test "the rules of a shadow tree are kept apart and reach their own tree, its host, its slots and its parts" {
+    let d = dom.Document.new()
+    let page = d.create_element("main")
+    d.append(d.root,page)
+    let hosts:Vec<base.NodeId> = []
+    let inner:Vec<base.NodeId> = []
+    let light:Vec<base.NodeId> = []
+    let sheets:Vec<Sheet> = [parse_sheet("p{top:1px} x-box::part(knob){left:4px}","")]
+    for i in 0..30 {
+        let h = d.create_element("x-box")
+        d.append(page,h)
+        let l = d.create_element("p")
+        d.append(h,l)
+        let root = d.create_shadow(h,0)
+        let p = d.create_element("p")
+        let part = d.atoms.intern("part")
+        d.set_attr(p,part,"knob")
+        d.append(root,p)
+        let slot = d.create_element("slot")
+        d.append(root,slot)
+        let sh = parse_sheet(":host{width:${i+1}px} p{height:${i+1}px} ::slotted(p){min-width:${i+1}px} *{max-width:${i+50}px}","")
+        sh.in_tree(root)
+        sheets.push(move sh)
+        hosts.push(h)
+        inner.push(p)
+        light.push(l)
+    }
+    let e = Engine.new(Media {})
+    e.set_sheets([])
+    let _ = e.style_all(mut d)
+    let plain = e.index.other.len()
+    e.set_sheets(move sheets)
+    let st = e.style_all(mut d)
+    assert e.index.other.len() == plain
+    for i in 0..30 {
+        assert computed_text(st,hosts[i],.None,"width") == "${i+1}px"
+        assert computed_text(st,hosts[i],.None,"max-width") == "none"
+        assert computed_text(st,inner[i],.None,"height") == "${i+1}px"
+        assert computed_text(st,inner[i],.None,"left") == "4px"
+        assert computed_text(st,inner[i],.None,"top") == "auto"
+        assert computed_text(st,inner[i],.None,"min-width") == "auto" || computed_text(st,inner[i],.None,"min-width") == "0px"
+        assert computed_text(st,light[i],.None,"min-width") == "${i+1}px"
+        assert computed_text(st,light[i],.None,"height") == "auto"
+        assert computed_text(st,light[i],.None,"top") == "1px"
+    }
+}
