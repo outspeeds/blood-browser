@@ -212,6 +212,7 @@ test "a page that keeps renewing animated elements doesn't keep those that are g
     // One that a script holds stays itself; the rest share a few entries.
     assert run(mut rt, "[kept.playState, kept.animationName].join()") == "idle,fall"
     assert rt.host.cssom.anims.len() <= 16 && rt.host.cssom.effects.len() <= 16
+    for a in rt.host.cssom.anims { assert a.doc != NO_SLOT || a.replaced == 1 }
     run_frame(mut rt, [], 3000.0)
     run_frame(mut rt, [], 3050.0)
     assert run(mut rt, "[box.children.length, getComputedStyle(box.lastChild).marginLeft].join()") == "4,5px"

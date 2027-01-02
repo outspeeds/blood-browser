@@ -498,7 +498,8 @@ pub fn free_anims(mut h: Host) {
         let effect = h.cssom.anims[a].effect
         h.cssom.effects[effect] = Effect {}
         h.cssom.anims_of.push_entry((NO_SLOT, FREE_EFFECTS), effect)
-        h.cssom.anims[a] = Anim { doc: NO_SLOT }
+        // Removed, or it would count as one that still moves (`Page.moves_itself`).
+        h.cssom.anims[a] = Anim { doc: NO_SLOT, replaced: 1 }
         h.cssom.anims_of.push_entry((NO_SLOT, FREE_ANIMS), a)
         h.cssom.motion_dirty = true
     }
