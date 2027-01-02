@@ -71,7 +71,7 @@ test "the scripts of a page that a person uses run in several turns, in their or
     let one = "<script type=module>busy()</script>"
     let _ = p.set_content("<script>var log='',n=0;function busy(){const end=performance.now()+40;while(performance.now()<end);log+=n++}</script>${one.repeat(5)}", "https://example.test/")
     p.host.deadline = deadline_in(30_000)
-    let turns = 0
+    let turns: u64 = 0
     while !p.host.view.scripts.dom_ready && turns < 50 {
         let _ = script_tasks(mut p)
         turns += 1
