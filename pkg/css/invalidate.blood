@@ -1017,8 +1017,9 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
             continue
         }
         let listed = e.reads.contains(place_key(PLACE_LIST,true,0))
-        if end && steady && !deep && !wide && vague.is_none() && n == here && !w.path && !w.beside && changes[i] is .Children { .. } &&
-            (!listed || few_children(d,here)) {
+        if end && steady && !deep && !wide && vague.is_none() && n == here && changes[i] is .Children { .. } &&
+            // Nor does a `:has()` look, for itself or for others in here.
+            !w.path && !w.beside && w.down.is_empty() && w.side.is_empty() && (!listed || few_children(d,here)) {
             // Only the new ones, and those who were last.
             short.insert(here.ix)
             if listed {
