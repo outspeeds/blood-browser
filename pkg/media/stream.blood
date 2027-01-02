@@ -15,7 +15,8 @@ pub struct Stream {
     /// Only what lies between these is kept.
     pub from: i64 = 0
     pub until: i64 = std.i64.MAX
-    priv after: Option<i64> = .None
+    /// Each fragment begins where the one before ended, whatever its own times are.
+    pub sequence: bool = false
     priv ids: Vec<u32> = []
     priv usual: Vec<Usual> = []
     priv held: Vec<u8> = []
@@ -35,9 +36,6 @@ priv const LARGEST_PIECE: u64 = 134_217_728
 
 pub fn Stream.new() -> Stream { Stream {} }
 pub fn Stream.bytes(s: Stream) -> u64 { let n = s.held.len(); for l in s.lanes { n += l.bytes }; n }
-
-/// The next piece begins at `end`, whatever its own times are.
-pub fn Stream.follow(mut s: Stream, end: i64) { s.after = .Some(end) }
 
 /// Forgets a piece that has come only in part.
 pub fn Stream.reset(mut s: Stream) { s.held = []; s.skip = 0; s.plan.clear(); s.owner.clear(); s.listed = 0 }
@@ -85,6 +83,8 @@ pub fn Stream.append(mut s: Stream, bytes: [u8]) {
             s.listed = 0
             let _ = from
         } else if !whole {
+            // While samples are awaited everything stays, because they are counted from the moof.
+            if moof is .Some(_) { if x.to - at > LARGEST_PIECE { s.broken = true }; break }
             s.skip = x.to - s.held.len()
             at = s.held.len()
             break
@@ -178,7 +178,7 @@ fn Stream.read_moof(mut s: Stream, moof: Box, start: u64) {
                     let dts = time.to_i64() - track.start
                     // Bit 16: it needs others.
                     let key = !track.codec.is_picture() || marks & 0x10000 == 0
-                    plan.push(Spot { at: place, size, pts: micro(dts + shift, track.scale), dts: micro(dts, track.scale), length: micro(length.to_i64(), track.scale).to_u32(), key })
+                    plan.push(Spot { at: place, size, pts: micro(dts + shift, track.scale), dts: micro(dts, track.scale), length: micro_length(length, track.scale), key })
                     owner.push(i)
                 }
                 if place > std.u64.MAX / 4 || time > std.u64.MAX / 4 { return }
@@ -196,11 +196,12 @@ fn Stream.read_moof(mut s: Stream, moof: Box, start: u64) {
 /// Before the first sample of a fragment: what it is going to replace goes.
 fn Stream.make_room(mut s: Stream) {
     s.taken = 0
-    if s.after is .Some(t) && !s.plan.is_empty() {
+    if s.sequence && !s.plan.is_empty() {
+        let end: i64 = 0
+        for l in s.lanes { for r in l.ranges() { end = std.num.max(end, r.1) } }
         let first = s.plan[0].pts
         for x in s.plan { first = std.num.min(first, x.pts) }
-        s.offset = t - first
-        s.after = .None
+        s.offset = std.num.max(0 - FAR_US, std.num.min(end - first, FAR_US))
     }
     for i in 0..s.lanes.len() {
         let from = std.i64.MAX

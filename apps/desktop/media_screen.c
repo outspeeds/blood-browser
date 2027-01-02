@@ -173,7 +173,9 @@ uint8_t *picture_pixels(const Decoder *d, IMFSample *sample, Gpu *g, uint32_t wi
     (void)g;
     if (FAILED(IMFSample_ConvertToContiguousBuffer(sample, &b)) || FAILED(IMFMediaBuffer_Lock(b, &from, NULL, &len))) { DROP(b); return NULL; }
     DROP(flat);
-    uint8_t *out = (uint64_t)pitch * tall * 3 / 2 <= len ? malloc((size_t)width * height * 4) : NULL;
+    // Also every row has to hold the visible part, with colours in pairs.
+    BOOL fits = pitch > 0 && (uint64_t)((d->left + d->width + 1) & ~1u) * step <= (uint64_t)pitch && (uint64_t)d->top + d->height <= tall;
+    uint8_t *out = fits && (uint64_t)pitch * (tall + (tall + 1) / 2) <= len ? malloc((size_t)width * height * 4) : NULL;
     // In 1/65536: how much of red and blue difference goes where.
     int rv = d->matrix709 ? 117489 : 104597, gu = d->matrix709 ? 13975 : 25675, gv = d->matrix709 ? 34925 : 53279, bu = d->matrix709 ? 138438 : 132201, ky = 76309;
     if (d->full_range) { rv = d->matrix709 ? 103206 : 91881; gu = d->matrix709 ? 12276 : 22554; gv = d->matrix709 ? 30679 : 46802; bu = d->matrix709 ? 121609 : 116130; ky = 65536; }

@@ -15,6 +15,8 @@ priv const FIRST_BYTES: u64 = 262_143
 /// How an element plays. Its volume, rate, time and address are in `HtmlMedia`, at the same index.
 pub struct Play {
     doc: u32 = 0
+    /// Its number in the decoder process and in the window, `NO_SLOT` without one.
+    seat: u32 = NO_SLOT
     /// MEDIA_ERR_*, 0 while all is well.
     fault: u16 = 0
     /// HAVE_NOTHING to HAVE_ENOUGH_DATA
@@ -71,6 +73,9 @@ pub struct Studio {
     out: Vec<u8> = []
     codecs: str = ""
     players: Vec<Play> = []
+    /// Which element has each of the decoder's numbers, and how many were given out.
+    seats: Vec<u32> = []
+    given: u32 = 0
     /// Media Source Extensions: html_media_source.blood.
     sources: Vec<Source> = []
     feeds: Vec<Feed> = []
@@ -204,9 +209,44 @@ priv fn media_next(mut s: Studio, mut h: Host, i: u32, generation: u64) {
     media_event(mut s, mut h, i, PLAY_FAILED)
 }
 
+/// Gives element `i` a number that is free, or that of one that has no use for it now. `NO_SLOT`: all are in use.
+priv fn take_seat(mut s: Studio, i: u32) -> u32 {
+    if s.players[i].seat != NO_SLOT { return s.players[i].seat }
+    let found: u32 = NO_SLOT
+    for k in 0..s.seats.len() { if found == NO_SLOT && s.seats[k] == NO_SLOT { found = k.to_u32() } }
+    if found == NO_SLOT && s.seats.len() < MOST_PLAYERS.to_u64() {
+        found = s.seats.len().to_u32()
+        s.seats.push(NO_SLOT)
+    }
+    if found == NO_SLOT {
+        for k in 0..s.seats.len() {
+            let who = s.seats[k]
+            if found == NO_SLOT && !s.players[who].opened && !s.players[who].near { found = k.to_u32(); s.players[who].seat = NO_SLOT }
+        }
+    }
+    if found == NO_SLOT { return NO_SLOT }
+    s.seats[found] = i
+    s.players[i].seat = found
+    // What the decoder still says about the one before has another number.
+    s.players[i].serial = (s.players[i].serial + s.given * 257) & 0xffff
+    s.given = (s.given + 1) & 0xffff
+    found
+}
+
+/// Takes the decoder from element `i`.
+priv fn shut(mut s: Studio, i: u32) {
+    if s.players[i].opened { media.say(mut s.out, media.M_CLOSE, s.players[i].seat, 0, []) }
+    s.players[i].opened = false
+    s.players[i].placed = false
+    s.players[i].end_sent = false
+    s.players[i].running = false
+    s.players[i].sent.clear()
+    if s.players[i].seat != NO_SLOT { s.seats[s.players[i].seat] = NO_SLOT; s.players[i].seat = NO_SLOT }
+}
+
 /// Forgets what element `i` was playing.
 priv fn media_reset(mut s: Studio, mut h: Host, i: u32) {
-    if s.players[i].opened { media.say(mut s.out, media.M_CLOSE, i, 0, []) }
+    shut(mut s, i)
     let was = h.html_api.media[i].network
     detach_source(mut s, mut h, i)
     s.players[i].file = media.File.new()
@@ -240,8 +280,9 @@ priv fn media_reset(mut s: Studio, mut h: Host, i: u32) {
 priv fn fresh_html(mut h: Host) {
     if !media_on(h) { h.html_api = HtmlState {}; return }
     let s = studio(mut h)
-    for i in 0u32..s.players.len().to_u32() { if s.players[i].opened { media.say(mut s.out, media.M_CLOSE, i, 0, []) } }
+    for i in 0u32..s.players.len().to_u32() { if s.players[i].opened { media.say(mut s.out, media.M_CLOSE, s.players[i].seat, 0, []) } }
     s.players.clear()
+    s.seats.clear()
     s.sources.clear()
     s.feeds.clear()
     s.urls = Map.new()
@@ -288,11 +329,15 @@ pub fn media_piece(status: u16, range: str, n: u64) -> Option<(u64, u64)> {
 /// A piece of a file came, or won't.
 priv fn media_came(mut s: Studio, mut h: Host, i: u32, generation: u64, head: Option<net.Head>, move bytes: Vec<u8>) {
     if h.html_api.media[i].generation != generation { return }
+    let asked = if s.players[i].fetch is .Some(w) { w.0 } else { 0 }
     s.players[i].fetch = .None
     let at: Option<(u64, u64)> = match head {
         .Some(hd) => media_piece(hd.status, header(hd, "content-range"), bytes.len())
         .None => if bytes.is_empty() { .None } else { .Some((0, bytes.len())) }
     }
+    // Only what was asked for, or all of it. A server that sends anything else would be asked without end.
+    let fits = match at { .Some(a) => a.0 == asked || a.0 == 0 && a.1 == bytes.len() && asked < a.1, .None => false }
+    if !fits || bytes.is_empty() { at = .None }
     if at is .Some(a) {
         s.players[i].has_file = true
         s.players[i].file.give(a.0, bytes, a.1)
@@ -314,11 +359,11 @@ priv fn media_came(mut s: Studio, mut h: Host, i: u32, generation: u64, head: Op
 /// This file can't be played: on to the next source, or an error.
 priv fn media_broken(mut s: Studio, mut h: Host, i: u32, code: u16) {
     let generation = h.html_api.media[i].generation
-    if s.players[i].opened { media.say(mut s.out, media.M_CLOSE, i, 0, []) }
-    s.players[i].opened = false
+    shut(mut s, i)
     s.players[i].has_file = false
-    s.players[i].running = false
     if s.players[i].ready == 0 {
+        // Its buffers know places in the file that goes now.
+        detach_source(mut s, mut h, i)
         s.players[i].file = media.File.new()
         let source = h.html_api.media[i].candidate
         source_failed(mut h, i, generation, source)
@@ -370,7 +415,7 @@ priv fn media_begin(mut s: Studio, mut h: Host, i: u32) {
     s.players[i].paused = false
     media_event(mut s, mut h, i, "play")
     if s.players[i].ready < 3 { media_event(mut s, mut h, i, "waiting") }
-    if s.players[i].opened { media.say(mut s.out, media.M_PLAY, i, 0, []) }
+    if s.players[i].opened { media.say(mut s.out, media.M_PLAY, s.players[i].seat, 0, []) }
 }
 
 priv fn media_halt(mut s: Studio, mut h: Host, i: u32) {
@@ -382,7 +427,7 @@ priv fn media_halt(mut s: Studio, mut h: Host, i: u32) {
     media_event(mut s, mut h, i, "timeupdate")
     media_event(mut s, mut h, i, "pause")
     media_event(mut s, mut h, i, PLAY_STOPPED)
-    if s.players[i].opened { media.say(mut s.out, media.M_PAUSE, i, 0, []) }
+    if s.players[i].opened { media.say(mut s.out, media.M_PAUSE, s.players[i].seat, 0, []) }
 }
 
 priv fn media_seek(mut s: Studio, mut h: Host, i: u32, to: f64) {
@@ -400,7 +445,7 @@ priv fn media_seek(mut s: Studio, mut h: Host, i: u32, to: f64) {
     s.players[i].end_sent = false
     s.players[i].serial = (s.players[i].serial + 1) & 0xffff
     if s.players[i].source == NO_SLOT { s.players[i].file.seek(micros(t)) }
-    if s.players[i].opened { media.say_time(mut s.out, media.M_SEEK, i, s.players[i].serial, micros(t)) }
+    if s.players[i].opened { media.say_time(mut s.out, media.M_SEEK, s.players[i].seat, s.players[i].serial, micros(t)) }
     media_event(mut s, mut h, i, "seeking")
 }
 
@@ -413,7 +458,6 @@ priv fn media_sought(mut s: Studio, mut h: Host, i: u32) {
 
 /// Whether the decoder process is wanted: to play, or to show the picture where playing stands.
 priv fn media_wants_decoder(s: Studio, h: Host, i: u32) -> bool {
-    if i >= MOST_PLAYERS { return false }
     let m: view Play = s.players[i]
     !m.paused || m.near && m.w > 0 && (m.touched || !h.doc.has_attr(h.html_api.media[i].node, base.atom.POSTER))
 }
@@ -462,25 +506,27 @@ priv fn media_drive(mut s: Studio, mut h: Host, i: u32) {
 priv fn media_gain(mut s: Studio, mut h: Host, i: u32) {
     if !s.players[i].opened { return }
     let gain: f32 = if h.html_api.media[i].muted { 0.0 } else { h.html_api.media[i].volume.to_f32() }
-    media.say_number(mut s.out, media.M_GAIN, i, 0, gain)
+    media.say_number(mut s.out, media.M_GAIN, s.players[i].seat, 0, gain)
 }
 priv fn media_speed(mut s: Studio, mut h: Host, i: u32) {
     if !s.players[i].opened { return }
-    media.say_number(mut s.out, media.M_RATE, i, if h.html_api.media[i].pitch { 1 } else { 0 }, h.html_api.media[i].rate.to_f32())
+    media.say_number(mut s.out, media.M_RATE, s.players[i].seat, if h.html_api.media[i].pitch { 1 } else { 0 }, h.html_api.media[i].rate.to_f32())
 }
 
 /// Sends the samples up to a little after `t`.
 priv fn media_send(mut s: Studio, mut h: Host, i: u32, t: i64) {
+    let seat = take_seat(mut s, i)
+    if seat == NO_SLOT { return }
     let out = std.mem.take(mut s.out)
     let fresh = !s.players[i].opened
     if fresh {
-        media.say_open(mut out, i, s.players[i].file.lanes)
-        media.say_time(mut out, media.M_SEEK, i, s.players[i].serial, t)
+        media.say_open(mut out, s.players[i].seat, s.players[i].file.lanes)
+        media.say_time(mut out, media.M_SEEK, s.players[i].seat, s.players[i].serial, t)
         s.players[i].opened = true
         s.players[i].placed = false
         s.players[i].end_sent = false
     }
-    if s.players[i].resync && !fresh { media.say_time(mut out, media.M_SEEK, i, s.players[i].serial, t) }
+    if s.players[i].resync && !fresh { media.say_time(mut out, media.M_SEEK, s.players[i].seat, s.players[i].serial, t) }
     s.players[i].resync = false
     let lanes = s.players[i].file.lanes.len()
     if !s.players[i].placed {
@@ -499,7 +545,7 @@ priv fn media_send(mut s: Studio, mut h: Host, i: u32, t: i64) {
             while at < l.units.len() && l.units[at].dts <= t + SENT_US {
                 // A source has gaps that may be filled yet.
                 if !l.done && at > 0 && l.units[at].dts > l.units[at - 1].dts + l.units[at - 1].length.to_i64() + GAP_US && l.units[at].dts > t { break }
-                media.say_unit(mut out, i, l.track.codec.is_picture(), l.units[at])
+                media.say_unit(mut out, seat, l.track.codec.is_picture(), l.units[at])
                 at += 1
             }
             if !l.done || at < l.units.len() { over = false }
@@ -507,7 +553,7 @@ priv fn media_send(mut s: Studio, mut h: Host, i: u32, t: i64) {
         }
         if over && !s.players[i].end_sent {
             s.players[i].end_sent = true
-            media.say(mut out, media.M_END, i, 0, [])
+            media.say(mut out, media.M_END, s.players[i].seat, 0, [])
         }
         let none: Vec<u64> = []
         let gone = if s.players[i].source == NO_SLOT { s.players[i].file.tidy(t) } else { none }
@@ -517,7 +563,7 @@ priv fn media_send(mut s: Studio, mut h: Host, i: u32, t: i64) {
     if fresh {
         media_gain(mut s, mut h, i)
         media_speed(mut s, mut h, i)
-        if !s.players[i].paused { media.say(mut s.out, media.M_PLAY, i, 0, []) }
+        if !s.players[i].paused { media.say(mut s.out, media.M_PLAY, s.players[i].seat, 0, []) }
     }
 }
 
@@ -537,7 +583,7 @@ priv fn media_told(mut s: Studio, mut h: Host, i: u32, serial: u32, x: media.Sta
         s.players[i].running = false
         if h.doc.has_attr(h.html_api.media[i].node, base.atom.LOOP) {
             media_seek(mut s, mut h, i, 0.0)
-            if s.players[i].opened { media.say(mut s.out, media.M_PLAY, i, 0, []) }
+            if s.players[i].opened { media.say(mut s.out, media.M_PLAY, s.players[i].seat, 0, []) }
             return
         }
         if h.html_api.media[i].duration.is_finite() { h.html_api.media[i].time = h.html_api.media[i].duration }
@@ -652,7 +698,7 @@ pub fn Page.media_hear(mut p: Page, b: [u8]) {
     let back = p.host.at
     for m in media.heard(b) {
         if m.kind == media.M_CODECS { s.codecs = std.text.from_utf8_lossy(m.body); continue }
-        let i = m.player
+        let i = if m.player.to_u64() < s.seats.len() { s.seats[m.player] } else { NO_SLOT }
         if i.to_u64() >= s.players.len() || s.players[i].doc >= p.host.documents() { continue }
         p.host.enter(s.players[i].doc)
         media_heard(mut s, mut p.host, i, m)
@@ -744,14 +790,21 @@ priv fn media_place(mut s: Studio, mut h: Host, i: u32, top: bool) -> Option<Med
     let size = h.view.size
     let scroll = h.view.scroll
     s.players[i].near = at is .Some(r) && !r.intersect(base.Rect { x: scroll.x, y: scroll.y - size.h, w: size.w, h: size.h * 3.0 }).is_empty()
+    if s.players[i].opened && s.players[i].paused && !s.players[i].near {
+        // Nobody sees or hears it. Its picture comes back with it.
+        if s.players[i].showing { s.players[i].touched = true }
+        shut(mut s, i)
+    }
     media_drive(mut s, mut h, i)
     let .Some(r) = at else { return .None }
     let controls = h.doc.has_attr(n, base.atom.CONTROLS)
     if !s.players[i].near || !s.players[i].showing && !controls { return .None }
+    let seat = take_seat(mut s, i)
+    if seat == NO_SLOT { return .None }
     let fixed = media_fixed(h, n)
     let end = h.html_api.media[i].duration
     .Some(MediaPlace {
-        player: i, at: r.offset(0.0 - scroll.x, if fixed { 0.0 - scroll.y } else { 0.0 })
+        player: seat, at: r.offset(0.0 - scroll.x, if fixed { 0.0 - scroll.y } else { 0.0 })
         fixed, picture: s.players[i].showing, controls, paused: s.players[i].paused, muted: h.html_api.media[i].muted
         time: media_time(s, h, i).to_f32(), length: if end.is_finite() { end.to_f32() } else { 0.0 }, volume: h.html_api.media[i].volume.to_f32()
     })
@@ -913,6 +966,14 @@ priv fn media_ranges(mut rt: js.Runtime, this: base.NodeId, all: bool) -> Handle
 }
 pub fn HTMLMediaElement_buffered(mut rt: js.Runtime, this: base.NodeId) -> Handle { media_ranges(mut rt, this, false) }
 pub fn HTMLMediaElement_seekable(mut rt: js.Runtime, this: base.NodeId) -> Handle { media_ranges(mut rt, this, true) }
+
+/// An object without ranges, which may be in the place of an old one that had some.
+priv fn no_spans(mut h: Host, made: Handle) {
+    if !media_on(h) { return }
+    let s = studio(mut h)
+    let _ = s.spans.remove(made.ix)
+    put_studio(h, move s)
+}
 
 priv fn spans_of(mut h: Host, this: Handle) -> Vec<(f64, f64)> {
     if !media_on(h) { return [] }

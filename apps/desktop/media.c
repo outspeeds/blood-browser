@@ -165,7 +165,10 @@ static void halt(Player *p) {
     p->time = time_now(p);
     p->running = FALSE;
     if (p->sound) sound_run(p->sound, FALSE);
-    if (p->has_video) media_send(M_HOLD, p->number, 0, NULL, 0, NULL, 0);
+    if (!p->has_video) return;
+    media_send(M_HOLD, p->number, 0, NULL, 0, NULL, 0);
+    // The window forgets those that went out with their pixels, and nobody sends them again.
+    if (pixels) for (int i = 0; i < SLOTS; i++) if (p->place[i].state == READY) p->place[i].state = FREE;
 }
 
 // ---- Pictures ----
@@ -309,8 +312,8 @@ static void turn_pictures(Player *p) {
         }
         int i = free_place(p);
         if (!p->ahead_count || i < 0) return;
-        // A page that isn't playing needs one picture, not four.
-        if (!p->play && p->seeked && any_ready(p)) return;
+        // While the clock stands still one picture is enough. Each would be shown at once, until none is left to start with.
+        if (!p->running && p->seeked) return;
         Picture k = p->ahead[0];
         memmove(p->ahead, p->ahead + 1, sizeof(Picture) * (size_t)--p->ahead_count);
         if (!show(p, &k, i)) { drop_picture(&k); video_failed(p); return; }
@@ -346,6 +349,9 @@ static void pcm_skip(Player *p, size_t frames) {
     p->previous -= (double)frames;
 }
 
+// Plain sound that sample_at reads, and no other: it takes as many bytes for each as these numbers say.
+static BOOL known_bits(uint32_t bits) { return bits == 8 || bits == 16 || bits == 24 || bits == 32; }
+
 static float sample_at(const uint8_t *from, uint32_t bits, size_t i) {
     switch (bits) {
         case 8: return (float)(from[i] - 128) / 128.0f;
@@ -359,7 +365,8 @@ static float sample_at(const uint8_t *from, uint32_t bits, size_t i) {
 // Adds decoded sound that starts at `pts`. More than two channels become two.
 static void pcm_add(Player *p, const uint8_t *from, size_t frames, uint32_t bits, uint32_t channels, uint32_t rate, int64_t pts) {
     uint32_t to = channels > 2 ? 2 : channels;
-    if (!channels || !rate) return;
+    // A slower one has no whole frame in the stretcher's pieces of 10 ms, which would then never end.
+    if (!channels || rate < 1000 || rate > 768000) return;
     if (p->channels != to || p->rate != rate) {
         sound_close(p->sound);
         p->sound = NULL;
@@ -666,7 +673,7 @@ static void open_player(int i, const Packet *k) {
     }
     if (p->o.audio) {
         BOOL plain = p->o.audio == TAG('p', 'c', 'm', ' ');
-        p->has_audio = plain ? p->o.channels && p->o.rate : SUCCEEDED(decoder_open(&p->audio, &p->o, FALSE, audio_setup, NULL));
+        p->has_audio = plain ? p->o.channels && p->o.rate >= 1000 && known_bits(p->o.bits) : SUCCEEDED(decoder_open(&p->audio, &p->o, FALSE, audio_setup, NULL));
         if (!p->has_audio) media_send(M_FAILED, i, 2, NULL, 0, NULL, 0);
     }
 }

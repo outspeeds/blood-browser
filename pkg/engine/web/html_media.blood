@@ -50,7 +50,11 @@ pub fn HTMLMediaElement_load(mut rt: js.Runtime, this: base.NodeId) {
     HTMLMediaElement_set_current_time(mut rt, this, 0.0)
     media_request(mut rt.host, this)
 }
-pub fn HTMLMediaElement_played(mut rt: js.Runtime) -> Handle { add_time_ranges(mut rt, TimeRanges {}) }
+pub fn HTMLMediaElement_played(mut rt: js.Runtime) -> Handle {
+    let made = add_time_ranges(mut rt, TimeRanges {})
+    no_spans(mut rt.host, made)
+    made
+}
 pub struct HtmlMedia {
     pub volume: f64 = 1.0
     pub muted: bool = false
@@ -153,7 +157,9 @@ pub fn HTMLMediaElement_get_start_date(mut rt: js.Runtime) -> js.Value {
 pub struct VideoPlaybackQuality { pub created: f64 = 0.0 }
 pub fn HTMLVideoElement_get_video_playback_quality(mut rt: js.Runtime, this: base.NodeId) -> Handle {
     let created = Performance_now(rt)
-    add_video_playback_quality(mut rt, VideoPlaybackQuality { created })
+    let made = add_video_playback_quality(mut rt, VideoPlaybackQuality { created })
+    note_counts(mut rt.host, this, made)
+    made
 }
 pub fn VideoPlaybackQuality_creation_time(rt: js.Runtime, this: Handle) -> f64 { rt.host.slots.video_playback_quality.at[this.ix].created }
 pub fn VideoPlaybackQuality_corrupted_video_frames() -> u32 { 0 }

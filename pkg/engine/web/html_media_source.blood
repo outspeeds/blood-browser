@@ -135,11 +135,7 @@ priv fn resend_from(mut s: Studio, i: u32, was: Vec<i64>) {
 
 /// A track came or went: the decoder process has to begin again.
 priv fn begin_again(mut s: Studio, i: u32) {
-    if s.players[i].opened { media.say(mut s.out, media.M_CLOSE, i, 0, []) }
-    s.players[i].opened = false
-    s.players[i].placed = false
-    s.players[i].sent.clear()
-    s.players[i].running = false
+    shut(mut s, i)
 }
 
 /// Whether the source of player `i` has said what all of its buffers hold.
@@ -191,12 +187,7 @@ priv fn append_to(mut s: Studio, mut h: Host, f: u32, bytes: [u8]) -> str {
         if all > MOST_WAITING { return "QuotaExceededError" }
     }
     swap_lanes(mut s, f, i)
-    if s.feeds[f].sequence {
-        // Pieces follow each other, whatever times they have.
-        let end: i64 = 0
-        for l in s.feeds[f].stream.lanes { for r in l.ranges() { end = std.num.max(end, r.1) } }
-        s.feeds[f].stream.follow(end)
-    }
+    s.feeds[f].stream.sequence = s.feeds[f].sequence
     s.feeds[f].stream.append(bytes)
     if s.feeds[f].stream.fresh && s.feeds[f].lanes.is_empty() {
         for l in mut s.feeds[f].stream.lanes {
@@ -340,6 +331,10 @@ pub fn MediaSource_remove_source_buffer(mut rt: js.Runtime, this: Handle, buffer
     s.feeds[f].stream = media.Stream.new()
     s.sources[k].feeds.retain({ x => x != f })
     begin_again(mut s, i)
+    if s.players[i].file.lanes.is_empty() {
+        s.players[i].has_file = false
+        s.players[i].ready = std.num.min(s.players[i].ready, 1)
+    }
     let list = s.sources[k].list
     tell_source(mut s, mut rt.host, i, "l", list, "removesourcebuffer")
     put_studio(rt.host, move s)
