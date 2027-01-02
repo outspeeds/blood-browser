@@ -373,3 +373,16 @@ test "a press whose target is not draggable by the first move selects text" {
     p.close_heap(heap)
     assert p.evaluate("log.join()+getSelection().toString()")? == "\"Text\""
 }
+
+test "somebody can follow any number of links, and a slow server doesn't hold up the page" {
+    let p = input_page("<a id=x href='/next'>next</a>")?
+    defer p.close()
+    p.host.o.live = true
+    p.hops = MAX_REFRESHES
+    let before = now()
+    p.click_at(60.0, 30.0)?
+    assert p.host.doc.url == "https://events.test/next" && p.hops == 1
+    let _ = p.goto("https://events.test/other")?
+    assert p.host.doc.url == "https://events.test/other" && p.host.view.phase is .Requested
+    assert now() - before < 2_000_000_000
+}

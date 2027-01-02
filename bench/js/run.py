@@ -10,7 +10,7 @@ import tempfile
 
 here = Path(__file__).resolve().parent
 repo = here.parents[1]
-bin_path = repo / 'out/jsbench'
+bin_path = repo / 'out' / ('jsbench.exe' if sys.platform == 'win32' else 'jsbench')
 
 
 def fixture(name):

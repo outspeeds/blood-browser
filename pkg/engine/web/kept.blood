@@ -1,0 +1,132 @@
+/// Cookies, local storage and IndexedDB that outlive this process. Somebody outside keeps them and gives each page those
+/// of the sites it goes to, and no others. What the page changes goes back the same way.
+///
+/// Every request for a page waits until what is kept of its site is here, also after a redirect: a server that
+/// misses its cookies would begin a new session and overwrite the kept one.
+namespace web
+
+/// Local storage of one origin: a key, its value, the next key.
+@derive(std.Json)
+pub struct Shelf { pub origin: str, pub items: Vec<str> }
+
+/// One change of local storage. Without a key all of it went, without a value that key.
+@derive(std.Json)
+pub struct ShelfChange { pub origin: str, pub url: str, pub key: Option<str>, pub value: Option<str>, pub first: bool }
+
+/// What travels between a page and whoever keeps it. `site` says which site this is all of, "" for news.
+@derive(std.Json)
+pub struct Kept { pub site: str, pub cookies: Vec<net.Cookie>, pub shelves: Vec<Shelf>, pub changes: Vec<ShelfChange>, pub databases: Vec<KeptData> = [] }
+
+/// The site of an address, like `example.co.uk`, "" when it has none to keep anything for.
+pub fn kept_site(url: str) -> str {
+    let u = std.url.parse(url) catch { std.Malformed { .. } => return "" }
+    if u.scheme is "http" | "https" { net.site_of(u.host) } else { "" }
+}
+
+/// Somebody keeps things. `Tools.names` holds the sites that are here already.
+pub fn Tools.keeps(t: Tools) -> bool { t.person() && !t.names.is_empty() }
+
+fn Tools.knows(t: Tools, site: str) -> bool {
+    let found = false
+    t.names.for_each { _, x => if x == site { found = true } }
+    found
+}
+
+/// Send the request for a page, or hold it until its site is known.
+priv fn page_goes(mut h: Host, id: net.ReqId, move req: net.Request) {
+    let site = kept_site(req.url)
+    if site.is_empty() || !h.tools.keeps() || h.tools.knows(site) { h.io.send(.Start { id, req: move req }); return }
+    h.io.tap.held.push((id, move req))
+}
+
+priv fn start_page(mut h: Host, move req: net.Request) -> net.ReqId {
+    let id = h.io.fresh_id()
+    // Then each redirect comes here instead of being followed there.
+    req.inspect = h.tools.keeps()
+    page_goes(mut h, id, move req)
+    id
+}
+
+/// Whether the event was news of cookies, or a redirect to follow.
+priv fn kept_event(mut h: Host, ev: net.Event) -> bool {
+    if saving_event(mut h, ev) { return true }
+    match ev {
+        .CookieList { cookies, .. } => {
+            if !cookies.is_empty() { hand_out(mut h, 'c', 0, std.bytes.of_str(std.json.encode(cookies))) }
+            true
+        }
+        .CookieBatch(cookies) => { hand_out(mut h, 'c', 0, std.bytes.of_str(std.json.encode(cookies))); true }
+        .Head { id, head } => {
+            if head.hop.is_empty() { return false }
+            if h.loads.contains(id.raw) { page_goes(mut h, id, head.hop[0].clone()) }
+            true
+        }
+        _ => false
+    }
+}
+
+/// The address of a page that waits for what is kept of its site.
+pub fn Host.awaits_site(h: Host) -> Option<str> {
+    for x in h.io.tap.held { if h.loads.contains(x.0.raw) { return .Some(x.1.url.clone()) } }
+    .None
+}
+
+/// Take what is kept of a site, or another page's changes, and let pages go that waited for it.
+pub fn Host.take_kept(mut h: Host, kept: Kept) {
+    if !h.tools.person() { return }
+    if !kept.site.is_empty() {
+        if h.tools.names.is_empty() { h.io.send(.WatchCookies) }
+        if !h.tools.knows(kept.site) { let n = h.tools.names.len().to_u32(); h.tools.names.insert(n, kept.site.clone()) }
+        for s in kept.shelves {
+            let items: Vec<(str, str)> = []
+            for i in 0..s.items.len() / 2 { items.push((s.items[2 * i].clone(), s.items[2 * i + 1].clone())) }
+            h.set_local_storage(s.origin, items)
+        }
+    }
+    h.put_data(kept.databases)
+    let list: Vec<net.Cookie> = []
+    for c in kept.cookies { if h.keeps_cookie(c) { list.push(c.clone()) } }
+    if !list.is_empty() { h.io.send(.LoadCookies(move list)) }
+    for c in kept.changes {
+        if !h.tools.knows(kept_site(c.origin)) { continue }
+        let old: Option<str> = .None
+        if c.key is .Some(k) { for a in h.platform.areas { if !a.session && a.origin == c.origin { old = a.data.items.lookup(k) } } }
+        h.receive_storage_change(c.origin, c.key.clone(), move old, c.value.clone(), c.url)
+    }
+    for x in std.mem.take(mut h.io.tap.held) {
+        if h.loads.contains(x.0.raw) { page_goes(mut h, x.0, x.1.clone()) }
+    }
+}
+
+/// Nobody answered: go without.
+pub fn Host.stop_waiting(mut h: Host) {
+    for x in std.mem.take(mut h.io.tap.held) { if h.loads.contains(x.0.raw) { h.io.send(.Start { id: x.0, req: x.1.clone() }) } }
+}
+
+/// Cookies of other sites inside a page end with this process.
+priv fn Host.keeps_cookie(h: Host, c: net.Cookie) -> bool {
+    h.tools.knows(net.site_of(c.domain)) || !c.partition.is_empty() && h.tools.knows(kept_site(c.partition))
+}
+
+/// Ask the network thread which cookies changed. `take_changes` has them a little later.
+pub fn Host.ask_cookies(mut h: Host) {
+    if !h.tools.keeps() { return }
+    let id = h.io.fresh_id()
+    h.io.send(.CookieChanges(id))
+}
+
+/// What changed since the last time and is worth keeping.
+pub fn Host.take_changes(mut h: Host) -> Option<Kept> {
+    if !h.tools.keeps() { return .None }
+    let out = Kept { site: "", cookies: [], shelves: [], changes: [] }
+    for list in std.mem.take(mut h.tools.wire) {
+        if list[0] != 'c' { h.tools.wire.push(list.clone()); continue }
+        let cookies = std.json.decode_bytes<Vec<net.Cookie>>(list[5..]) ?? continue
+        for c in cookies { if h.keeps_cookie(c) { out.cookies.push(c.clone()) } }
+    }
+    for m in h.take_storage_mutations() {
+        if h.tools.knows(kept_site(m.origin)) { out.changes.push(ShelfChange { origin: m.origin.clone(), url: m.url.clone(), key: m.key.clone(), value: m.value.clone(), first: m.remove_first }) }
+    }
+    out.databases = h.take_data()
+    if out.cookies.is_empty() && out.changes.is_empty() && out.databases.is_empty() { .None } else { .Some(move out) }
+}

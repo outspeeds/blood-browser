@@ -1,0 +1,23 @@
+namespace pagehost
+
+test "a picture further down is asked for once the view comes near it" {
+    let p = web.Page.open(net.Handle.offline()?, person())
+    defer p.close()
+    let v = Easel {}
+    let hand = Hand {}
+    let r = Request { op: IDLE, w: 200, h: 100, scale: 1.0, x: 5.0, y: 5.0, amount: 0 }
+    v.fit(mut p, r)
+    let _ = p.set_content("<!doctype html><body style='margin:0'><p>Words</p><div style='height:5000px'></div><img loading=lazy width=50 height=50 src=https://a.test/a.png><div style='height:3000px'></div>", "https://a.test/")
+    let end = std.perf.now_ns() + 300 * MS
+    while std.perf.now_ns() < end { let _ = p.pump(end); let _ = v.update(mut p, mut hand, r, true)? }
+    assert p.host.view.lazy.len() == 1
+    r.op = SCROLL_TO
+    r.amount = 4500
+    p.scroll_view(5.0, 5.0, 4500.0)
+    let _ = v.update(mut p, mut hand, r, false)?
+    end = std.perf.now_ns() + 50 * MS
+    while std.perf.now_ns() < end { let _ = p.pump(end) }
+    r.op = IDLE
+    let _ = v.update(mut p, mut hand, r, false)?
+    assert p.host.view.lazy.is_empty() && p.host.view.scroll.y == 4500.0
+}

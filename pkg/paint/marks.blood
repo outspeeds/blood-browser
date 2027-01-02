@@ -1,0 +1,60 @@
+/// Marks on text that was found. They live in the map of the selection, above every text node's number, so
+/// that it holds both: `LIST | node` has the first mark of a node and how many follow, `MARK | i` the bytes
+/// of one, and `NOW` the node and first byte of the one shown just now.
+namespace paint
+
+priv const LIST: u32 = 0x4000_0000
+priv const MARK: u32 = 0x8000_0000
+priv const NOW: u32 = 0xffff_ffff
+
+/// Replace all marks: a node and its bytes from and to, in the order of the page.
+pub fn Cache.mark(mut c: Cache, marks: Vec<(u32, u32, u32)>, now: u64) {
+    for k in c.selection.keys_view().to_vec() { if k >= LIST { let _ = c.selection.remove(k) } }
+    for i in 0..marks.len() {
+        let (node, from, to) = marks[i]
+        let n = i.to_u32()
+        c.selection.insert(MARK | n, (from, to))
+        let list = c.selection.lookup(LIST | node) ?? (n, 0u32)
+        c.selection.insert(LIST | node, (list.0, n + 1 - list.0))
+        if i == now { c.selection.insert(NOW, (node, from)) }
+    }
+}
+
+/// Forget the selection and keep the marks.
+pub fn Cache.unselect(mut c: Cache) {
+    for k in c.selection.keys_view().to_vec() { if k < LIST { let _ = c.selection.remove(k) } }
+}
+
+/// Whether a key of `Cache.selection` is a text node.
+pub fn is_selected(key: u32) -> bool { key < LIST }
+
+/// Light text gets a dark mark, so it stays readable.
+pub fn mark_color(ink: base.Color, now: bool) -> base.Color {
+    let light = ink.r.to_u32() * 3 + ink.g.to_u32() * 6 + ink.b.to_u32() > 1400
+    if light { return if now { base.Color { r: 196, g: 84, b: 0, a: 255 } } else { base.Color { r: 122, g: 98, b: 0, a: 255 } } }
+    if now { base.Color { r: 255, g: 158, b: 64, a: 255 } } else { base.Color { r: 255, g: 232, b: 92, a: 255 } }
+}
+
+/// Paint the marks behind a fragment of text at `x`, in a line that covers `band`.
+priv fn paint_marks(mut p: Painter, fr: layout.Frag, box: layout.LBox, run: fonts.Run, x: f32, band: (f32, f32), ink: base.Color) {
+    let .Some(list) = p.cache.selection.lookup(LIST | box.node.ix) else { return }
+    let now = p.cache.selection.lookup(NOW)
+    for i in list.0..list.0 + list.1 {
+        let .Some(bytes) = p.cache.selection.lookup(MARK | i) else { continue }
+        let span = selection_span(fr, box, run, bytes)
+        if span.1 <= span.0 { continue }
+        let here = now is .Some(at) && at.0 == box.node.ix && at.1 == bytes.0
+        p.c.fill_rect(rect(x + span.0, band.0, span.1 - span.0, band.1), mark_color(ink, here))
+    }
+}
+
+test "marks and the selection share a map" {
+    let c = Cache.new()
+    c.selection.insert(7, (0, 4))
+    c.mark([(5, 1, 3), (7, 2, 4), (7, 6, 8)], 1)
+    assert c.selection.lookup(LIST | 7) == .Some((1u32, 2u32)) && c.selection.lookup(MARK | 2) == .Some((6u32, 8u32)) && c.selection.lookup(NOW) == .Some((7u32, 2u32))
+    c.unselect()
+    assert c.selection.lookup(7).is_none() && c.selection.len() == 6
+    c.mark([], 0)
+    assert c.selection.is_empty()
+}

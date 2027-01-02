@@ -309,6 +309,19 @@ priv fn layout_options(h:Host) -> layout.Options {
     opts
 }
 
+/// Images that haven't failed but aren't here either, as `natural_sizes` has them.
+priv fn coming_images(h: Host) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for n in h.view.lazy { out.push(n.ix) }
+    h.view.images.for_each { node, use =>
+        if h.images[use.ix].state is .Loading { out.push(node) }
+    }
+    for x in h.view.undecided {
+        if h.view.images.lookup(x.0.ix).is_none() && source_of(h, x.0).is_some() { out.push(x.0.ix) }
+    }
+    out
+}
+
 /// Natural sizes of images, frames and other replaced elements, by node.
 priv fn natural_sizes(h: Host) -> Map<u32, layout.Replaced> {
     let out: Map<u32, layout.Replaced> = Map.new()
@@ -647,6 +660,7 @@ pub fn Host.prepare_pictures(mut h: Host, clip: base.Rect) {
         }
     }
     h.view.frame_pictures.for_each { node, at => shown.push((node, at)) }
+    for n in coming_images(h) { h.pictures.by_node.insert(n, paint.COMING) }
     for i in 0..shown.len() { h.pictures.by_node.insert(shown[i].0, shown[i].1) }
     cv_pictures(mut h)
     h.clock.mark("image map")
@@ -756,7 +770,9 @@ priv fn paint_bands(mut h: Host, clip: base.Rect, backdrop: base.Color) -> raste
 
 pub fn Host.repaint_for_fonts(mut h: Host) -> bool {
     if !h.load_missing_fonts() { return false }
+    let marks = std.mem.take(mut h.paint_cache.selection)
     h.paint_cache = paint.Cache.new()
+    h.paint_cache.selection = move marks
     true
 }
 
@@ -805,7 +821,7 @@ priv fn snapshot_ranges(mut p: Page) {
 /// Convert UTF-16 DOM range endpoints once for paint's byte-indexed glyphs.
 /// A range never crosses document boundaries, even during frame painting.
 pub fn paint_selection(mut h: Host) {
-    h.paint_cache.selection.clear()
+    h.paint_cache.unselect()
     let handle = h.dom.selection.range
     let selected = h.view.selected_range
     if handle.is_some() && handle.ix < h.slots.abstract_range.at.len() { selected = .Some(h.slots.abstract_range.at[handle.ix]) }
@@ -829,6 +845,7 @@ pub fn paint_selection(mut h: Host) {
     // Their `::selection` styles are made only now.
     let seen: Set<u32> = Set.new()
     for i in h.paint_cache.selection.keys_view().to_vec() {
+        if !paint.is_selected(i) { continue }
         let up = base.NodeId { ix: i }
         while up.is_some() && !seen.contains(up.ix) {
             seen.insert(up.ix)

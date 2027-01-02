@@ -394,6 +394,8 @@ pub struct Config {
     pub cache_dir: str = ""
     /// Host paths captured before fork (the environment service is not shareable).
     pub profile_dir: str = ""
+    /// Another process is making the font index right now: wait for it a little.
+    pub index_coming: bool = false
     pub font_dirs: Vec<str> = []
     pub home: str = ""
     pub data_home: str = ""

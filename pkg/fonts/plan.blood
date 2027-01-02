@@ -376,7 +376,7 @@ priv fn make_plan(d: [u8], f: Font, script: u32, rtl: bool, lang: u32, o: ShapeO
 
 /// Features whose place in a word decides who gets them; asking for them on a page changes nothing.
 priv fn is_positional(t: u32) -> bool {
-    for x in ["isol", "init", "medi", "fina", "fin2", "fin3", "med2", "numr", "dnom"] { if tag4(x) == t { return true } }
+    for x in ["isol", "init", "medi", "fina", "fin2", "fin3", "med2"] { if tag4(x) == t { return true } }
     false
 }
 

@@ -1109,6 +1109,20 @@ priv fn note_appended_rule(mut e:Engine, cascade_index:u32, rule:Rule, active:bo
     }
 }
 
+/// The same for a rule of a user sheet. Those have no outline: they only ever come.
+priv fn note_user_rule(mut e:Engine, rule:Rule) {
+    let names:Vec<u32> = []
+    for sel in rule.selectors.items {
+        names.clear()
+        if subject_names(sel.parts[sel.parts.len()-1], mut names) {
+            for name in names { e.sheet_names.insert(name) }
+            continue
+        }
+        let above = crossed(sel)
+        if above == 0 { e.sheets_whole = true } else { e.sheet_insides.insert(above) }
+    }
+}
+
 priv fn has_name(names:Set<u32>, d:dom.Document, n:base.NodeId) -> bool {
     let el = d.at(n)
     if names.contains(hash_lower(d.atoms.text(el.name))) || el.id != base.NO_ATOM && names.contains(hash_lower(d.atoms.text(el.id))) { return true }

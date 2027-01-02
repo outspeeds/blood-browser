@@ -295,6 +295,9 @@ priv fn spot(mut p: web.Page, x: f32, y: f32) -> u32 {
 
 priv fn Hand.glows(m: Hand) -> bool { m.awake && ((std.perf.now_ns() - m.since_ns) / BLINK_NS) % 2 == 0 }
 
+/// A key was let go. That seldom changes anything, so what it does change can be drawn on the next idle turn.
+pub fn lets_go(r: Request) -> bool { r.op == 71 && r.amount == 1 }
+
 /// Whether the picture needs the caret drawn or taken away.
 pub fn Hand.blinks(m: Hand) -> bool { m.caret && m.glows() != m.lit }
 
@@ -324,6 +327,19 @@ pub fn Hand.draw_caret(mut m: Hand, mut p: web.Page, mut map: raster.Bitmap, cli
             map.px[i + 3] = 255
         }
     }
+}
+
+/// Where the caret is on the page, in page points, while it is lit. Draw it there from now on.
+pub fn Hand.caret_at(mut m: Hand, mut p: web.Page) -> Option<base.Rect> {
+    let none = raster.Bitmap { w: 0, h: 0, px: [] }
+    m.draw_caret(mut p, mut none, base.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
+    if !m.caret || !m.lit { return .None }
+    let doc = key_doc(mut p)
+    p.host.enter(doc)
+    let found = web.caret_box(mut p.host)
+    p.host.enter(p.top)
+    let .Some(c) = found else { return .None }
+    .Some(outward(mut p, doc, c.0).offset(p.host.view.scroll.x, p.host.view.scroll.y))
 }
 
 /// Typing brings the caret into view, in its field and on the page.

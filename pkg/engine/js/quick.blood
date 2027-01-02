@@ -246,7 +246,7 @@ priv fn quick_string(mut rt: Runtime, q: u8, at: u32, argc: u32) -> Value fails 
         }
         if start >= end { EMPTY_STRING } else { rt.substring(text, start.to_u32(), end.to_u32()) }
     } else if q == Q_LOWER || q == Q_UPPER {
-        if c.len < 2 || !is_ascii(rt.narrow(c)) { return EMPTY }
+        if c.len == 0 || !is_ascii(rt.narrow(c)) { return EMPTY }
         ascii_case(mut rt, text, c, q == Q_LOWER)
     } else {
         if argc != 1 || c.len > 256 { return EMPTY }

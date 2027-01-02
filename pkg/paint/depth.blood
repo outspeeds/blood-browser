@@ -100,6 +100,15 @@ priv fn plan_depth(mut sc:Scene,t:layout.Tree,st:css.Styles) {
     }
 }
 
+/// What an item's plane does to what lies in it. Nothing for one seen in perspective, which no such matrix can do.
+priv fn flat_matrix(sc: Scene, ix: u32) -> base.Affine {
+    let .Some(s) = sc.spatial.lookup(ix) else { return base.IDENTITY }
+    let m = s.matrix
+    if m[3] != 0.0 || m[7] != 0.0 || !(m[15] > 0.0) { return base.IDENTITY }
+    let k = 1.0f32 / m[15]
+    base.Affine { a: m[0] * k, b: m[1] * k, c: m[4] * k, d: m[5] * k, e: m[12] * k, f: m[13] * k }
+}
+
 priv fn hides_back(st:css.Styles,id:u32) -> bool { resolved(st,id,css.prop.BACKFACE_VISIBILITY) is .Some(.Kw(css.kw.HIDDEN)) }
 
 /// Whether a plane with a hidden back faces away. That's the sign of z in the inverse matrix, so a mirror

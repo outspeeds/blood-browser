@@ -1,0 +1,53 @@
+/// Machine code for hot loops (`pkg/jsjit`). It is off unless the program gets `--kernels`: the page sandbox forbids
+/// new executable memory. Even then the interpreter does the work if `BLOOD_JS_JIT=0` is set or Windows refuses.
+namespace pagehost
+
+pub const KERNELS: str = "--kernels"
+
+/// Takes the switch out of the arguments, wherever it stands. The answer is the setting `jsjit.enabled` reads.
+/// The starter of a locked process passes its command line on as it was, so the switch is taken out there again.
+pub fn kernel_mode(mut args: Vec<str>) -> str needs { std.sys.Env } {
+    if take_switch(mut args) { std.sys.Env.var("BLOOD_JS_JIT") ?? "" } else { "0" }
+}
+
+priv fn take_switch(mut args: Vec<str>) -> bool {
+    let found = false
+    let kept: Vec<str> = []
+    for a in args { if a == KERNELS { found = true } else { kept.push(a.clone()) } }
+    args = move kept
+    found
+}
+
+/// Runs `body` with a mailbox to a thread of its own, the only one that holds native code. `body` takes the
+/// mailbox for its page. There is one such thread in a process, and it sleeps when no loop is hot.
+pub fn with_kernels<R>(mode: str, move io: net.Handle, body: (move net.Handle, mut Option<jsjit.Port>) -> R) -> R
+    needs { jsjit.Native, std.tasks.Tasks, std.sys.Stdio } {
+    if !jsjit.enabled(mode, 3) {
+        if mode != "0" { std.sys.Stdio.eprintln("kernels can't run here; the interpreter does their work") }
+        let none: Option<jsjit.Port> = .None
+        let r = body(move io, mut none)
+        if move none is .Some(p) { p.close() }
+        return r
+    }
+    let (jobs, back, mine) = jsjit.open()
+    defer jobs.release()
+    defer back.release()
+    scope {
+        let task = fork { jsjit.serve(jobs, back) }
+        let port = Option.Some(move mine)
+        let r = body(move io, mut port)
+        if move port is .Some(p) { p.close() }
+        jobs.close()
+        let stats = std.tasks.Task.join_ok(move task)
+        if mode == "trace" { std.sys.Stdio.eprintln(stats.text()) }
+        r
+    }
+}
+
+test "the switch can stand anywhere and leaves the other arguments alone" {
+    let args: Vec<str> = ["serve", "--kernels", "--block", "ads.txt"]
+    assert take_switch(mut args)
+    assert args == ["serve", "--block", "ads.txt"]
+    assert !take_switch(mut args)
+    assert args.len() == 3
+}

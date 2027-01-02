@@ -295,6 +295,25 @@ test "prepare sizes the largest visible use once, not the offscreen one" {
     assert pixel(bm,17,17) == rgb(23,51,114)
 }
 
+test "an image that is still to come leaves its place empty, a failed one shows the icon" {
+    let pg = page(64.0,64.0)
+    let b = add_box(mut pg,1,"img",rect(0.0,0.0,40.0,40.0),base.TRANSPARENT)
+    pg.t.boxes[b].kind = .Replaced
+    let n = pg.t.boxes[b].node
+    pg.d.set_attr(n,base.atom.SRC,"x")
+    let failed = shot(mut pg)
+    pg.im.by_node.insert(n.ix,COMING)
+    let waiting = shot(mut pg)
+    let marks: u64 = 0
+    for y in 0u32..40 {
+        for x in 0u32..40 {
+            if pixel(failed,x,y) != base.WHITE { marks += 1 }
+            assert pixel(waiting,x,y) == base.WHITE
+        }
+    }
+    assert marks > 40
+}
+
 test "backdrop filter affects only the border box" {
     let pg = page(40.0,24.0)
     pg.s.pool[1].background = base.BLACK
@@ -442,7 +461,7 @@ test "the letter at a position in text that isn't all valid" {
     assert letter_at(b, 10) == 0xFFFD && letter_at(b, 11) == 0xFFFD && letter_at(b, 12) == 32
 }
 
-test "scene cache key invalidates on viewport, motion, scroll, and awake changes" {
+test "scene cache key invalidates on viewport, scroll, and awake changes, and style passes drop the scene" {
     let pg = page(80.0, 60.0)
     let b = add_box(mut pg, 1, "div", rect(4.0, 4.0, 20.0, 20.0), rgb(200, 30, 40))
     // Synthetic doc.version == 0 never caches.
@@ -463,10 +482,8 @@ test "scene cache key invalidates on viewport, motion, scroll, and awake changes
     pg.t.all_awake = false
     let k_awake = scene_cache_key(pg.t, pg.d, pg.s)
     assert k_awake != 0 && k_awake != k_scroll
-    // Active motion disables scene caching.
+    // A page that only has a transition somewhere keeps its scene too.
     pg.s.motion = 1
-    assert scene_cache_key(pg.t, pg.d, pg.s) == 0
-    pg.s.motion = 0
 
     // Reusing cached Scene across two renders produces identical pixels once armed via scene_for.
     let cache = Cache.new()
@@ -476,6 +493,34 @@ test "scene cache key invalidates on viewport, motion, scroll, and awake changes
     assert cache.cached_scene.is_some()
     let second = render_with(mut cache, pg.t, pg.d, pg.s, mut pg.db, pg.im, o)
     assert second.px == first.px
+    // What an animation changes comes with a new style pass.
+    pg.s.pool[b].opacity = 0.5
+    cache.scene_for(0, 2)
+    assert cache.cached_scene.is_none()
+    let third = render_with(mut cache, pg.t, pg.d, pg.s, mut pg.db, pg.im, o)
+    assert third.px != first.px && third.px == render(pg.t, pg.d, pg.s, mut pg.db, pg.im, o).px
+}
+
+test "a kept scene follows fixed boxes, and what is in them" {
+    let pg = page(80.0, 200.0)
+    pg.d.version = 1
+    let _ = add_box(mut pg, 1, "div", rect(0.0, 30.0, 80.0, 60.0), rgb(0, 200, 0))
+    let bar = add_box(mut pg, 1, "div", rect(10.0, 5.0, 40.0, 10.0), rgb(200, 30, 40))
+    pg.s.pool[bar].position = .Fixed
+    let inner = add_box(mut pg, bar, "div", rect(5.0, 5.0, 10.0, 15.0), rgb(0, 0, 255))
+    pg.t.pins.push(layout.Pin { box: bar, port: 0, x: 10.0, y: 5.0, inset: base.Edges { t: 0.0, r: 0.0, b: 0.0, l: 0.0 }, fixed: true })
+    let cache = Cache.new()
+    cache.scene_for(0, 1)
+    for y in [0.0f32, 25.0, 60.5, 0.0] {
+        pg.t.repin(base.Point { x: 0.0, y })
+        let o = Options { clip: rect(0.0, y, 80.0, 60.0), scale: 1.0, backdrop: base.WHITE }
+        let key = scene_cache_key(pg.t, pg.d, pg.s)
+        assert cache.cached_scene.is_none() || key == cache.scene_key
+        let b = render_with(mut cache, pg.t, pg.d, pg.s, mut pg.db, pg.im, o)
+        assert b.px == render(pg.t, pg.d, pg.s, mut pg.db, pg.im, o).px
+        assert pixel(b, 45, 9) == rgb(200, 30, 40) && pixel(b, 20, 20) == rgb(0, 0, 255)
+        assert cache.cached_scene is .Some(sc) && sc.at[inner].y == y + 10.0
+    }
 }
 
 test "render_with keeps same-page image relayout consistent with fresh paint" {
