@@ -110,3 +110,13 @@ test "an SVG style element can be turned off" {
     assert p.evaluate("[s.disabled, getComputedStyle(b).width].join()")? == "\"false,7px\""
     assert p.evaluate("s.disabled=true; [s.disabled, getComputedStyle(b).width!='7px'].join()")? == "\"true,true\""
 }
+
+test "a custom element's states don't make the page's styles again" {
+    let p = input_page("")?
+    defer p.close()
+    let _ = p.evaluate("class X extends HTMLElement{constructor(){super();this.i=this.attachInternals()}}; customElements.define('x-s',X); var x=document.createElement('x-s'); document.body.append(x); getComputedStyle(x).color")?
+    let passes = p.host.view.style_pass
+    assert p.evaluate("var s=x.i.states; s.add('a'); s.add('b'); s.delete('a'); getComputedStyle(x).color; [s.size, s.has('a'), s.has('b')].join()")? == "\"1,false,true\""
+    assert p.evaluate("s.clear(); getComputedStyle(x).color; s.size")? == "0"
+    assert p.host.view.style_pass == passes
+}
