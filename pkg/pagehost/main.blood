@@ -241,6 +241,9 @@ priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>, line: Line) -> u8
                 hand = Hand {}
                 shield = Shielding {}
                 daily = Daily.start(mut p)
+                players = Players {}
+                p.media_on()
+                rest = Rest {}
                 p.host.tools.hear(line.asks.sink())
             }
             let none = web.Parts {}
