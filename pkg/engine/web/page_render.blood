@@ -198,6 +198,8 @@ priv fn solve_requested(mut h:Host,reason:str,target:base.NodeId,clean:bool) -> 
     if h.view.inline_reads.candidate != layout.NONE { h.view.inline_reads = InlineReads {} }
     h.fonts_ready()
     register_faces(mut h)
+    // On a page somebody uses, sizes that go by containers may settle with its next change, if they take this long.
+    let stop = if h.o.live { now() + LIVE_STYLE_NS } else { 0 }
     // Each round loads the fonts the last one found missing; fallbacks can need another.
     for _round in 0..5 {
         h.clock.start()
@@ -261,7 +263,7 @@ priv fn solve_requested(mut h:Host,reason:str,target:base.NodeId,clean:bool) -> 
             h.view.layout_other = false
             h.view.layout_touched.clear()
             if h.o.check_layout { check_pass(h,false) }
-            if pass == 5 || h.view.styles.containers.is_empty() { break }
+            if pass == 5 || h.view.styles.containers.is_empty() || pass != 0 && stop != 0 && now() >= stop { break }
             let measured: Map<u32, base.Size> = Map.new()
             for node in h.view.styles.containers {
                 let box = h.view.tree.of_node[node.ix]
