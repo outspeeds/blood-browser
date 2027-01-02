@@ -2,16 +2,32 @@
 namespace web
 
 /// Something left the tree: sheets whose element isn't in the document any more stop applying.
-pub fn Host.after_removal(mut h: Host) {
+/// `gone`: the only node that was taken out, where there is just one.
+pub fn Host.after_removal(mut h: Host, gone: base.NodeId = base.NO_NODE) {
     dismiss_removed(mut h)
     dialogs_removed(mut h)
     screen_removed(mut h)
     if !h.view.frames.is_empty() { discard_removed_frames(mut h) }
+    if gone.is_some() && without_sheets(h.doc, gone) { return }
     for i in 0..h.view.sheets.len() {
         if h.view.sheets[i].dead || h.doc.is_connected(h.view.sheets[i].owner) { continue }
         h.view.sheets[i].dead = true
         h.view.sheets_dirty = true
     }
+}
+
+/// A few plain nodes that no style sheet belongs to. Pages have hundreds of sheets, and rows come and go all the time.
+priv fn without_sheets(d: dom.Document, top: base.NodeId) -> bool {
+    let at = top
+    for _i in 0..32 {
+        let n = d.at(at)
+        if !(n.kind is .Element | .Text | .Comment) || n.shadow.is_some() || n.name == base.atom.STYLE || n.name == base.atom.LINK { return false }
+        if n.first.is_some() { at = n.first; continue }
+        while at != top && d.at(at).next.is_none() { at = d.at(at).parent }
+        if at == top { return true }
+        at = d.at(at).next
+    }
+    false
 }
 
 /// The children or the text of a `<style>` or `<script>` changed.
