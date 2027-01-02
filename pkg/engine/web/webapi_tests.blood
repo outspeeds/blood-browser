@@ -93,3 +93,20 @@ test "a person's page may call into a frame after its turn of the loop is over" 
     p.host.deadline = deadline_in(5000)
     assert p.evaluate("got")? == "300000"
 }
+
+test "SVG elements and links reflect how they are fetched" {
+    let p = input_page("")?
+    defer p.close()
+    let _ = p.evaluate("var s=n=>document.createElementNS('http://www.w3.org/2000/svg',n); var i=s('image'), a=s('a'), l=document.createElement('a')")?
+    assert p.evaluate("[i.crossOrigin, i.referrerPolicy, a.referrerPolicy, l.hrefTranslate].join()")? == "\",,,\""
+    let _ = p.evaluate("i.crossOrigin='other'; a.referrerPolicy='ORIGIN'; i.referrerPolicy='nonsense'; l.hrefTranslate='de'")?
+    assert p.evaluate("[i.crossOrigin, i.getAttribute('crossorigin'), a.referrerPolicy, i.referrerPolicy, l.getAttribute('hreftranslate')].join()")? == "\"anonymous,other,origin,,de\""
+}
+
+test "an SVG style element can be turned off" {
+    let p = input_page("")?
+    defer p.close()
+    let _ = p.evaluate("var b=document.createElement('b'); document.body.append(b); document.body.insertAdjacentHTML('beforeend','<svg><style>b{width:7px;display:block}</style></svg>'); var s=document.querySelector('svg style')")?
+    assert p.evaluate("[s.disabled, getComputedStyle(b).width].join()")? == "\"false,7px\""
+    assert p.evaluate("s.disabled=true; [s.disabled, getComputedStyle(b).width!='7px'].join()")? == "\"true,true\""
+}

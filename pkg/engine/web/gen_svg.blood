@@ -478,6 +478,12 @@ pub fn call_svg(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> bool {
             653 => svg_653(mut rt, a)?
             661 => svg_661(mut rt, a)?
             663 => svg_663(mut rt, a)?
+            // SVGStyleElement.disabled
+            671 => {
+                let this = web.bind.this_node(mut rt, a, web.CLS_SVG_STYLE_ELEMENT, web.CLS_SVG_STYLE_ELEMENT)?
+                rt.ret = web.bind.boolean(web.SVGStyleElement_disabled(mut rt, this))
+            }
+            672 => svg_672(mut rt, a)?
             673 => svg_673(mut rt, a)?
             675 => svg_675(mut rt, a)?
             // SVGViewElement.zoomAndPan
@@ -3901,6 +3907,17 @@ priv fn svg_663(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
     let r = web.svg_animated(mut rt, this, "offset", web.CLS_SVG_ANIMATED_NUMBER)
     rt.ret = web.wrap_svg_animated_length(mut rt, r)
     web.bind.cache(mut rt, a, web.MOD_SVG | 663)
+}
+
+/// set SVGStyleElement.disabled
+@inline(never)
+priv fn svg_672(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
+    rt.ret = js.UNDEFINED
+    let this = web.bind.this_node(mut rt, a, web.CLS_SVG_STYLE_ELEMENT, web.CLS_SVG_STYLE_ELEMENT)?
+    let v = web.bind.arg(rt, a, 0)
+    let x: bool = web.bind.to_bool(rt, v)
+    web.SVGStyleElement_set_disabled(mut rt, this, x)
+    rt.ret = js.UNDEFINED
 }
 
 /// SVGViewElement.viewBox

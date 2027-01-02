@@ -358,6 +358,8 @@ interface HTMLAnchorElement : HTMLElement {
   [CEReactions, Reflect] attribute USVString ping;
   [CEReactions, Reflect] attribute DOMString rel;
   [SameObject, PutForwards=value, Reflect="rel"] readonly attribute DOMTokenList relList;
+  // Not in the standard, but in every browser.
+  [CEReactions, Reflect] attribute DOMString hrefTranslate;
 
   [CEReactions] attribute DOMString text;
 
