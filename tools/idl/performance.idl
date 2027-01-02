@@ -172,6 +172,8 @@ interface PerformanceNavigationTiming : PerformanceResourceTiming {
     readonly        attribute unsigned short       redirectCount;
     readonly        attribute DOMHighResTimeStamp  criticalCHRestart;
     readonly        attribute PerformanceTimingConfidence? confidence;
+    // From the prerendering standard.
+    readonly        attribute DOMHighResTimeStamp  activationStart;
     [Default] object toJSON();
 };
 

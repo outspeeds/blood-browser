@@ -61,12 +61,8 @@ Written by `tools/idl/gen.py`: members of `tools/idl/*.idl` with no Blood functi
 
 ## svg
 
-- **SVGAElement**: referrerPolicy
-- **SVGImageElement**: crossOrigin, referrerPolicy
 - **SVGSVGElement**: getIntersectionList(), getEnclosureList(), checkIntersection(), checkEnclosure()
 - **SVGTextContentElement**: selectSubString()
-- **SVGScriptElement**: crossOrigin, referrerPolicy
-- **SVGStyleElement**: disabled
 
 ## workers
 

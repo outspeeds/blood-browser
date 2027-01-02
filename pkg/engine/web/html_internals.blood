@@ -1,5 +1,6 @@
 namespace web
 
+/// No selector reads these yet (`:state()` is refused), so a change of them changes no style.
 pub struct CustomStateSet { pub values: Vec<str> = [] }
 
 pub fn ElementInternals_validity(mut rt: js.Runtime, this: Handle) -> Handle fails { js.Throw } {
@@ -33,17 +34,14 @@ pub fn CustomStateSet_has(rt: js.Runtime, this: Handle, key: str) -> bool { rt.h
 pub fn CustomStateSet_add(mut rt: js.Runtime, this: Handle, key: str) -> js.Value {
     if !CustomStateSet_has(rt, this, key) {
         rt.host.slots.custom_state_set.at[this.ix].values.push(base.own(key))
-        rt.host.doc.version += 1
     }
     wrap_custom_state_set(mut rt, this)
 }
 pub fn CustomStateSet_delete(mut rt: js.Runtime, this: Handle, key: str) -> bool {
     if !CustomStateSet_has(rt, this, key) { return false }
     rt.host.slots.custom_state_set.at[this.ix].values.retain { v => v != key }
-    rt.host.doc.version += 1
     true
 }
 pub fn CustomStateSet_clear(mut rt: js.Runtime, this: Handle) {
     rt.host.slots.custom_state_set.at[this.ix].values.clear()
-    rt.host.doc.version += 1
 }

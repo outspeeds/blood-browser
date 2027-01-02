@@ -72,3 +72,66 @@ test "a script for every document runs before the page's own" {
     let _ = p.set_content("<script>var late = early</script>", "https://events.test/")
     assert p.evaluate("late")? == "\"undefined\""
 }
+
+test "a person's page may call into a frame after its turn of the loop is over" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { visuals: false, scripts: true, settle_ms: 0 })
+    defer p.close()
+    let _ = p.set_content("""
+        <!doctype html><iframe></iframe><script>
+        var got = "nothing"
+        setTimeout(() => {
+            const count = document.querySelector("iframe").contentWindow.Function("var n=0; for (var i=0; i<300000; i++) n++; return n")
+            for (const t = Date.now(); Date.now() - t < 80;);
+            try { got = count() } catch (e) { got = String(e) }
+        }, 1)</script>
+    """, "https://events.test/")
+    for _ in 0..40 {
+        let until = deadline_in(20)
+        p.host.deadline = until
+        while now() < until { let _ = p.pump(until) }
+    }
+    p.host.deadline = deadline_in(5000)
+    assert p.evaluate("got")? == "300000"
+}
+
+test "SVG elements and links reflect how they are fetched" {
+    let p = input_page("")?
+    defer p.close()
+    let _ = p.evaluate("var s=n=>document.createElementNS('http://www.w3.org/2000/svg',n); var i=s('image'), a=s('a'), l=document.createElement('a')")?
+    assert p.evaluate("[i.crossOrigin, i.referrerPolicy, a.referrerPolicy, l.hrefTranslate].join()")? == "\",,,\""
+    let _ = p.evaluate("i.crossOrigin='other'; a.referrerPolicy='ORIGIN'; i.referrerPolicy='nonsense'; l.hrefTranslate='de'")?
+    assert p.evaluate("[i.crossOrigin, i.getAttribute('crossorigin'), a.referrerPolicy, i.referrerPolicy, l.getAttribute('hreftranslate')].join()")? == "\"anonymous,other,origin,,de\""
+}
+
+test "an SVG style element can be turned off" {
+    let p = input_page("")?
+    defer p.close()
+    let _ = p.evaluate("var b=document.createElement('b'); document.body.append(b); document.body.insertAdjacentHTML('beforeend','<svg><style>b{width:7px;display:block}</style></svg>'); var s=document.querySelector('svg style')")?
+    assert p.evaluate("[s.disabled, getComputedStyle(b).width].join()")? == "\"false,7px\""
+    assert p.evaluate("s.disabled=true; [s.disabled, getComputedStyle(b).width!='7px'].join()")? == "\"true,true\""
+}
+
+test "a custom element's states don't make the page's styles again" {
+    let p = input_page("")?
+    defer p.close()
+    let _ = p.evaluate("class X extends HTMLElement{constructor(){super();this.i=this.attachInternals()}}; customElements.define('x-s',X); var x=document.createElement('x-s'); document.body.append(x); getComputedStyle(x).color")?
+    let passes = p.host.view.style_pass
+    assert p.evaluate("var s=x.i.states; s.add('a'); s.add('b'); s.delete('a'); getComputedStyle(x).color; [s.size, s.has('a'), s.has('b')].join()")? == "\"1,false,true\""
+    assert p.evaluate("s.clear(); getComputedStyle(x).color; s.size")? == "0"
+    assert p.host.view.style_pass == passes
+}
+
+test "what measures a page can tell that it wasn't made ahead of time" {
+    let p = input_page("")?
+    defer p.close()
+    assert p.evaluate("'activationStart' in PerformanceNavigationTiming.prototype")? == "true"
+    assert p.evaluate("performance.getEntriesByType('navigation').every(e => e.activationStart === 0 && e.toJSON().activationStart === 0)")? == "true"
+}
+
+test "an html element emptied through innerHTML still has a head and a body" {
+    let p = input_page("")?
+    defer p.close()
+    assert p.evaluate("var h=document.createElement('html'); h.innerHTML=''; h.outerHTML")? == "\"<html><head></head><body></body></html>\""
+    assert p.evaluate("var d=document.createElement('div'); d.innerHTML='<b></b>'; d.innerHTML=''; d.childNodes.length")? == "0"
+    assert p.evaluate("document.documentElement.innerHTML=''; document.body.childNodes.length")? == "0"
+}

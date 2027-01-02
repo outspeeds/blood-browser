@@ -517,8 +517,8 @@ interface SVGImageElement : SVGGraphicsElement {
   [SameObject] readonly attribute SVGAnimatedLength width;
   [SameObject] readonly attribute SVGAnimatedLength height;
   [SameObject] readonly attribute SVGAnimatedPreserveAspectRatio preserveAspectRatio;
-  attribute DOMString? crossOrigin;
-  attribute DOMString referrerPolicy;
+  [ReflectEnum=("anonymous", "use-credentials", ":anonymous"), ReflectInvalid="anonymous"] attribute DOMString? crossOrigin;
+  [ReflectEnum=("no-referrer", "no-referrer-when-downgrade", "same-origin", "origin", "strict-origin", "origin-when-cross-origin", "strict-origin-when-cross-origin", "unsafe-url")] attribute DOMString referrerPolicy;
 };
 
 SVGImageElement includes SVGURIReference;
@@ -617,8 +617,8 @@ SVGPatternElement includes SVGURIReference;
 [Exposed=Window]
 interface SVGScriptElement : SVGElement {
   [Reflect] attribute DOMString type;
-  attribute DOMString? crossOrigin;
-  attribute DOMString referrerPolicy;
+  [ReflectEnum=("anonymous", "use-credentials", ":anonymous"), ReflectInvalid="anonymous"] attribute DOMString? crossOrigin;
+  [ReflectEnum=("no-referrer", "no-referrer-when-downgrade", "same-origin", "origin", "strict-origin", "origin-when-cross-origin", "strict-origin-when-cross-origin", "unsafe-url")] attribute DOMString referrerPolicy;
 };
 
 SVGScriptElement includes SVGURIReference;
@@ -631,7 +631,7 @@ interface SVGAElement : SVGGraphicsElement {
   [Reflect] attribute DOMString rel;
   [Reflect="rel", SameObject, PutForwards=value] readonly attribute DOMTokenList relList;
 
-  attribute DOMString referrerPolicy;
+  [ReflectEnum=("no-referrer", "no-referrer-when-downgrade", "same-origin", "origin", "strict-origin", "origin-when-cross-origin", "strict-origin-when-cross-origin", "unsafe-url")] attribute DOMString referrerPolicy;
 };
 
 SVGAElement includes SVGURIReference;

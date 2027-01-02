@@ -84,6 +84,9 @@ pub fn HTMLStyleElement_set_disabled(mut rt: js.Runtime, this: base.NodeId, disa
     if sheet.is_some() { StyleSheet_set_disabled(mut rt, sheet, disabled) }
 }
 
+pub fn SVGStyleElement_disabled(mut rt: js.Runtime, this: base.NodeId) -> bool { HTMLStyleElement_disabled(mut rt, this) }
+pub fn SVGStyleElement_set_disabled(mut rt: js.Runtime, this: base.NodeId, disabled: bool) { HTMLStyleElement_set_disabled(mut rt, this, disabled) }
+
 pub fn HTMLOrSVGOrMathMLElement_nonce(rt: js.Runtime, this: base.NodeId) -> str { csp_nonce(rt.host, this) }
 pub fn HTMLOrSVGOrMathMLElement_set_nonce(mut rt: js.Runtime, this: base.NodeId, nonce: str) {
     let i = field_ix(mut rt.host, this)

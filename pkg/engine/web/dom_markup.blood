@@ -116,7 +116,8 @@ priv fn content_target(d: dom.Document, n: base.NodeId) -> base.NodeId {
 
 pub fn set_inner_html(mut rt: js.Runtime, n: base.NodeId, text: str, shadows: bool) fails { js.Throw } {
     let target = content_target(rt.host.doc, n)
-    let f = if text.is_empty() { base.NO_NODE } else { parse_markup(mut rt, n, text, shadows)? }
+    // No text still makes a head and a body inside an html element.
+    let f = if text.is_empty() && !rt.host.doc.is_element(n, base.atom.HTML) { base.NO_NODE } else { parse_markup(mut rt, n, text, shadows)? }
     replace_all(mut rt, target, f)
 }
 

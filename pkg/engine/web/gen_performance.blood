@@ -363,230 +363,235 @@ pub fn call_performance(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> bo
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_NAVIGATION_TIMING, web.CLS_PERFORMANCE_NAVIGATION_TIMING)?
                 rt.ret = web.bind.int(web.PerformanceNavigationTiming_redirect_count(rt).to_i32())
             }
-            // PerformanceNavigationTiming.toJSON
+            // PerformanceNavigationTiming.activationStart
             197 => {
+                let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_NAVIGATION_TIMING, web.CLS_PERFORMANCE_NAVIGATION_TIMING)?
+                rt.ret = web.bind.number(web.PerformanceNavigationTiming_activation_start())
+            }
+            // PerformanceNavigationTiming.toJSON
+            199 => {
                 let this = web.bind.this_slot(mut rt, a, web.CLS_PERFORMANCE_NAVIGATION_TIMING, web.CLS_PERFORMANCE_NAVIGATION_TIMING)?
                 rt.ret = web.PerformanceNavigationTiming_to_json(mut rt, this)
             }
             // TaskAttributionTiming.containerType
-            206 => {
+            208 => {
                 let this = web.bind.this_slot(mut rt, a, web.CLS_TASK_ATTRIBUTION_TIMING, web.CLS_TASK_ATTRIBUTION_TIMING)?
                 let r = web.TaskAttributionTiming_container_type(rt, this)
                 rt.ret = web.bind.text(mut rt, r)
             }
             // TaskAttributionTiming.containerSrc
-            208 => {
+            210 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_TASK_ATTRIBUTION_TIMING, web.CLS_TASK_ATTRIBUTION_TIMING)?
                 let r = web.TaskAttributionTiming_container_src()
                 rt.ret = web.bind.text(mut rt, r)
             }
             // TaskAttributionTiming.containerId
-            210 => {
+            212 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_TASK_ATTRIBUTION_TIMING, web.CLS_TASK_ATTRIBUTION_TIMING)?
                 let r = web.TaskAttributionTiming_container_id()
                 rt.ret = web.bind.text(mut rt, r)
             }
             // TaskAttributionTiming.containerName
-            212 => {
+            214 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_TASK_ATTRIBUTION_TIMING, web.CLS_TASK_ATTRIBUTION_TIMING)?
                 let r = web.TaskAttributionTiming_container_name()
                 rt.ret = web.bind.text(mut rt, r)
             }
             // PerformanceNavigation.type
-            215 => {
+            217 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_NAVIGATION, web.CLS_PERFORMANCE_NAVIGATION)?
                 rt.ret = web.bind.int(web.PerformanceNavigation_type().to_i32())
             }
             // PerformanceNavigation.redirectCount
-            217 => {
+            219 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_NAVIGATION, web.CLS_PERFORMANCE_NAVIGATION)?
                 rt.ret = web.bind.int(web.PerformanceNavigation_redirect_count(rt).to_i32())
             }
             // PerformanceNavigation.toJSON
-            219 => {
+            221 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_NAVIGATION, web.CLS_PERFORMANCE_NAVIGATION)?
                 rt.ret = web.PerformanceNavigation_to_json(mut rt)
             }
-            220 => performance_220(mut rt, a)?
-            221 => performance_221(mut rt, a)?
+            222 => performance_222(mut rt, a)?
+            223 => performance_223(mut rt, a)?
             // PerformanceObserver.disconnect
-            222 => {
+            224 => {
                 let this = web.bind.this_slot(mut rt, a, web.CLS_PERFORMANCE_OBSERVER, web.CLS_PERFORMANCE_OBSERVER)?
                 web.PerformanceObserver_disconnect(mut rt, this)
                 rt.ret = js.UNDEFINED
             }
             // PerformanceObserver.takeRecords
-            223 => {
+            225 => {
                 let this = web.bind.this_slot(mut rt, a, web.CLS_PERFORMANCE_OBSERVER, web.CLS_PERFORMANCE_OBSERVER)?
                 rt.ret = web.PerformanceObserver_take_records(mut rt, this)
             }
-            224 => performance_224(mut rt, a)?
+            226 => performance_226(mut rt, a)?
             // PerformanceObserverEntryList.getEntries
-            226 => {
+            228 => {
                 let this = web.bind.this_slot(mut rt, a, web.CLS_PERFORMANCE_OBSERVER_ENTRY_LIST, web.CLS_PERFORMANCE_OBSERVER_ENTRY_LIST)?
                 rt.ret = web.PerformanceObserverEntryList_get_entries(mut rt, this)
             }
-            227 => performance_227(mut rt, a)?
-            228 => performance_228(mut rt, a)?
+            229 => performance_229(mut rt, a)?
+            230 => performance_230(mut rt, a)?
             // PerformanceServerTiming.name
-            229 => {
+            231 => {
                 let this = web.bind.this_slot(mut rt, a, web.CLS_PERFORMANCE_SERVER_TIMING, web.CLS_PERFORMANCE_SERVER_TIMING)?
                 let r = web.PerformanceServerTiming_name(rt, this)
                 rt.ret = web.bind.text(mut rt, r)
             }
             // PerformanceServerTiming.duration
-            231 => {
+            233 => {
                 let this = web.bind.this_slot(mut rt, a, web.CLS_PERFORMANCE_SERVER_TIMING, web.CLS_PERFORMANCE_SERVER_TIMING)?
                 rt.ret = web.bind.number(web.PerformanceServerTiming_duration(rt, this))
             }
             // PerformanceServerTiming.description
-            233 => {
+            235 => {
                 let this = web.bind.this_slot(mut rt, a, web.CLS_PERFORMANCE_SERVER_TIMING, web.CLS_PERFORMANCE_SERVER_TIMING)?
                 let r = web.PerformanceServerTiming_description(rt, this)
                 rt.ret = web.bind.text(mut rt, r)
             }
             // PerformanceServerTiming.toJSON
-            235 => {
+            237 => {
                 let this = web.bind.this_slot(mut rt, a, web.CLS_PERFORMANCE_SERVER_TIMING, web.CLS_PERFORMANCE_SERVER_TIMING)?
                 rt.ret = web.PerformanceServerTiming_to_json(mut rt, this)
             }
             // PerformanceTiming.navigationStart
-            236 => {
+            238 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_TIMING, web.CLS_PERFORMANCE_TIMING)?
                 let r = web.PerformanceTiming_navigation_start(rt)
                 rt.ret = web.bind.number(r.to_f64())
             }
             // PerformanceTiming.unloadEventStart
-            238 => {
+            240 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_TIMING, web.CLS_PERFORMANCE_TIMING)?
                 let r = web.PerformanceTiming_unload_event_start(rt)
                 rt.ret = web.bind.number(r.to_f64())
             }
             // PerformanceTiming.unloadEventEnd
-            240 => {
+            242 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_TIMING, web.CLS_PERFORMANCE_TIMING)?
                 let r = web.PerformanceTiming_unload_event_end(rt)
                 rt.ret = web.bind.number(r.to_f64())
             }
             // PerformanceTiming.redirectStart
-            242 => {
+            244 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_TIMING, web.CLS_PERFORMANCE_TIMING)?
                 let r = web.PerformanceTiming_redirect_start(rt)
                 rt.ret = web.bind.number(r.to_f64())
             }
             // PerformanceTiming.redirectEnd
-            244 => {
+            246 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_TIMING, web.CLS_PERFORMANCE_TIMING)?
                 let r = web.PerformanceTiming_redirect_end(rt)
                 rt.ret = web.bind.number(r.to_f64())
             }
             // PerformanceTiming.fetchStart
-            246 => {
+            248 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_TIMING, web.CLS_PERFORMANCE_TIMING)?
                 let r = web.PerformanceTiming_fetch_start(rt)
                 rt.ret = web.bind.number(r.to_f64())
             }
             // PerformanceTiming.domainLookupStart
-            248 => {
+            250 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_TIMING, web.CLS_PERFORMANCE_TIMING)?
                 let r = web.PerformanceTiming_domain_lookup_start(rt)
                 rt.ret = web.bind.number(r.to_f64())
             }
             // PerformanceTiming.domainLookupEnd
-            250 => {
+            252 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_TIMING, web.CLS_PERFORMANCE_TIMING)?
                 let r = web.PerformanceTiming_domain_lookup_end(rt)
                 rt.ret = web.bind.number(r.to_f64())
             }
             // PerformanceTiming.connectStart
-            252 => {
+            254 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_TIMING, web.CLS_PERFORMANCE_TIMING)?
                 let r = web.PerformanceTiming_connect_start(rt)
                 rt.ret = web.bind.number(r.to_f64())
             }
             // PerformanceTiming.connectEnd
-            254 => {
+            256 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_TIMING, web.CLS_PERFORMANCE_TIMING)?
                 let r = web.PerformanceTiming_connect_end(rt)
                 rt.ret = web.bind.number(r.to_f64())
             }
             // PerformanceTiming.secureConnectionStart
-            256 => {
+            258 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_TIMING, web.CLS_PERFORMANCE_TIMING)?
                 let r = web.PerformanceTiming_secure_connection_start(rt)
                 rt.ret = web.bind.number(r.to_f64())
             }
             // PerformanceTiming.requestStart
-            258 => {
+            260 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_TIMING, web.CLS_PERFORMANCE_TIMING)?
                 let r = web.PerformanceTiming_request_start(rt)
                 rt.ret = web.bind.number(r.to_f64())
             }
             // PerformanceTiming.responseStart
-            260 => {
+            262 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_TIMING, web.CLS_PERFORMANCE_TIMING)?
                 let r = web.PerformanceTiming_response_start(rt)
                 rt.ret = web.bind.number(r.to_f64())
             }
             // PerformanceTiming.responseEnd
-            262 => {
+            264 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_TIMING, web.CLS_PERFORMANCE_TIMING)?
                 let r = web.PerformanceTiming_response_end(rt)
                 rt.ret = web.bind.number(r.to_f64())
             }
             // PerformanceTiming.domLoading
-            264 => {
+            266 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_TIMING, web.CLS_PERFORMANCE_TIMING)?
                 let r = web.PerformanceTiming_dom_loading(rt)
                 rt.ret = web.bind.number(r.to_f64())
             }
             // PerformanceTiming.domInteractive
-            266 => {
+            268 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_TIMING, web.CLS_PERFORMANCE_TIMING)?
                 let r = web.PerformanceTiming_dom_interactive(rt)
                 rt.ret = web.bind.number(r.to_f64())
             }
             // PerformanceTiming.domContentLoadedEventStart
-            268 => {
+            270 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_TIMING, web.CLS_PERFORMANCE_TIMING)?
                 let r = web.PerformanceTiming_dom_content_loaded_event_start(rt)
                 rt.ret = web.bind.number(r.to_f64())
             }
             // PerformanceTiming.domContentLoadedEventEnd
-            270 => {
+            272 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_TIMING, web.CLS_PERFORMANCE_TIMING)?
                 let r = web.PerformanceTiming_dom_content_loaded_event_end(rt)
                 rt.ret = web.bind.number(r.to_f64())
             }
             // PerformanceTiming.domComplete
-            272 => {
+            274 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_TIMING, web.CLS_PERFORMANCE_TIMING)?
                 let r = web.PerformanceTiming_dom_complete(rt)
                 rt.ret = web.bind.number(r.to_f64())
             }
             // PerformanceTiming.loadEventStart
-            274 => {
+            276 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_TIMING, web.CLS_PERFORMANCE_TIMING)?
                 let r = web.PerformanceTiming_load_event_start(rt)
                 rt.ret = web.bind.number(r.to_f64())
             }
             // PerformanceTiming.loadEventEnd
-            276 => {
+            278 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_TIMING, web.CLS_PERFORMANCE_TIMING)?
                 let r = web.PerformanceTiming_load_event_end(rt)
                 rt.ret = web.bind.number(r.to_f64())
             }
             // PerformanceTiming.toJSON
-            278 => {
+            280 => {
                 let _ = web.bind.this_ref(mut rt, a, web.CLS_PERFORMANCE_TIMING, web.CLS_PERFORMANCE_TIMING)?
                 rt.ret = web.PerformanceTiming_to_json(mut rt)
             }
             // WorkerGlobalScope.performance
-            285 => {
+            287 => {
                 web.bind.check_global(mut rt, a)?
                 rt.ret = web.WindowOrWorkerGlobalScope_performance(mut rt)
             }
-            286 => performance_286(mut rt, a)?
+            288 => performance_288(mut rt, a)?
             _ => web.bind.missing(mut rt)?
         }
         true
@@ -781,7 +786,7 @@ priv fn performance_102(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
 
 /// new PerformanceObserver
 @inline(never)
-priv fn performance_220(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
+priv fn performance_222(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
     web.bind.need_new(mut rt, a, "PerformanceObserver")?
     web.bind.need(mut rt, a, 1, "PerformanceObserver")?
     let target = rt.new_target
@@ -793,7 +798,7 @@ priv fn performance_220(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
 
 /// PerformanceObserver.observe
 @inline(never)
-priv fn performance_221(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
+priv fn performance_223(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
     let this = web.bind.this_slot(mut rt, a, web.CLS_PERFORMANCE_OBSERVER, web.CLS_PERFORMANCE_OBSERVER)?
     let v0 = web.bind.arg(rt, a, 0)
     let x0: web.PerformanceObserverInit = web.PerformanceObserverInit.from_js(mut rt, v0)?
@@ -803,13 +808,13 @@ priv fn performance_221(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
 
 /// PerformanceObserver.supportedEntryTypes
 @inline(never)
-priv fn performance_224(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
+priv fn performance_226(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
     rt.ret = web.PerformanceObserver_supported_entry_types(mut rt)
 }
 
 /// PerformanceObserverEntryList.getEntriesByType
 @inline(never)
-priv fn performance_227(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
+priv fn performance_229(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
     let this = web.bind.this_slot(mut rt, a, web.CLS_PERFORMANCE_OBSERVER_ENTRY_LIST, web.CLS_PERFORMANCE_OBSERVER_ENTRY_LIST)?
     web.bind.need(mut rt, a, 1, "PerformanceObserverEntryList.getEntriesByType")?
     let v0 = web.bind.arg(rt, a, 0)
@@ -819,7 +824,7 @@ priv fn performance_227(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
 
 /// PerformanceObserverEntryList.getEntriesByName
 @inline(never)
-priv fn performance_228(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
+priv fn performance_230(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
     let this = web.bind.this_slot(mut rt, a, web.CLS_PERFORMANCE_OBSERVER_ENTRY_LIST, web.CLS_PERFORMANCE_OBSERVER_ENTRY_LIST)?
     web.bind.need(mut rt, a, 1, "PerformanceObserverEntryList.getEntriesByName")?
     let v0 = web.bind.arg(rt, a, 0)
@@ -831,6 +836,6 @@ priv fn performance_228(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
 
 /// set WorkerGlobalScope.performance
 @inline(never)
-priv fn performance_286(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
+priv fn performance_288(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
     web.bind.replace(mut rt, a, "performance")?
 }
