@@ -476,7 +476,7 @@ pub linear struct Host {
     /// Windows of this process, once there is more than the page itself: win_popup.blood.
     pub tops: Vec<Top> = []
     /// How many documents there will be when old ones are looked for again.
-    pub sweep_at: u32 = 32
+    pub sweep_at: u32 = 4
     /// The session history of each window, by context, and the journeys to make in them.
     priv journals: Map<u32, Journal> = Map.new()
     /// By browsing context: how its document came, and what the next one is to have as its state.

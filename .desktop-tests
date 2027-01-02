@@ -53,3 +53,6 @@ pkg/engine/web/focus_scroll_tests.blood
 pkg/engine/web/anim_start_tests.blood
 pkg/engine/web/transition_sites_tests.blood
 pkg/engine/web/observe_frame_tests.blood
+pkg/app/page_rest_tests.blood
+pkg/fonts/rest_tests.blood
+pkg/base/mapped.blood

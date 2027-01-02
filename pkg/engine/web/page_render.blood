@@ -772,7 +772,7 @@ pub fn Host.reset(mut h: Host) {
     h.quiet_since = now()
     h.quiet_two_since = h.quiet_since
     h.parked.clear()
-    h.sweep_at = 32
+    h.sweep_at = 4
     h.free_heaps.clear()
     platform_reset(mut h.platform)
     h.doc = dom.Document.new()

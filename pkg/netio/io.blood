@@ -126,6 +126,8 @@ pub linear struct Io {
     /// The same where no process may be started: chains to ask for, and the answers still to come.
     root_asks: Vec<RootAsk>
     root_waits: Vec<RootWait>
+    /// Questions about certificates that Windows is still at, also those nobody waits for any more.
+    root_open: u64 = 0
     jar: Jar
     cache: Cache
     permissions: Vec<PreflightPermission> = []
@@ -382,6 +384,7 @@ priv fn refuse_all(cmds: std.sync.Channel<net.Cmd>, events: std.sync.Sink<net.Ev
             .Cookie { id, .. } => { let _ = events.send(.Cookies { id, text: "" }) }
             .BeginPage {id,..} => { let _ = events.send(.Done {id,bytes:[]}) }
             .SnapshotHttp(id) => { let _ = events.send(.Done { id, bytes: [] }) }
+            .Park(id) => { let _ = events.send(.Failed { id, kind: .Connect, message: "no network" }) }
             .AllCookies(id) | .CookieChanges(id) => { let _ = events.send(.CookieList { id, cookies: [] }) }
             .LoadCache { id, .. } => { let _ = events.send(.Done { id, bytes: [] }) }
             .ListFonts(id) | .CheckFonts { id, .. } => { let _ = events.send(.Fonts { id, files: [] }) }
@@ -408,13 +411,15 @@ pub fn Io.close(move io: Io) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.
 priv fn io_loop(mut io: Io, cmds: std.sync.Channel<net.Cmd>, asks: std.sync.Sink<RootAsk>, said: std.sync.Channel<RootSaid>, named: std.sync.Channel<Named>)
     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process } {
     let evs: Vec<std.sys.PollEvent> = []
+    // The command that ended a rest. What became of idle connections meanwhile comes first.
+    let held: Vec<net.Cmd> = []
     while true {
         if !io.root_checks.is_empty_linear() { io.poll_roots() }
-        if !io.root_waits.is_empty() { io.poll_asked(asks, said) }
+        if !io.root_waits.is_empty() || io.root_open > 0 { io.poll_asked(asks, said) }
         if !io.naming.is_empty() { io.take_names(named) }
         io.settle()
         io.now = std.sys.Clock.now()
-        let wait: Option<u64> = if io.next == std.u64.MAX { .None } else { .Some(if io.next > io.now { io.next - io.now } else { 0 }) }
+        let wait: Option<u64> = if !held.is_empty() { .Some(0) } else if io.next == std.u64.MAX { .None } else { .Some(if io.next > io.now { io.next - io.now } else { 0 }) }
         evs.clear()
         if (try std.sys.Poll.wait(mut io.poller, mut evs, wait)) is .Err(e) {
             // Do not spin forever on a broken kernel queue. Synchronous page
@@ -436,8 +441,21 @@ priv fn io_loop(mut io: Io, cmds: std.sync.Channel<net.Cmd>, asks: std.sync.Sink
                 dns_event(mut io, t & 0xffff_ffff, ((t >> 32) & 0xff_ffff).to_u32())
             }
         }
-        while true {
+        for c in std.mem.take(mut held) { io.command(c.clone()) }
+        while !io.quit {
             match move cmds.try_recv() {
+                .Ok(.Park(id)) => {
+                    if !io.idle() {
+                        io.emit(.Failed { id, kind: .Aborted, message: "still at work" })
+                        continue
+                    }
+                    io.emit(.Done { id, bytes: [] })
+                    match move (try cmds.recv()) {
+                        .Ok(c) => held.push(c.clone())
+                        .Err(_) => io.quit = true
+                    }
+                    break
+                }
                 .Ok(c) => io.command(c.clone())
                 .Err(.Empty) => break
                 .Err(.Closed) => { io.quit = true; break }
@@ -447,6 +465,17 @@ priv fn io_loop(mut io: Io, cmds: std.sync.Channel<net.Cmd>, asks: std.sync.Sink
         if io.quit { return }
         if io.now >= io.next { io.tick() }
     }
+}
+
+/// Whether nothing is open but connections kept for later.
+priv fn Io.idle(io: Io) -> bool {
+    // Windows writes its answers into memory that must be there.
+    if !io.naming.is_empty() || !io.root_asks.is_empty() || io.root_open > 0 { return false }
+    if !io.dirty.is_empty() || !io.retry.is_empty() || !io.root_checks.is_empty_linear() || !io.font_lock.is_empty_linear() || !io.font_waiters.is_empty() { return false }
+    for j in io.jobs { if !(j.phase is .Free) { return false } }
+    for s in io.sockets { if s.live { return false } }
+    for i in 0..io.lookups.len_linear() { if io.lookups[i].live { return false } }
+    true
 }
 
 /// Note a time something must be looked at.
@@ -590,9 +619,14 @@ priv fn Io.command(mut io: Io, move c: net.Cmd)
         .CookieChanges(id) => { let changes = io.jar.take_changes(); io.emit(.CookieList { id, cookies: move changes }) }
         .AllCookies(id) => { let all = io.jar.all(io.unix); io.emit(.CookieList { id, cookies: move all }) }
         .LoadCookies(list) => { for i in 0..list.len() { io.jar.put(list[i].clone(), io.unix) } }
+        // `io_loop` does this, unless it comes right after another rest.
+        .Park(id) => io.emit(.Failed { id, kind: .Aborted, message: "still at work" })
         .ClearHttp => io.cache = Cache.new(io.config.cache_bytes, io.config.cache_dir)
         .ClearCookies => io.jar.clear()
-        .ReadFile { id, path, sample } => {
+        .ReadFile { id, path, sample, map } => {
+            if map {
+                if map_local_file(path) is .Some(bytes) { io.emit(.Done { id, bytes }); return }
+            }
             match move (try read_local_file(path, sample)) {
                 .Ok(bytes) => io.emit(.Done { id, bytes: std.bytes.Bytes.into_vec(move bytes) })
                 .Err(e) => io.emit(.Failed { id, kind: .NotFound, message: "$e" })

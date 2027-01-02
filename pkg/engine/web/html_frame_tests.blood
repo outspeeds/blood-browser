@@ -226,6 +226,19 @@ test "HTML: hollowing a retired frame releases its label index, not its replacem
     assert p.evaluate("held[0].textContent")? == "\"C\""
 }
 
+test "HTML: large programs that ran in a frame go soon, and the last one stays" {
+    let p = input_page("<iframe></iframe>")?
+    defer p.close()
+    for _ in 0..6u32 {
+        let _ = p.evaluate("document.querySelector('iframe').srcdoc = '<script>var a = []; for (let i = 0; i < 1200000; i++) a.push(i + .5)</' + 'script>'")?
+        p.wait(.Load, 5000)?
+    }
+    let n = p.host.documents()
+    assert n == 8 && !p.host.parked[n - 1].view.retired
+    assert p.host.parked[n - 2].view.retired && !p.host.parked[n - 2].view.gone
+    for d in 2..n - 3 { assert p.host.parked[d].view.gone }
+}
+
 test "HTML: an answer for a frame that is long gone doesn't find its lists empty" {
     let p = input_page("<iframe id=f></iframe>")?
     defer p.close()

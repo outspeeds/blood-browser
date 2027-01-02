@@ -1,0 +1,70 @@
+/// Pages nobody looks at for a while: they keep their whole state, and nothing that can be made again.
+namespace web
+
+/// Whether the page is through with loading. Requests may still be open: many pages always keep one, and answers
+/// that come meanwhile wait until the page goes on.
+pub fn Page.at_rest(p: Page) -> bool { !(p.host.view.phase is .Requested | .Loading | .Interactive) && p.host.going().is_none() && !p.plays() }
+
+/// A player that runs, in any document of the page.
+pub fn Page.plays(p: Page) -> bool {
+    for x in p.host.html_api.media { if !x.paused && x.network != 0 { return true } }
+    false
+}
+
+/// Drop glyphs, decoded pictures and the last scene. What is selected stays.
+pub fn Host.forget_drawn(mut h: Host) {
+    let selection = std.mem.take(mut h.paint_cache.selection)
+    h.paint_cache = paint.Cache.new()
+    h.paint_cache.selection = move selection
+}
+
+/// Collect garbage in every document. `free` gets memory that holds nothing now. To `sleep` the page also drops
+/// decoded pictures, glyphs, font files, parsed scripts and the HTTP cache: call `wake` before using it again.
+pub fn Page.rest(mut p: Page, sleep: bool, free: (mut [u64]) -> ()) {
+    // The other thread does this meanwhile.
+    if sleep { p.host.io.send(.ClearHttp) }
+    for doc in 0..p.host.documents() {
+        if frame_view(p.host, doc).scripts.realm == NO_SLOT { continue }
+        let .Some(h) = p.open_heap(doc) else { continue }
+        p.runtimes[h.ix].rest(sleep)
+        p.runtimes[h.ix].each_free_run(free)
+        p.close_heap(h)
+    }
+    if !sleep {
+        // The memory for the next picture is quickly had again.
+        p.host.paint_cache.reuse(raster.Bitmap { w: 0, h: 0, px: [] })
+        return
+    }
+    // A font on its way would otherwise count as dropped and as wanted.
+    if p.host.font.reading > 0 { wait_fonts(mut p.host, false) }
+    p.host.forget_drawn()
+    let known: Set<str> = Set.new()
+    for f in p.host.font.files { let _ = known.insert(f.path.clone()) }
+    p.host.db.rest(known)
+}
+
+/// Have the network wait for the page's next command, so that no other thread is at work. False when something is
+/// still open.
+pub fn Page.park(mut p: Page) -> bool {
+    if p.host.active > 0 || !p.host.backlog.is_empty() { return false }
+    let id = p.host.io.fresh_id()
+    p.host.io.send(.Park(id))
+    let until = std.perf.now_ns() + 1_000_000_000
+    loop {
+        let .Some(ev) = p.host.io.next_until(until) else { return false }
+        if event_id(ev) == id.raw { return ev is .Done { .. } }
+        p.host.backlog.push(move ev)
+    }
+}
+
+/// Bring back the font files `rest` dropped.
+pub fn Page.wake(mut p: Page) {
+    let away = p.host.db.away()
+    if away.is_empty() { return }
+    // The last request's has long passed, and then nobody would wait for the fonts.
+    p.host.deadline = deadline_in(30_000)
+    for i in 0..p.host.font.files.len() {
+        if away.contains(p.host.font.files[i].path) { read_font_file(mut p.host, i.to_u32()) }
+    }
+    wait_fonts(mut p.host, false)
+}

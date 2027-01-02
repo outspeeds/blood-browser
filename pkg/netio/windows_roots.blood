@@ -85,9 +85,9 @@ pub fn Io.poll_roots(mut io: Io) needs { std.sys.Process, std.sys.Fs, std.sys.Tl
 
 /// Sends new chains on their way and takes in the answers.
 pub fn Io.poll_asked(mut io: Io, asks: std.sync.Sink<RootAsk>, said: std.sync.Channel<RootSaid>) needs { std.sys.Fs, std.sys.TlsRoots } {
-    for a in std.mem.replace(mut io.root_asks, []) { let _ = asks.send(a.clone()) }
+    for a in std.mem.replace(mut io.root_asks, []) { io.root_open += 1; let _ = asks.send(a.clone()) }
     let answers: Vec<RootSaid> = []
-    while move said.try_recv() is .Ok(s) { answers.push(s) }
+    while move said.try_recv() is .Ok(s) { io.root_open -= 1; answers.push(s) }
     let refresh = false
     for w in std.mem.replace(mut io.root_waits, []) {
         let done = io.now >= w.until_ns
