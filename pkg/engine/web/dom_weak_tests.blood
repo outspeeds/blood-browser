@@ -64,12 +64,13 @@ test "removed nodes give back what they hold, unless something can still show it
     rt.host.doc.append(root, html)
     rt.host.doc.append(html, body)
     let _ = in_world(mut rt, "", """
-        var kept, range = document.createRange();
+        var kept, style, range = document.createRange();
         (() => {
             const make = name => { const d = document.createElement('div'); d.id = name; d.className = 'c ' + name; d.innerHTML = '<p title=x>text</p>'; document.body.append(d); return d };
             make('gone').remove();
             const a = make('a'); kept = a.firstChild; a.remove();
             const b = make('b'); range.selectNode(b.firstChild); document.body.append(b.cloneNode()); b.remove(); range.selectNodeContents(b);
+            const c = make('styled'); c.style.color = 'red'; style = c.style; c.remove();
             make('stays');
         })(); 1
         """)
@@ -85,6 +86,6 @@ test "removed nodes give back what they hold, unless something can still show it
         if rt.host.doc.at(n).id != base.NO_ATOM { full.push(base.own(rt.host.doc.atoms.text(rt.host.doc.at(n).id))) }
         if rt.host.doc.is_element(n, base.atom.DIV) && rt.host.doc.at(n).attrs.is_empty() { bare += 1 }
     }
-    assert std.text.join(full, ",") == "a,b,b,stays" && bare == 1
-    assert in_world(mut rt, "", "[kept.title, kept.textContent, kept.parentNode.id, range.startContainer.className, document.getElementById('gone'), document.getElementById('stays').textContent].join()") == "x,text,a,c b,,text"
+    assert std.text.join(full, ",") == "a,b,b,styled,stays" && bare == 1
+    assert in_world(mut rt, "", "[kept.title, kept.textContent, kept.parentNode.id, range.startContainer.className, document.getElementById('gone'), document.getElementById('stays').textContent, style.cssText].join()") == "x,text,a,c b,,text,color: red;"
 }

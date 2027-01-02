@@ -108,6 +108,8 @@ pub fn Host.ensure_style(mut h: Host) {
             if h.doc.changes.len() != steps { h.doc.log_restyle() }
             h.view.css.restyle(mut h.doc, mut h.view.styles)
         }
+        // Styles for animations and fonts come after this, and have no limit.
+        h.view.css.stop_ns = 0
         if h.o.timings {
             h.clock.add(if whole { "style sheets" } else if h.view.styles.local_edit.is_some() { "style local" } else { "style other" },(now()-at)/1000)
             at = now()
