@@ -1,7 +1,7 @@
 /// `pagehost survey URL [SCRIPT.js]`: what went wrong in a page, for comparing with other browsers. It opens the page as
 /// the window would, scrolls a little, and prints one line for each console line, uncaught error and engine note. The
-/// value of the script is the last line, and there is a picture of the page before and after scrolling. What stands before a line `//# after` in the script runs in each document
-/// before the page's own scripts do.
+/// value of the script is the last line, and there is a picture of the page before and after scrolling. What stands
+/// before a line `//# after` in the script runs in each document before the page's own scripts do.
 namespace pagehost
 
 /// Text from a page on one line of its own, without characters that steer a terminal.

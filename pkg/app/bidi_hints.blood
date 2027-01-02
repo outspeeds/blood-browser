@@ -37,7 +37,7 @@ priv fn hint_headers(mut headers: Vec<net.Header>, hints: std.json.Value) {
     if !hints.is_object() {
         put_header(mut headers,"Sec-CH-UA","\"blood-browser\";v=\"0\"")
         put_header(mut headers,"Sec-CH-UA-Mobile","?0")
-        put_header(mut headers,"Sec-CH-UA-Platform","\"Linux\"")
+        put_header(mut headers,"Sec-CH-UA-Platform","\"${net.SYSTEM_NAME}\"")
         return
     }
     if hints.get_view("brands") is .Some(brands) {
