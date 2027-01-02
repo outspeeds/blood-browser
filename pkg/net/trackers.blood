@@ -1,0 +1,70 @@
+/// Who tried to follow a person on the page that is open: what protection stopped or held back, by host.
+/// It lives in memory until the next page comes and never leaves the computer.
+namespace net
+
+/// Hosts that are told apart. A page that makes up names must not fill the memory.
+priv const MOST_HOSTS: u64 = 400
+
+/// Requests that were stopped, and cookies that were kept apart for this site.
+priv struct Tries { stopped: u32 = 0, apart: u32 = 0 }
+
+pub struct Trackers {
+    priv hosts: Map<str, Tries> = Map.new()
+    /// Hosts beyond the limit, as one.
+    priv others: Tries = Tries {}
+    /// Addresses that lost a part which follows people, since the tab opened: a page's own address is
+    /// cleaned before the page before it is forgotten.
+    priv cleaned: u32 = 0
+}
+
+pub fn Trackers.stop(mut t: Trackers, host: str) { t.note(host, Tries { stopped: 1 }) }
+pub fn Trackers.keep_apart(mut t: Trackers, host: str) { t.note(host, Tries { apart: 1 }) }
+pub fn Trackers.clean(mut t: Trackers) { t.cleaned = t.cleaned.saturating_add(1) }
+pub fn Trackers.forget(mut t: Trackers) { t.hosts = Map.new(); t.others = Tries {} }
+
+priv fn Trackers.note(mut t: Trackers, host: str, by: Tries) {
+    if host.is_empty() { return }
+    if t.hosts.get_view(host) is .Some(x) {
+        let sum = Tries { stopped: x.stopped.saturating_add(by.stopped), apart: x.apart.saturating_add(by.apart) }
+        t.hosts.insert(net.own(host), move sum)
+        return
+    }
+    if t.hosts.len() < MOST_HOSTS { t.hosts.insert(net.own(host), Tries { stopped: by.stopped, apart: by.apart }); return }
+    t.others.stopped = t.others.stopped.saturating_add(by.stopped)
+    t.others.apart = t.others.apart.saturating_add(by.apart)
+}
+
+/// For the window: `cleaned N`, then `HOST SITE STOPPED APART` for each host, most stopped first. `SITE` is
+/// the registered name the host belongs to, so that `a.ads.test` and `b.ads.test` can be one row. The hosts
+/// beyond the limit are `* *`.
+pub fn Trackers.text(t: Trackers) -> str {
+    let rows: Vec<(u32, u32, str)> = []
+    for host in t.hosts.keys_view() {
+        if t.hosts.get_view(host) is .Some(x) { rows.push((x.stopped, x.apart, net.own(host))) }
+    }
+    rows.sort_by { a, b => if a.0 != b.0 { b.0.cmp(a.0) } else if a.1 != b.1 { b.1.cmp(a.1) } else { a.2.cmp(b.2) } }
+    let out = "cleaned ${t.cleaned}\n"
+    for r in rows { out.push("${r.2} ${site_of(r.2)} ${r.0} ${r.1}\n") }
+    if t.others.stopped + t.others.apart > 0 { out.push("* * ${t.others.stopped} ${t.others.apart}\n") }
+    move out
+}
+
+test "the page's trackers, most active first" {
+    let t = Trackers {}
+    assert t.text() == "cleaned 0\n"
+    t.keep_apart("cdn.video.test")
+    for _ in 0..3u64 { t.stop("a.ads.test") }
+    t.stop("b.ads.test")
+    t.keep_apart("a.ads.test")
+    t.stop("")
+    t.clean()
+    assert t.text() == "cleaned 1\na.ads.test ads.test 3 1\nb.ads.test ads.test 1 0\ncdn.video.test video.test 0 1\n"
+    t.forget()
+    assert t.text() == "cleaned 1\n"
+}
+
+test "made up names don't fill the memory" {
+    let t = Trackers {}
+    for i in 0..1_000u64 { t.stop("x$i.ads.test") }
+    assert t.text().ends_with("\n* * 600 0\n")
+}

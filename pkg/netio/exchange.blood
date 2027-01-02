@@ -39,7 +39,7 @@ pub fn Io.job_start(mut io: Io, id: net.ReqId, move req: net.Request)
         if req.credentials != .Omit && !has_header(req.headers, "authorization") { req.headers.push(net.Header { name: "authorization", value: basic_auth(user, pass) }) }
         url = strip_userinfo(url)
     }
-    if io.cleaned(req, method, url) is .Some(u) { url = move u }
+    if io.cleaned(req, method, url) is .Some(u) { url = move u; io.trackers.clean() }
     let upgraded = false
     if io.encrypted(req, method, url) is .Some(u) { url = move u; upgraded = true }
     let limit = if req.timeout_ms > 0 { req.timeout_ms } else if req.stream { 1u64 << 40 } else { std.num.max(io.config.max_time_ms, io.config.timeout_ms) }
@@ -94,7 +94,7 @@ pub fn Io.job_send(mut io: Io, j: u32) needs { std.sys.Fs, std.sys.Net, std.sys.
         return
     }
     if io.blocked.has(bare_host(host)) { io.job_fail(j, .Blocked, "$host is blocked"); return }
-    if io.job_stopped(ji) { io.stopped = io.stopped.saturating_add(1); io.job_fail(j, .Blocked, SHIELDED); return }
+    if io.job_stopped(ji) { io.stopped = io.stopped.saturating_add(1); io.trackers.stop(host); io.job_fail(j, .Blocked, SHIELDED); return }
     let rule_dest = io.jobs[ji].req.probe_dest ?? io.jobs[ji].req.dest
     if request_blocked(io.config, host, io.jobs[ji].method, rule_dest) {
         io.job_fail(j, .Blocked, "Request blocked by a network rule")
@@ -578,7 +578,7 @@ priv fn Io.job_redirect(mut io: Io, j: u32, status: u16, location: str, reason: 
     if io.jobs[ji].req.dest == .Document {
         // A site that leads back to its unencrypted address has nothing else to offer.
         if to.scheme == "http" && io.jobs[ji].url.scheme == "https" && to.host == io.jobs[ji].url.host { let _ = io.plain.insert(to.host.clone()) }
-        if site_of(to.host) != site_of(io.jobs[ji].url.host) && io.cleaned(io.jobs[ji].req, io.jobs[ji].method, to) is .Some(u) { to = move u }
+        if site_of(to.host) != site_of(io.jobs[ji].url.host) && io.cleaned(io.jobs[ji].req, io.jobs[ji].method, to) is .Some(u) { to = move u; io.trackers.clean() }
         io.jobs[ji].upgraded = false
         if io.encrypted(io.jobs[ji].req, io.jobs[ji].method, to) is .Some(u) { to = move u; io.jobs[ji].upgraded = true }
     }

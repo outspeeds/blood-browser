@@ -228,6 +228,12 @@ priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>, line: Line) -> u8
             }
             continue
         }
+        if r.op == OP_TRACKERS {
+            let none = web.Parts {}
+            let said = p.host.trackers()
+            send(words_of(Scene {}, Flags {}, none, [], r.scale, daily.address(p), said, ""), Scene {}, none, [])?
+            continue
+        }
         easel.fit(mut p, r)
         let why = ""
         if r.op is CLICK | PRESS { p.user_gesture() }

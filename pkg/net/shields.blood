@@ -72,6 +72,16 @@ priv fn follows(name: str) -> bool {
     name is "fbclid" | "gclid" | "gclsrc" | "gbraid" | "wbraid" | "dclid" | "msclkid" | "yclid" | "ysclid" | "twclid" | "ttclid" | "igshid" | "li_fat_id"
         | "mc_eid" | "mkt_tok" | "oly_anon_id" | "oly_enc_id" | "vero_id" | "wickedid" | "__s" | "_hsenc" | "_hsmi" | "__hssc" | "__hstc" | "__hsfp" | "hsctatracking"
         | "s_cid" | "rb_clickid" | "irclickid" | "_openstat" | "guce_referrer" | "guce_referrer_sig" | "ml_subscriber" | "ml_subscriber_hash" | "epik"
+        | "srsltid" | "igsh" | "sccid" | "rdt_cid" | "ndclid" | "tblci" | "ob_click_id" | "_gl" | "_kx" | "ck_subscriber_id" | "bsft_uid" | "bsft_clkid"
+        | "elqtrackid" | "pk_vid" | "trk_contact" | "trk_msg" | "_branch_match_id" | "_branch_referrer" | "fb_action_ids" | "fb_comment_id" | "sfnsn"
+}
+
+/// Names that follow people on some sites and mean something else on others: who shared a link.
+priv fn follows_at(host: str, name: str) -> bool {
+    (name == "si" && (under(host, "youtube.com") || under(host, "youtu.be") || under(host, "spotify.com")))
+        || ((name is "share_id" | "rdt") && under(host, "reddit.com"))
+        || ((name is "_t" | "_r" | "share_link_id") && under(host, "tiktok.com"))
+        || (name == "xmt" && under(host, "threads.net"))
 }
 
 /// `url` without such parts, or nothing if it has none. The rest stays exactly as it was.
@@ -80,9 +90,11 @@ pub fn without_trackers(url: str) -> Option<str> {
     let hash = url.find_from("#", ask) ?? url.len()
     let kept = ""
     let cut = false
+    let host = link_host(url)
     for part in net.own(url[ask + 1..hash]).split("&") {
         let end = part.find("=") ?? part.len()
-        if follows(net.lower(part[0..end])) { cut = true; continue }
+        let name = net.lower(part[0..end])
+        if follows(name) || follows_at(host, name) { cut = true; continue }
         if !kept.is_empty() { kept.push("&") }
         kept.push(part)
     }
@@ -111,6 +123,8 @@ test "switches: the usual ones, and a site's own" {
 test "addresses lose what follows people and nothing else" {
     assert without_trackers("https://a.test/p?id=1&fbclid=x&b=%20#h") == .Some("https://a.test/p?id=1&b=%20#h")
     assert without_trackers("https://a.test/p?gclid=x") == .Some("https://a.test/p")
+    assert without_trackers("https://youtu.be/abc?si=x&t=5") == .Some("https://youtu.be/abc?t=5") && without_trackers("https://a.test/p?si=x").is_none()
+    assert without_trackers("https://www.reddit.com/r/a?share_id=x") == .Some("https://www.reddit.com/r/a")
     assert without_trackers("https://a.test/p?id=1&utm_source=x").is_none() && without_trackers("https://a.test/").is_none()
 }
 
