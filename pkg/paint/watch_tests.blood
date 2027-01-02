@@ -1,0 +1,83 @@
+namespace paint
+
+/// The bands of 8 rows that got another number. Every band whose picture changed has to be among them.
+priv fn other_bands(mut was: Page, mut now: Page) -> Vec<u64> {
+    let size = was.t.viewport
+    let all = rect(0.0, 0.0, size.w, size.h)
+    let cache = Cache.new()
+    let a = watch_rows(mut cache, was.t, was.d, was.s, mut was.db, was.im, all, 1.0, 8)
+    let b = watch_rows(mut cache, now.t, now.d, now.s, mut now.db, now.im, all, 1.0, 8)
+    let p = shot(mut was)
+    let q = shot(mut now)
+    assert a.len() == b.len() && a.len() == ((p.h + 7) / 8).to_u64()
+    let out: Vec<u64> = []
+    for k in 0..a.len() {
+        let wide = p.w.to_u64() * 4 * 8
+        let same = true
+        let i = k * wide
+        while i < (k + 1) * wide && i < p.px.len() { if p.px[i] != q.px[i] { same = false }; i += 1 }
+        assert same || a[k] != b[k]
+        if a[k] != b[k] { out.push(k) }
+    }
+    out
+}
+
+priv fn two_boxes() -> Page {
+    let pg = page(80.0, 80.0)
+    let _ = add_box(mut pg, 1, "div", rect(10.0, 10.0, 20.0, 10.0), rgb(255, 0, 0))
+    let _ = add_box(mut pg, 1, "div", rect(10.0, 50.0, 20.0, 10.0), rgb(0, 0, 255))
+    pg
+}
+
+test "only the rows of what changed get another number" {
+    let was = two_boxes()
+    let now = two_boxes()
+    assert other_bands(mut was, mut now).is_empty()
+    now.s.pool[3].background = rgb(0, 255, 0)
+    assert other_bands(mut was, mut now) == [6, 7]
+    // Longer at the bottom: nothing new above.
+    let long = two_boxes()
+    long.t.boxes[3].h = 24.0
+    let more = other_bands(mut was, mut long)
+    assert more.len() >= 2 && more[0] >= 7
+}
+
+test "a number covers opacity, clips, rounding and what a filter spreads" {
+    let was = two_boxes()
+    let inner = add_box(mut was, 3, "div", rect(-4.0, -4.0, 40.0, 30.0), rgb(0, 255, 0))
+    for step in 0..6 {
+        let now = two_boxes()
+        let _ = add_box(mut now, 3, "div", rect(-4.0, -4.0, 40.0, 30.0), rgb(0, 255, 0))
+        if step == 0 { now.s.pool[3].opacity = 0.5 }
+        if step == 1 { now.s.pool[3].overflow_x = .Hidden; now.s.pool[3].overflow_y = .Hidden }
+        if step == 2 { now.s.pool[inner].radius = [radius(6.0); 4] }
+        if step == 3 { now.s.pool[3].filters = [.Blur(3.0)] }
+        if step == 4 { now.s.pool[3].transform = [.Rotate(20.0)] }
+        if step == 5 { now.s.pool[3].blend = 1 }
+        assert !other_bands(mut was, mut now).is_empty()
+    }
+}
+
+test "a change behind a blurred backdrop reaches the rows of the blur" {
+    let pages: Vec<Page> = []
+    for color in [rgb(255, 0, 0), rgb(0, 255, 0)] {
+        let pg = page(80.0, 80.0)
+        let _ = add_box(mut pg, 1, "div", rect(10.0, 10.0, 20.0, 18.0), color)
+        let glass = add_box(mut pg, 1, "div", rect(0.0, 30.0, 60.0, 30.0), base.TRANSPARENT)
+        pg.s.pool[glass].backdrop_filters = [.Blur(4.0)]
+        pages.push(move pg)
+    }
+    let now = (try pages.pop()).ok() ?? page(8.0, 8.0)
+    let was = (try pages.pop()).ok() ?? page(8.0, 8.0)
+    let bands = other_bands(mut was, mut now)
+    assert bands.contains(1) && bands.contains(4)
+}
+
+test "numbers of bands stay the same after scrolling" {
+    let pg = two_boxes()
+    let cache = Cache.new()
+    let all = watch_rows(mut cache, pg.t, pg.d, pg.s, mut pg.db, pg.im, rect(0.0, 0.0, 80.0, 80.0), 2.0, 16)
+    let part = watch_rows(mut cache, pg.t, pg.d, pg.s, mut pg.db, pg.im, rect(0.0, 21.0, 80.0, 40.0), 2.0, 16)
+    assert all.len() == 10 && part.len() == 6
+    for k in 0..part.len() { assert part[k] == all[k + 2] }
+}

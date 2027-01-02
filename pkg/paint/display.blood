@@ -26,6 +26,9 @@ pub struct Device {
     record: bool = false
     economy: bool = false
     ops: Vec<Draw> = []
+    /// Recording for `watch_rows`: whatever can show, and what the commands leave out.
+    watch: bool = false
+    asides: Vec<Aside> = []
 }
 
 pub fn display_list(tree: layout.Tree, doc: dom.Document, styles: css.Styles, mut db: fonts.FontDb, images: Images, clip: base.Rect) -> Vec<Draw> {
