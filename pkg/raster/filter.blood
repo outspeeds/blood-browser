@@ -570,6 +570,11 @@ fn blur_mask(mut m: Mask, s: f32) {
     blur_bytes(mut m.a, m.w.to_u64(), m.h.to_u64(), 1, s, s)
 }
 
+/// Whether the shadow of `shape` comes straight from the sides and corners of a box, whatever the clip.
+pub fn Canvas.is_box_shadow(c: Canvas, shape: Path) -> bool {
+    c.m.b == 0.0 && c.m.c == 0.0 && (path_box(shape) is .Some(_) || corners(shape) is .Some(_))
+}
+
 /// The blurred shape, as a CSS shadow draws it. `sigma` is in user units: half the CSS blur
 /// radius. Move the canvas or the path for the offset.
 pub fn Canvas.shadow(mut c: Canvas, shape: Path, sigma: f32, color: base.Color) {

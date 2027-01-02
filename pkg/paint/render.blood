@@ -29,6 +29,16 @@ pub fn Cache.forget_scene(mut c: Cache) {
     c.scene_armed = false
 }
 
+/// Hands over a picture that's done with. The next one of its size is drawn in its memory, which the system then
+/// needn't take away, clear and hand out again for every picture. It waits among the decoded pictures, under a number
+/// that none of them has: with one more field here, the page's type is larger than Blood can check.
+pub fn Cache.reuse(mut c: Cache, move b: raster.Bitmap) { c.decoded.insert(NONE, move b) }
+
+priv fn Cache.spare(mut c: Cache) -> Vec<u8> {
+    if move c.decoded.remove(NONE) is .Some(b) { return move b.px }
+    []
+}
+
 /// Documents share a cache, and animations restyle without a new version.
 /// Opts `c` into Scene reuse; direct `render_with` callers without layout/style
 /// invalidation leave the cache unarmed and rebuild the Scene on each call.
@@ -49,6 +59,8 @@ priv struct Painter {
     foreign_budget: u64 = 524288
     c: Device
     cache: Cache
+    /// Decoded pictures this render used: decoded.blood.
+    drawn: Set<u32> = Set.new()
     /// User space to device pixels.
     m: base.Affine
     /// What can still show, in user space: anything outside is skipped.
@@ -58,6 +70,13 @@ priv struct Painter {
     /// Drawing the mask for `background-clip: text`: text only, all of it black.
     text_mask: bool
     lcd: bool = false
+    /// The picture began as the colour of `canvas_color`.
+    on_ground: bool = false
+    /// The glyphs drawn last, each at a place its key picks: text uses the same few over and over.
+    recent: Vec<(GlyphKey, u32)> = []
+    /// The last colour of text and its contrast level.
+    ink: base.Color = base.BLACK
+    ink_level: u32 = 0
 }
 
 /// Boxes nested deeper than this aren't painted, so a hostile page can't run the stack out.
@@ -77,9 +96,10 @@ pub fn render_with(mut cache: Cache, tree: layout.Tree, doc: dom.Document, style
 }
 
 /// Fast invariant fingerprint for reusing `Scene` across top-level scroll frames.
-/// Returns `0` when caching is unsafe (synthetic fixtures with `doc.version == 0` or active animations).
+/// Returns `0` for synthetic fixtures with `doc.version == 0`. Animations need no care: each of their samples is a new
+/// style pass, and `scene_for` drops the scene then.
 priv fn scene_cache_key(tree: layout.Tree, doc: dom.Document, styles: css.Styles) -> u64 {
-    if doc.version == 0 || styles.motion != 0 { return 0 }
+    if doc.version == 0 { return 0 }
     let h: u64 = 0x9E37_79B9_7F4A_7C15
     h = (h ^ doc.version).wrapping_mul(0xBF58_476D_1CE4_E5B9)
     h = (h ^ doc.root.ix.to_u64()).wrapping_mul(0xBF58_476D_1CE4_E5B9)
@@ -103,12 +123,20 @@ priv fn scene_cache_key(tree: layout.Tree, doc: dom.Document, styles: css.Styles
     h = (h ^ tree.resumed_boxes.to_u64()).wrapping_mul(0xBF58_476D_1CE4_E5B9)
     h = (h ^ tree.pins.len()).wrapping_mul(0xBF58_476D_1CE4_E5B9)
     // A new intrinsic image size can move ordinary boxes without changing
-    // the document version, box count or page size. Include pinned boxes here too.
+    // the document version, box count or page size. Pinned boxes move with every scroll: `follow_pins` sees to those.
+    let pinned: Vec<u32> = []
+    for pin in tree.pins { pinned.push(pin.box) }
+    pinned.sort()
+    let next: u64 = 0
     for i in 0..tree.boxes.len() {
         let bx: view layout.LBox = tree.boxes[i]
         h = (h ^ bx.origin.to_u64()).wrapping_mul(0x94D0_49BB_1331_11EB)
-        h = (h ^ bx.x.to_bits().to_u64()).wrapping_mul(0x94D0_49BB_1331_11EB)
-        h = (h ^ bx.y.to_bits().to_u64()).wrapping_mul(0x94D0_49BB_1331_11EB)
+        let stays = next >= pinned.len() || pinned[next].to_u64() != i
+        while next < pinned.len() && pinned[next].to_u64() <= i { next += 1 }
+        if stays {
+            h = (h ^ bx.x.to_bits().to_u64()).wrapping_mul(0x94D0_49BB_1331_11EB)
+            h = (h ^ bx.y.to_bits().to_u64()).wrapping_mul(0x94D0_49BB_1331_11EB)
+        }
         h = (h ^ bx.w.to_bits().to_u64()).wrapping_mul(0x94D0_49BB_1331_11EB)
         h = (h ^ bx.h.to_bits().to_u64()).wrapping_mul(0x94D0_49BB_1331_11EB)
         if bx.scroll_x != 0.0 || bx.scroll_y != 0.0 {
@@ -120,6 +148,26 @@ priv fn scene_cache_key(tree: layout.Tree, doc: dom.Document, styles: css.Styles
     if h == 0 { 1 } else { h }
 }
 
+/// Puts the scene for these boxes in `cache.cached_scene`: the kept one when it still fits. False when the boxes' links
+/// are broken. They were good when a kept scene was built from them.
+priv fn ready_scene(mut cache: Cache, tree: layout.Tree, doc: dom.Document, styles: css.Styles) -> bool {
+    let key = if cache.scene_armed { scene_cache_key(tree, doc, styles) } else { 0 }
+    if key != 0 && key == cache.scene_key && cache.cached_scene.is_some() {
+        if tree.pins.is_empty() { return true }
+        let scene = match std.mem.replace(mut cache.cached_scene, .None) {
+            .Some(sc) => move sc
+            .None => build(tree, doc, styles)
+        }
+        if !follow_pins(tree, styles, mut scene) { scene = build(tree, doc, styles) }
+        cache.cached_scene = .Some(move scene)
+        return true
+    }
+    if !valid_links(tree, doc, styles) { return false }
+    cache.cached_scene = .Some(build(tree, doc, styles))
+    cache.scene_key = key
+    true
+}
+
 /// Give the caller a bounded visible decode batch. A scheduler may opt out
 /// of any job. Only exact-size requests can consume a result at draw time.
 pub fn render_jobs(mut cache:Cache,tree:layout.Tree,doc:dom.Document,styles:css.Styles,mut db:fonts.FontDb,images:Images,o:Options,
@@ -128,30 +176,27 @@ pub fn render_jobs(mut cache:Cache,tree:layout.Tree,doc:dom.Document,styles:css.
     let w = clamp3(std.f32.ceil(o.clip.w * scale - 0.01), 1.0, 65_535.0).to_u32()
     let h = clamp3(std.f32.ceil(o.clip.h * scale - 0.01), 1.0, 131_072.0).to_u32()
     if w.to_u64() * h.to_u64() > MAX_PIXELS { h = (MAX_PIXELS / w.to_u64()).to_u32() }
-    if !valid_links(tree,doc,styles) {
+    if !ready_scene(mut cache, tree, doc, styles) {
         let c = raster.Canvas.new(w,h)
         c.fill_rect(rect(0.0,0.0,w.to_f32(),h.to_f32()),o.backdrop)
         return c.finish()
     }
-    // A solid white viewport needs only one fill. Don't allocate and
-    // zero an RGBA surface, then blend an opaque rectangle over it.
-    let white = o.backdrop == base.WHITE
-    let canvas = if white {
-        raster.Canvas.over(raster.Bitmap { w, h, px: Vec.filled(w.to_u64() * h.to_u64() * 4, 255) })
-    } else { raster.Canvas.new(w, h) }
-    canvas.bound_work()
-    let key = if cache.scene_armed { scene_cache_key(tree, doc, styles) } else { 0 }
-    let scene = if key != 0 && key == cache.scene_key && cache.cached_scene.is_some() {
-        match std.mem.replace(mut cache.cached_scene, .None) {
-            .Some(sc) => move sc
-            .None => build(tree, doc, styles)
-        }
-    } else {
-        cache.cached_scene = .None
-        build(tree, doc, styles)
+    let key = cache.scene_key
+    let scene = match std.mem.replace(mut cache.cached_scene, .None) {
+        .Some(sc) => move sc
+        .None => build(tree, doc, styles)
     }
     let v = View { tree, doc, css: styles, images, scene, scale }
+    // A transparent or explicit non-white backdrop is a caller override.
+    let backdrop = if scene.dark_canvas && o.backdrop == base.WHITE {
+        css.resolve_color(.Kw(css.kw.CANVAS), css.ColorCtx { dark: true }).c
+    } else { o.backdrop }
+    // The picture starts out in the page's own colour, if that hides all below it.
+    let ground = canvas_color(v)
+    let canvas = raster.Canvas.over(raster.Bitmap.solid(w, h, ground ?? backdrop, cache.spare()))
+    canvas.bound_work()
     let p = Painter {
+        on_ground: ground.is_some()
         c: Device { canvas: move canvas }, cache: std.mem.replace(mut cache, Cache.new()), m: base.IDENTITY
         cull: rect(0.0, 0.0, w.to_f32(), h.to_f32()), states: [], depth: 0, text_mask: false, lcd:o.lcd && o.backdrop.a == 255
     }
@@ -168,16 +213,12 @@ pub fn render_jobs(mut cache:Cache,tree:layout.Tree,doc:dom.Document,styles:css.
             }
         }
     }
-    // A transparent or explicit non-white backdrop is a caller override.
-    let backdrop = if scene.dark_canvas && o.backdrop == base.WHITE {
-        css.resolve_color(.Kw(css.kw.CANVAS), css.ColorCtx { dark: true }).c
-    } else { o.backdrop }
-    if !white || scene.dark_canvas { p.c.fill_rect(grow(page, 1.0), backdrop) }
     if tree.boxes.len() > 0 {
         paint_canvas(mut p, mut db, v, page)
         paint_item(mut p, mut db, v, 0, 0)
     }
     p.cache.pending.clear()
+    shed_decoded(mut p.cache.decoded, p.drawn, DECODED_KEPT)
     cache = move p.cache
     if key != 0 {
         cache.scene_key = key
@@ -271,14 +312,14 @@ priv fn paint_item(mut p: Painter, mut db: fonts.FontDb, v: View, ix: u32, base_
     if v.scene.items[ix].changes_canvas {
         let depth = v.scene.spatial.lookup(ix)
         if depth is .Some(group) && group.preserve {
-            for i in 0..group.before { paint_item(mut p,mut db,v,v.scene.items[ix].kids[i],base_box) }
+            for i in 0..group.before { paint_in_space(mut p,mut db,v,ix,i,base_box) }
         }
         save(mut p)
         clip_chain(mut p, v, b, base_box)
         paint_effects(mut p, mut db, v, ix)
         restore(mut p)
         if depth is .Some(group) && group.preserve {
-            for i in group.before..v.scene.items[ix].kids.len() { paint_item(mut p,mut db,v,v.scene.items[ix].kids[i],base_box) }
+            for i in group.before..v.scene.items[ix].kids.len() { paint_in_space(mut p,mut db,v,ix,i,base_box) }
         }
     } else if b != 0 && resolved(v.css,v.tree.boxes[b].style,css.prop.CLIP).is_some() {
         save(mut p)
@@ -289,6 +330,21 @@ priv fn paint_item(mut p: Painter, mut db: fonts.FontDb, v: View, ix: u32, base_
         paint_item_body(mut p, mut db, v, ix, base_box, true)
     }
     p.depth -= 1
+}
+
+/// Paints kid `i` of an item that shares its space. The matrix of a kid that is a plane there holds the item's own.
+/// Any other, such as a positioned box further down, moves along with the item.
+priv fn paint_in_space(mut p: Painter, mut db: fonts.FontDb, v: View, ix: u32, i: u64, base_box: u32) {
+    let kid = v.scene.items[ix].kids[i]
+    let b = v.scene.items[ix].box
+    let m = if v.scene.spatial.lookup(kid).is_some() { base.IDENTITY } else { flat_matrix(v.scene, ix) }
+    if m == base.IDENTITY { paint_item(mut p, mut db, v, kid, base_box); return }
+    if invert(m).is_none() { return }
+    save(mut p)
+    clip_chain(mut p, v, b, base_box)
+    concat(mut p, m)
+    paint_item(mut p, mut db, v, kid, b)
+    restore(mut p)
 }
 
 priv fn paint_effects(mut p: Painter, mut db: fonts.FontDb, v: View, ix: u32) {

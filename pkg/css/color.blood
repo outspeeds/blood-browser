@@ -634,6 +634,28 @@ priv fn mix_pct(s: Src, mut at: u32, end: u32, d: u32) -> Option<f64> {
 /// The colour of `v` on an element. Black when `v` isn't a colour, which parsing rules out.
 pub fn resolve_color(v: Val, c: ColorCtx) -> Paint { try_paint(v, c) ?? Paint { c: base.BLACK } }
 
+/// The system colours Windows gives a page, where they differ from the usual ones, else 0.
+priv fn windows_color(k: u16, dark: bool) -> u32 {
+    if dark {
+        return match k {
+            kw.HIGHLIGHT => 0x1967D2FF
+            kw.SELECTEDITEM => 0x99C8FFFF
+            kw.SELECTEDITEMTEXT => 0x3B3B3BFF
+            kw.ACTIVETEXT => 0xFF0000FF
+            _ => 0
+        }
+    }
+    match k {
+        kw.BUTTONFACE | kw.BUTTONHIGHLIGHT | kw.BUTTONSHADOW | kw.THREEDFACE => 0xF0F0F0FF
+        kw.LINKTEXT | kw.ACTIVETEXT | kw.VISITEDTEXT => 0x0066CCFF
+        kw.GRAYTEXT => 0x6D6D6DFF
+        kw.HIGHLIGHT => 0x0078D4FF
+        kw.HIGHLIGHTTEXT | kw.SELECTEDITEMTEXT => 0xFFFFFFFF
+        kw.SELECTEDITEM => 0x1967D2FF
+        _ => 0
+    }
+}
+
 pub fn try_paint(v: Val, c: ColorCtx) -> Option<Paint> {
     match v {
         .Color(x) => .Some(Paint { c: x })
@@ -645,7 +667,8 @@ pub fn try_paint(v: Val, c: ColorCtx) -> Option<Paint> {
                 return .None
             }
             let p = SYSTEM_RGBA[(k - N_COLORS - 1).to_u64()]
-            let x = if c.dark { p.1 } else { p.0 }
+            let x = if std.os.target() is .Windows { windows_color(k,c.dark) } else { 0 }
+            if x == 0 { x = if c.dark { p.1 } else { p.0 } }
             .Some(Paint { c: base.Color { a: x.to_u8(), ..rgb_u32(x >> 8) } })
         }
         .Fn { name, args } => match name {

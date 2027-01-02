@@ -30,6 +30,12 @@ pub fn Board.forget(mut b: Board) {
 /// Anything may look different now. What the window has stays good until it is painted again.
 pub fn Board.doubt(mut b: Board) { for s in mut b.strips { s.sure = false } }
 
+/// The same for the lines `from` up to `to` of the page only.
+pub fn Board.doubt_lines(mut b: Board, from: i32, to: i32) {
+    let rows = b.rows.to_i32()
+    for s in mut b.strips { if s.at.to_i32() * rows < to && (s.at.to_i32() + 1) * rows > from { s.sure = false } }
+}
+
 /// The view is `tall` pixels high at `y` on a page of `page` pixels: keep two views either way.
 pub fn Board.place(mut b: Board, y: u32, tall: u32, page: u32) {
     let rows = std.num.max(256, (tall / 9 + 63) / 64 * 64)
@@ -58,6 +64,17 @@ pub fn Board.near(b: Board, doubtful: bool) -> Option<Span> {
     let to = b.seen.to
     while b.state(to - 1) > want { to -= 1 }
     .Some(Span { from, to })
+}
+
+/// `span` with up to `most` missing strips more, where the page is heading. Otherwise a fast turn of the
+/// wheel always finds the next strip missing.
+pub fn Board.ahead(b: Board, span: Span, most: u32) -> Span {
+    let out = span
+    for _ in 0..most {
+        if b.down && out.to >= b.seen.to && out.to < b.kept.to && b.state(out.to) == 0 { out.to += 1 }
+        else if !b.down && out.from <= b.seen.from && out.from > b.kept.from && b.state(out.from - 1) == 0 { out.from -= 1 }
+    }
+    out
 }
 
 /// Up to `most` strips out of sight that are missing, or may have changed if `doubtful`: first two views
@@ -113,6 +130,30 @@ pub fn fingerprint(px: [u8]) -> u64 {
     }
     while i < px.len() { a = (a ^ px[i].to_u64()).wrapping_mul(0x94D0_49BB_1331_11EB); i += 1 }
     a ^ b.wrapping_mul(0xC4CE_B9FE_1A85_EC53)
+}
+
+test "a turn of the wheel paints a little further than it shows" {
+    let b = Board {}
+    b.place(0, 800, 10_000)
+    for i in 0..4u32 { let _ = b.settle(i, 1) }
+    b.place(300, 800, 10_000)
+    assert b.near(false) == .Some(Span { from: 4, to: 5 }) && b.ahead(Span { from: 4, to: 5 }, 2) == Span { from: 4, to: 7 }
+    let _ = b.settle(5, 1)
+    assert b.ahead(Span { from: 4, to: 5 }, 2) == Span { from: 4, to: 5 }
+    b.place(9200, 800, 10_000)
+    assert b.ahead(Span { from: 35, to: 40 }, 2) == Span { from: 35, to: 40 }
+    b.place(5120, 800, 10_000)
+    assert !b.down && b.ahead(Span { from: 20, to: 21 }, 2) == Span { from: 18, to: 21 }
+}
+
+test "a blinking caret asks for one strip" {
+    let b = Board {}
+    b.place(0, 800, 10_000)
+    for i in 0..4u32 { let _ = b.settle(i, 1) }
+    b.doubt_lines(300, 320)
+    assert b.near(false) is .None && b.near(true) == .Some(Span { from: 1, to: 2 })
+    b.doubt_lines(500, 520)
+    assert b.near(true) == .Some(Span { from: 1, to: 3 })
 }
 
 test "what shows comes first, then what comes next" {

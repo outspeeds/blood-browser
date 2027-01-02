@@ -16,6 +16,11 @@ priv fn closing_lines(text:str,width:f32,all:bool) -> u64 {
     (t.boxes[x].lines_to - t.boxes[x].lines_from).to_u64()
 }
 
+test "kana and full-width marks are kerned across an inline edge, ideographs aren't" {
+    assert kerns('V') && kerns(0x30C0) && kerns(0x3001) && kerns(0xFF09)
+    assert !kerns(0x65E5) && !kerns(0xAC00)
+}
+
 test "a closing bracket at the end of a line needs only its half" {
     assert closing_lines("一二三四）",92.0,false) == 1 && closing_lines("一二三四」",92.0,false) == 1
     assert closing_lines("一二三四五",92.0,false) == 2 && closing_lines("一二三四五",100.0,false) == 1

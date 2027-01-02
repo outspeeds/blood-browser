@@ -292,6 +292,7 @@ priv fn ascii_case(mut rt: Runtime, s: Value, c: Chars, lower: bool) -> Value {
         if b >= first && b <= first + 25 { changed = true; break }
     }
     if !changed { return s }
+    if c.len == 1 { return rt.str_unit(rt.unit(c, 0) ^ 32) }
     let off = rt.latin.len()
     append_latin(mut rt, c.off, c.len)
     let bytes = rt.latin.slice_mut(off, off+c.len.to_u64())
@@ -310,7 +311,7 @@ priv fn unicode_map(mut rt: Runtime, id: u32, s: Value, arg: Value) -> Value fai
     } else if (id == 25 || id == 26) && arg.is_string() { rt.to_utf8(arg) } else { "" }
     if id == 18 && opt != "NFC" && opt != "NFD" && opt != "NFKC" && opt != "NFKD" { fail rt.range_error("Invalid normalization form") }
     let c = rt.chars(s)
-    if (id == 27 || id == 28) && c.len > 1 && !c.wide && is_ascii(rt.narrow(c)) {
+    if (id == 27 || id == 28) && c.len != 0 && !c.wide && is_ascii(rt.narrow(c)) {
         return ascii_case(mut rt, s, c, id == 27)
     }
     let units: Vec<u16> = []

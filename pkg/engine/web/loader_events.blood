@@ -24,6 +24,7 @@ priv fn event_id(ev: net.Event) -> u64 {
 
 /// Handle one event. Events of loads that were given up are dropped.
 pub fn Host.on_event(mut h: Host, move ev: net.Event) {
+    if h.tools.person() && kept_event(mut h, ev) { return }
     if ev is .CookieBatch(cookies) { h.publish_cookie_batch(cookies); return }
     if ev is .EncodedSize { .. } | .WsHandshake { .. } { return }
     let id = event_id(ev)
@@ -138,6 +139,13 @@ priv fn on_head(mut h: Host, id: u64, move head: net.Head) {
     let (kind, charset) = document_mime(head)
     if object_refused(mut h, head, kind) {
         refuse_frame(mut h, id, head.url, "Failed to load '${head.url}' as a plugin: the server answered ${head.status.to_u32()}.")
+        return
+    }
+    if h.tools.person() && h.at == 0 && offer_file(mut h, head) {
+        // The first address of a tab was a file's: nothing else was here.
+        h.io.cancel(net.ReqId { raw: id })
+        let _ = finish_load(mut h, id)
+        h.set_content("", "about:blank")
         return
     }
     csp_document(mut h, head)

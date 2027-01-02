@@ -1,0 +1,54 @@
+namespace web
+
+priv fn kept_answer(mut p: Page, id: net.ReqId, url: str, body: str) {
+    p.host.on_event(.Head { id, head: net.Head { url: base.own(url), status: 200, status_text: "OK", protocol: "h2", redirected: false,
+        headers: [net.Header { name: "content-type", value: "text/html" }] } })
+    p.host.on_event(.Data { id, bytes: std.bytes.of_str(body) })
+    p.host.on_event(.Done { id, bytes: [] })
+}
+
+test "kept: a page waits for what is kept of its site, and gives back what it changed" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    p.host.tools.held()
+    // Nobody keeps anything in a private tab.
+    p.set_out("https://a.test/")?
+    assert p.host.awaits_site().is_none() && p.host.take_changes().is_none()
+    p.host.take_kept(Kept { site: "a.test", cookies: [], shelves: [], changes: [] })
+    p.set_out("https://www.a.test/one")?
+    assert p.host.awaits_site().is_none()
+    p.set_out("https://b.test/two")?
+    assert p.host.awaits_site() == .Some("https://b.test/two")
+    let id = net.ReqId { raw: p.host.io.next_id }
+    p.host.take_kept(Kept { site: "b.test", cookies: [], shelves: [Shelf { origin: "https://b.test", items: ["who", "me", "x", "1"] }], changes: [] })
+    assert p.host.awaits_site().is_none()
+    // Another site answers by sending the page on.
+    p.host.on_event(.Head { id, head: net.Head { url: "https://b.test/two", status: 302, status_text: "", protocol: "h2", redirected: false, headers: []
+        hop: [net.Request { url: "https://c.test/", dest: .Document, mode: .Navigate, stream: true }] } })
+    assert p.host.awaits_site() == .Some("https://c.test/")
+    p.host.stop_waiting()
+    assert p.host.awaits_site().is_none()
+    p.set_out("https://b.test/three")?
+    let next = net.ReqId { raw: p.host.io.next_id }
+    kept_answer(mut p, next, "https://b.test/three", "<p>hi<script>seen = localStorage.who; localStorage.x = '2'; localStorage.removeItem('who'); sessionStorage.s = '1'</script>")
+    p.wait(.Load, 2000)?
+    assert p.evaluate("seen")? == "\"me\""
+    let .Some(k) = p.host.take_changes() else { assert false; return }
+    assert k.changes.len() == 2 && k.changes[0].key == .Some("x") && k.changes[0].value == .Some("2") && k.changes[1].key == .Some("who") && k.changes[1].value.is_none()
+    p.host.take_kept(Kept { site: "", cookies: [], shelves: [], changes: [
+        ShelfChange { origin: "https://b.test", url: "", key: .Some("x"), value: .Some("9"), first: false }
+        ShelfChange { origin: "https://z.test", url: "", key: .Some("x"), value: .Some("9"), first: false }
+    ] })
+    assert p.evaluate("localStorage.x")? == "\"9\""
+    assert p.host.take_changes().is_none() && p.host.local_storage("https://z.test").is_empty()
+}
+
+test "kept: cookies of other sites in a page are not" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    p.host.tools.held()
+    p.host.take_kept(Kept { site: "a.test", cookies: [], shelves: [], changes: [] })
+    p.host.on_event(.CookieList { id: net.ReqId { raw: 999 }, cookies: [net.Cookie { name: "mine", value: "1", domain: "www.a.test" }, net.Cookie { name: "theirs", value: "1", domain: "ads.test" }] })
+    let .Some(k) = p.host.take_changes() else { assert false; return }
+    assert k.cookies.len() == 1 && k.cookies[0].name == "mine"
+}

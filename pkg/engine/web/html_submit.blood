@@ -258,7 +258,13 @@ priv fn submit_form(mut rt: js.Runtime, form: base.NodeId, button: base.NodeId, 
         let query = std.text.from_utf8(body.0) ?? ""
         req.url = "${action[..stop]}?$query${action[end..]}"
     }
-    let popup = rt.host.tools.out.is_some() && submit_setting(rt.host.doc, form, button, "target") == "_blank"
+    // What a POST form sends can't go to another process, so its answer shows in this tab.
+    if rt.host.tools.person() && method != "post" && submit_setting(rt.host.doc, form, button, "target") == "_blank" {
+        if rt.host.view.no_popups || !csp_url(mut rt.host, "form-action", action, base.NO_NODE, false, false) { return }
+        if take_activation(mut rt.host) { open_apart(mut rt.host, req.url, false, "", false, req.referer_policy) } else { popup_stopped(mut rt.host, req.url) }
+        return
+    }
+    let popup = rt.host.tools.out.is_some() && !rt.host.tools.person() && submit_setting(rt.host.doc, form, button, "target") == "_blank"
     let frame = form_frame(rt.host,form,button)
     // Check after formdata and any navigate handlers, which can add policies.
     if !popup && frame == NO_SLOT && !nav_off(rt) && nav_object(rt).is_some() {

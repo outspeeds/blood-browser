@@ -35,6 +35,7 @@ priv fn draw_bitmap(mut c: raster.Canvas, bm: raster.Bitmap, dst: base.Rect, par
 /// pixels remembers a file that can't be decoded.
 priv fn decode_once(mut p: Painter, ix: u32, e: Encoded, dst: base.Rect, part: base.Rect) {
     let k = scale_of(p.m)
+    let _ = p.drawn.insert(ix)
     ensure_size(mut p.cache,ix,e,dst.w / part.w * k,dst.h / part.h * k)
 }
 
@@ -126,6 +127,7 @@ priv fn paint_replaced(mut p: Painter, mut db: fonts.FontDb, v: View, b: u32) {
     }
     if v.images.by_node.get_view(n.ix) is .Some(i) {
         let ix = i.to_owned()
+        if ix == COMING && (name == base.atom.IMG || name == base.atom.INPUT) { return }
         if ix < v.images.items.len() && !(v.images.items[ix] is .Broken) {
             paint_object(mut p, mut db, v, b, area, ix)
             // Data that breaks off after a good header leaves an empty box, without the icon.

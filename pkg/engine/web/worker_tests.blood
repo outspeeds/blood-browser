@@ -26,6 +26,13 @@ test "dedicated worker isolates globals and transfers a graph with a subview" {
     let _ = p.evaluate("var url=URL.createObjectURL(new Blob(['var secret=4; self.onmessage=function(e){var x=e.data;postMessage([x===x.loop,x.v[0]+secret,typeof document,self.name])}'],{type:'text/javascript'})); var w=new Worker(url,{name:'a'}); URL.revokeObjectURL(url); var hit;w.onmessage=function(e){hit=e.data};var b=new ArrayBuffer(8),obj={v:new Uint8Array(b,3,2)};obj.loop=obj;obj.v[0]=10;w.postMessage(obj,[b])")?
     assert worker_wait(mut p, "hit && hit[0] && hit[1]===14 && hit[2]==='undefined' && hit[3]==='a' && b.byteLength===0 && typeof secret==='undefined'")
 }
+test "a worker takes and returns a list with more texts than a large repository has files" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    let _ = p.set_content("<p>hi", "https://a.test/p")
+    let _ = p.evaluate("var w=new Worker(URL.createObjectURL(new Blob(['onmessage=e=>postMessage({list:e.data.list.filter(x=>x.length>6),n:e.data.list.length,same:e.data.list===e.data.again})'])));var hit;w.onmessage=e=>hit=e.data;var list=Array.from({length:70000},(_,i)=>'f'+i);w.postMessage({list,again:list})")?
+    assert worker_heap_wait(mut p, "hit && hit.n===70000 && hit.same && hit.list.length===0")
+}
 test "shared worker reuses a runtime and connects independent ports" {
     let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
     defer p.close()

@@ -24,6 +24,8 @@ pub const REDRAW: u32 = 10
 /// The window shows the page from the amount on, in device pixels.
 pub const SCROLL_TO: u32 = 20
 priv const LONGEST_TEXT: u64 = 1_048_576
+/// Requests 90 to 109 carry files and everything kept of a site.
+priv const LONGEST_LOAD: u64 = 67_108_864
 
 pub struct Request {
     op: u32
@@ -59,7 +61,7 @@ priv fn take(n: u64) -> Option<std.bytes.Bytes> needs { std.sys.Stdio } fails { 
 pub fn request_of(head: [u8]) -> Option<(Request, u64)> {
     let word: Vec<u32> = [std.bytes.load_u32_le(head, i * 4) for i in 0..8u64]
     let scale = word[3].to_f32() / 96.0
-    let sane = word[1] > 0 && word[1] <= 8192 && word[2] > 0 && word[2] <= 8192 && scale >= 0.5 && scale <= 8.0 && word[7].to_u64() <= LONGEST_TEXT
+    let sane = word[1] > 0 && word[1] <= 8192 && word[2] > 0 && word[2] <= 8192 && scale >= 0.5 && scale <= 8.0 && word[7].to_u64() <= (if word[0] >= 90 && word[0] < 110 { LONGEST_LOAD } else { LONGEST_TEXT })
     if !sane { return .None }
     let r = Request {
         op: word[0], w: word[1], h: word[2], scale
@@ -100,13 +102,15 @@ pub struct Flags {
     asks: bool = false
     /// The shape of the pointer, 0 for the same as before. Bits 8 to 15, in every answer.
     cursor: u32 = 0
+    /// How many requests of this page were stopped. Bits 16 to 31.
+    stopped: u32 = 0
 }
 
 pub fn Flags.word(f: Flags) -> u32 {
     let out: u32 = 0
     let bit: u32 = 1
     for on in [f.back, f.forward, f.loading, f.more, f.taken, f.fresh] { if on { out |= bit }; bit *= 2 }
-    out | (if f.asks { ASKS } else { 0 }) | (f.cursor & 255) << 8
+    out | (if f.asks { ASKS } else { 0 }) | (f.cursor & 255) << 8 | std.num.min(f.stopped, 65_535) << 16
 }
 
 /// Everything of an answer but the pixels. `news` tells which parts come with theirs.
@@ -156,9 +160,9 @@ test "a request is read in page points, and nonsense is refused" {
 test "an answer says how long it is" {
     let s = Scene { w: 2, h: 2, y: 3, room: 9, rows: 256, kept: Span { from: 1, to: 4 }, shots: [raster.Bitmap { w: 2, h: 1, px: Vec.filled<u8>(8, 1) }]
         strips: [Fresh { at: 2, rows: 1, shot: 0, from: 0, to: 8 }] }
-    let b = words_of(s, Flags { back: true, loading: true, fresh: true, cursor: 3 }, web.Parts { places: [web.WheelPlace { at: base.Rect { x: 1.0, y: 2.0, w: 3.0, h: 4.0 } }] }, [], 2.0, "a.b", "hi", "")
+    let b = words_of(s, Flags { back: true, loading: true, fresh: true, cursor: 3, stopped: 90_000 }, web.Parts { places: [web.WheelPlace { at: base.Rect { x: 1.0, y: 2.0, w: 3.0, h: 4.0 } }] }, [], 2.0, "a.b", "hi", "")
     let word: Vec<u32> = [std.bytes.load_u32_le(b.view_of(), i * 4) for i in 0..HEAD]
     assert word[0].to_u64() == b.len() - HEAD * 4 + 8
-    assert word[1] == 37 + 3 * 256 && word[4] == 3 && word[5] == 9 && word[9] == 1 && word[11] == 1 && word[12] == 3
+    assert word[1] == 37 + 3 * 256 + 65_535 * 65_536 && word[4] == 3 && word[5] == 9 && word[9] == 1 && word[11] == 1 && word[12] == 3
     assert std.bytes.load_u32_le(b.view_of(), 64 + 5 + 4) == 4
 }

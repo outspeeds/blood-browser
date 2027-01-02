@@ -191,3 +191,31 @@ test "cssom incremental insertRule: moving a sheet into a shadow root changes it
          getComputedStyle(inner).marginLeft, getComputedStyle(inner).marginTop].join('|')
     """) == "0px|0px|12px|7px"
 }
+
+test "components with shadow trees add their sheets to the cascade without a new start" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, "<!doctype html><style>p { color: rgb(1, 2, 3) }</style><div id=m><p id=u>x</p></div>")
+    rt.host.doc.log_mutations = true
+    assert run(mut rt, "getComputedStyle(u).color") == "rgb(1, 2, 3)"
+    let n = rt.host.view.css.installed().len()
+    assert run(mut rt, """
+        var one = new CSSStyleSheet(); one.replaceSync(':host { display: block } p { width: 40px }');
+        var out = [];
+        function add(sheets, text) {
+            var d = document.createElement('div'), r = d.attachShadow({ mode: 'open' });
+            r.innerHTML = text + '<p>x</p>'; r.adoptedStyleSheets = sheets; m.append(d);
+            var p = r.querySelector('p');
+            out.push(getComputedStyle(p).width + ' ' + getComputedStyle(p).color + ' ' + getComputedStyle(d).display);
+            return r;
+        }
+        add([one], ''); add([one], ''); var third = add([one], '<style>p { width: 50px; height: 7px }</style>');
+        out.push(getComputedStyle(third.querySelector('p')).height, getComputedStyle(u).width == '40px');
+        one.replaceSync('p { width: 60px }');
+        out.push(getComputedStyle(third.querySelector('p')).width);
+        third.adoptedStyleSheets = [];
+        out.push(getComputedStyle(third.querySelector('p')).width);
+        out.join('|')
+    """) == "40px rgb(0, 0, 0) block|40px rgb(0, 0, 0) block|40px rgb(0, 0, 0) block|7px|false|60px|50px"
+    assert rt.host.view.css.installed().len() == n + 3
+}

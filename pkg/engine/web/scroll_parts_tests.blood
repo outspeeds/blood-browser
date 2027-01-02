@@ -50,13 +50,26 @@ test "a part under other content, or one that shows what is behind it, is painte
         <div style="height:300px"></div><div style="position:relative;height:50px;background:red"></div><div style="height:300px"></div>
         """)?
     defer p.close()
-    assert p.take_apart()?.live
+    // What could cover it is far away for now.
+    assert !p.take_apart()?.live
     let _ = scroll_to(mut p.host, .Viewport, base.Point { x: 0.0, y: 305.0 })
     let parts = p.take_apart()?
     assert parts.parts.len() == 1 && parts.live && same_view(mut p, parts)?
     let glass = parts_page("<!doctype html><body style='margin:0'><div style='position:fixed;top:0;width:100%;height:10px;backdrop-filter:blur(2px)'></div><div style='height:300px'></div>")?
     defer glass.close()
     assert glass.take_apart()?.live
+}
+
+test "a part is as small as what it shows, and what its empty space covers doesn't matter" {
+    let p = parts_page("""
+        <!doctype html><body style="margin:0">
+        <div style="position:fixed;top:0;left:0;width:90px;height:50px"><div style="margin:5px 0 0 8px;width:10px;height:12px;background:blue"></div></div>
+        <div style="height:30px"></div><div style="position:relative;margin-left:40px;height:20px;background:red"></div><div style="height:300px"></div>
+        """)?
+    defer p.close()
+    let parts = p.take_apart()?
+    assert !parts.live && parts.parts.len() == 1 && parts.parts[0].map.w == 10 && parts.parts[0].map.h == 12
+    assert parts.parts[0].left == 8.0 && parts.parts[0].top == 5.0 && same_view(mut p, parts)?
 }
 
 test "sticky boxes that can't move stay with the page" {
@@ -103,4 +116,18 @@ test "looks change with the content and not with the scroll offset" {
     let _ = p.evaluate("b.style.background='red'")?
     let _ = p.take_apart()?
     assert p.looks() != moved
+}
+
+test "the view goes where the window is, and not what came under the pointer" {
+    let p = parts_page("<!doctype html><body style='margin:0'><div id=a style='overflow:auto;height:60px'><div style='height:200px'></div></div><div style='height:500px'></div>")?
+    defer p.close()
+    let _ = p.evaluate("seen=0;addEventListener('wheel',e=>{seen+=e.deltaY})")?
+    p.scroll_view(10.0, 10.0, 50.0)
+    assert p.host.view.scroll.y == 50.0 && p.evaluate("a.scrollTop+' '+seen")? == "\"0 50\""
+    p.scroll_view(10.0, 10.0, 9000.0)
+    assert p.host.view.scroll.y == 500.0
+    let _ = p.evaluate("a.addEventListener('wheel',e=>e.preventDefault(),{passive:false});scrollTo(0,0)")?
+    p.scroll_view(10.0, 10.0, 50.0)
+    assert p.host.view.scroll.y == 0.0
+    p.scroll_view(10.0, 59.9, 0.0)
 }

@@ -6,7 +6,7 @@
 namespace pagehost
 
 pub const MEDIA: u32 = 80
-/// Nothing the user can see while it isn't asked for.
+/// A bit of the flags of other answers.
 pub const ASKS: u32 = 64
 
 /// What the window knows about the players.

@@ -26,7 +26,7 @@ pub struct Parts {
     pub whole: bool = false
     /// A part shows what is behind it, so it changes when the page scrolls.
     pub live: bool = false
-    /// Some parts come and go with the scroll offset.
+    /// Some parts can come, go or get covered further up or down the page.
     pub sticks: bool = false
     /// The page itself listens for the wheel and may stop it.
     pub taken: bool = false
@@ -111,6 +111,7 @@ priv fn paint_riders(mut h: Host, near: base.Rect, asked: [paint.ApartBox]) -> V
     for _round in 0..3 {
         h.prepare_pictures(near)
         paint_selection(mut h)
+        mark_field(mut h)
         got = paint.render_apart(mut h.paint_cache, h.view.tree, h.doc, h.view.styles, mut h.db, h.pictures, h.o.scale, asked)
         if !h.repaint_for_fonts() { break }
     }
@@ -125,10 +126,14 @@ pub fn Page.take_apart(mut p: Page) -> Parts fails { LoadError } {
     // Pages that begin at their end scroll to negative offsets.
     if view.y < 0.0 { return paint_whole(mut p)? }
     let riders = riders_of(mut p.host)
-    let out = Parts { sticks: riders.any({ r => !r.fixed }) }
+    let out = Parts { sticks: !riders.is_empty() }
     let near = base.Rect { x: view.x, y: view.y - 2.0 * view.h, w: view.w, h: 5.0 * view.h }
     if !riders.is_empty() {
-        let asked: Vec<paint.ApartBox> = [paint.ApartBox { box: r.box, low: r.low, high: r.high, limit: if r.fixed { view } else { near } } for r in riders]
+        let asked: Vec<paint.ApartBox> = [paint.ApartBox {
+            // New parts are made before the view is further away than this.
+            box: r.box, low: std.num.clamp(view.y - 1.5 * view.h + r.top, r.low, r.high), high: std.num.clamp(view.y + 1.5 * view.h + r.top, r.low, r.high)
+            limit: if r.fixed { view } else { near }
+        } for r in riders]
         let got = paint_riders(mut p.host, near, asked)
         let room = 3.0 * view.w * view.h
         for a in got { room -= a.at.w * a.at.h }
@@ -146,6 +151,19 @@ pub fn Page.take_apart(mut p: Page) -> Parts fails { LoadError } {
     }
     find_wheel_places(p, riders, near, mut out)
     out
+}
+
+/// The part that the element with the keyboard is in, or `NO_SLOT` when it moves with the page.
+pub fn Page.part_with_focus(p: Page, all: Parts) -> u32 {
+    if all.whole { return 0 }
+    let n = p.host.html_api.focused.lookup(p.top) ?? base.NO_NODE
+    if n.is_none() || n.ix >= p.host.view.tree.of_node.len() { return NO_SLOT }
+    let b = p.host.view.tree.of_node[n.ix]
+    while b != layout.NONE {
+        for i in 0..all.parts.len() { if all.parts[i].box == b { return i.to_u32() } }
+        b = p.host.view.tree.boxes[b].parent
+    }
+    NO_SLOT
 }
 
 priv fn find_wheel_places(p: Page, riders: Vec<Rider>, near: base.Rect, mut out: Parts) {
@@ -214,6 +232,32 @@ pub fn Page.wheel_room(p: Page) -> f32 {
     if over is .Hidden | .Clip { return 0.0 }
     let (whole, port) = size_of(h, .Viewport)
     std.f32.max(whole.h - port.h, 0.0)
+}
+
+/// Takes the view to line `to`, where the window already is. The page hears of it as a turn of the wheel at
+/// `x`, `y` and may stop it. But nothing under the pointer scrolls instead: it may have come there only now.
+pub fn Page.scroll_view(mut p: Page, x: f32, y: f32, to: f32) {
+    p.host.enter(p.top)
+    let by = to - p.host.view.scroll.y
+    if std.f32.abs(by) <= 0.01 || p.host.view.phase is .Empty { return }
+    let n = hit_test(mut p.host, x, y)
+    if n.is_none() { n = p.host.doc.root }
+    if p.open_heap(p.top) is .Some(heap) {
+        let goes = wheel_told(mut p.runtimes[heap.ix], n, base.Point { x, y }, by)
+        p.close_heap(heap)
+        if !goes { return }
+    }
+    p.host.enter(p.top)
+    p.host.ensure_layout()
+    let _ = wheel_to(mut p.host, .Viewport, base.Point { x: p.host.view.scroll.x, y: to })
+}
+
+/// Whether the page lets a turn of the wheel go ahead.
+priv fn wheel_told(mut rt: js.Runtime, n: base.NodeId, at: base.Point, by: f32) -> bool {
+    rt.host.events.input.point = at
+    let init = mouse_init(rt, "wheel", 0, base.NO_NODE)
+    let h = WheelEvent_new(mut rt, "wheel", WheelEventInit { base: move init, delta_y: by.to_f64() })
+    dispatch_event(mut rt, node_target(rt.host.doc, n), h, true)
 }
 
 /// A number that changes when a document, its styles or its size do. Scrolling the page doesn't count.

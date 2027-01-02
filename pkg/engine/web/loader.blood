@@ -185,7 +185,7 @@ pub fn Host.request(mut h: Host, move req: net.Request, move what: Load, frame_b
     if h.css_pictures { req.from_css = true }
     let timing = timing_request(h, req)
     let reg = service_route(mut h,req)
-    let id = if h.active >= MAX_OPEN || !csp_request(mut h, req, what) { refuse_request(mut h) } else if reg != NO_SLOT { service_request(mut h,reg,move req) } else if req.url.starts_with("blob:") { blob_request(mut h, req, frame_blob) } else { h.io.start(move req) }
+    let id = if h.active >= MAX_OPEN || !csp_request(mut h, req, what) { refuse_request(mut h) } else if reg != NO_SLOT { service_request(mut h,reg,move req) } else if req.url.starts_with("blob:") { blob_request(mut h, req, frame_blob) } else if req.dest is .Document && h.tools.person() { start_page(mut h, move req) } else { h.io.start(move req) }
     timing_start(mut h, id.raw, move timing)
     h.loads.insert(id.raw, Pending { doc: h.at, what: move what })
     h.active += 1
@@ -255,6 +255,7 @@ priv fn encoding_around(h: Host) -> str {
 
 priv fn begin_parse(mut h: Host, charset: str) {
     h.view.phase = .Loading
+    shield_document(mut h)
     h.view.parser = [html.Parser.new(html.Options { scripting: h.o.scripts && !h.tools.scripts_off && !h.view.sandbox_scripts, charset: base.own(charset)
         guess: guess_for(h.doc.url), around: encoding_around(h), srcdoc: h.doc.url == "about:srcdoc" })]
 }

@@ -1,0 +1,558 @@
+/// Ad and tracker lists: the common part of the EasyList syntax, compiled once into one flat file.
+/// Every page process maps that file, so its memory is shared and a page holds none of it itself.
+///
+/// The file is a header of `HEAD` words, then sorted tables of `u64`, then records. A table entry has a
+/// hash in its upper bits and what it leads to in the lower ones, and is found by binary search.
+namespace net
+
+/// "BLF1"
+priv const FILTER_MAGIC: u32 = 0x3146_4c42
+priv const HEAD: u64 = 44
+
+pub const T_SCRIPT: u32 = 1
+pub const T_IMAGE: u32 = 2
+pub const T_STYLE: u32 = 4
+pub const T_XHR: u32 = 8
+pub const T_FRAME: u32 = 16
+pub const T_FONT: u32 = 32
+pub const T_MEDIA: u32 = 64
+pub const T_SOCKET: u32 = 128
+pub const T_OTHER: u32 = 256
+/// Exceptions for a whole page: everything, generic hiding, all hiding.
+pub const T_PAGE: u32 = 512
+pub const T_GENERIC_HIDE: u32 = 1024
+pub const T_HIDE: u32 = 2048
+priv const T_REQUESTS: u32 = 511
+
+priv const R_THIRD: u32 = 1
+priv const R_FIRST: u32 = 2
+priv const R_EXCEPT: u32 = 4
+priv const R_IMPORTANT: u32 = 8
+priv const R_START: u32 = 16
+priv const R_HOST: u32 = 32
+priv const R_END: u32 = 64
+
+@derive(Copy, Eq, Show)
+pub enum Verdict { Pass, Block, Allow }
+
+@overflow(wrap)
+priv fn hash_of(b: [u8], from: u64, to: u64) -> u64 {
+    let h: u64 = 14695981039346656037
+    for i in from..to { h = (h ^ b[i].to_u64()) * 1099511628211 }
+    h ^ (h >> 29)
+}
+
+priv fn hash_str(s: str) -> u64 { let b: [u8] = s; hash_of(b, 0, b.len()) }
+
+priv fn token_byte(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '%' }
+
+/// What `^` stands for, besides the end of the address.
+priv fn separator(c: u8) -> bool {
+    !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || c == '_' || c == '-' || c == '.' || c == '%')
+}
+
+// ---- Compiling
+
+priv struct NetRule { types: u32, flags: u32, pattern: str, domains: str }
+
+/// What a compiled list holds, for the person who made it.
+pub struct FilterCount { pub hosts: u64 = 0, pub rules: u64 = 0, pub hides: u64 = 0, pub skipped: u64 = 0 }
+
+priv fn type_named(name: str) -> u32 {
+    match name {
+        "script" => T_SCRIPT, "image" => T_IMAGE, "stylesheet" | "css" => T_STYLE, "xmlhttprequest" | "xhr" => T_XHR
+        "subdocument" | "frame" => T_FRAME, "font" => T_FONT, "media" => T_MEDIA, "websocket" => T_SOCKET
+        "other" | "ping" | "object" | "beacon" => T_OTHER
+        "generichide" | "ghide" => T_GENERIC_HIDE, "elemhide" | "ehide" => T_HIDE
+        _ => 0
+    }
+}
+
+/// One request rule, or nothing for what we don't support: regular expressions, pop-ups, rewriting.
+priv fn net_rule(line: str) -> Option<NetRule> {
+    let r = NetRule { types: 0, flags: 0, pattern: net.own(line), domains: "" }
+    if r.pattern.starts_with("@@") { r.flags |= R_EXCEPT; r.pattern = net.own(r.pattern[2..]) }
+    if r.pattern.starts_with("/") && (r.pattern.ends_with("/") || r.pattern.contains("/$$")) && r.pattern.len() > 1 {
+        if regular(r.pattern) { return .None }
+    }
+    let without: u32 = 0
+    let page_only = false
+    if std.bytes.rfind_byte(r.pattern, '$') is .Some(at) && at + 1 < r.pattern.len() && options_follow(r.pattern, at + 1) {
+        let options = net.own(r.pattern[at + 1..])
+        r.pattern = net.own(r.pattern[0..at])
+        for raw in options.split(",") {
+            let o = raw.trim()
+            if o.starts_with("domain=") { r.domains = net.lower(o[7..]); continue }
+            let off = o.starts_with("~")
+            let name: view str = if off { o[1..] } else { o[0..] }
+            match name {
+                "third-party" | "3p" => { r.flags |= if off { R_FIRST } else { R_THIRD }; continue }
+                "first-party" | "1p" => { r.flags |= if off { R_THIRD } else { R_FIRST }; continue }
+                "important" => { r.flags |= R_IMPORTANT; continue }
+                "match-case" | "all" => continue
+                // A top page is never blocked, only excepted. Pop-ups don't open by themselves here.
+                "document" | "doc" => { if !off { page_only = true; if r.flags & R_EXCEPT != 0 { r.types |= T_PAGE } }; continue }
+                "popup" => { page_only = true; continue }
+                _ => {}
+            }
+            let bit = type_named(name)
+            if bit == 0 { return .None }
+            if off { without |= bit } else { r.types |= bit }
+        }
+    }
+    if r.types == 0 {
+        if page_only { return .None }
+        r.types = T_REQUESTS & (T_REQUESTS ^ without)
+    }
+    if r.pattern.starts_with("||") { r.flags |= R_HOST; r.pattern = net.own(r.pattern[2..]) }
+    else if r.pattern.starts_with("|") { r.flags |= R_START; r.pattern = net.own(r.pattern[1..]) }
+    if r.pattern.ends_with("|") { r.flags |= R_END; r.pattern = net.own(r.pattern[0..r.pattern.len() - 1]) }
+    while r.flags & (R_HOST | R_START) == 0 && r.pattern.starts_with("*") { r.pattern = net.own(r.pattern[1..]) }
+    while r.flags & R_END == 0 && r.pattern.ends_with("*") { r.pattern = net.own(r.pattern[0..r.pattern.len() - 1]) }
+    r.pattern = net.lower(r.pattern)
+    if r.pattern.len() > 1000 || r.domains.len() > 60_000 { return .None }
+    // A rule for every address needs something else that narrows it.
+    if r.pattern.is_empty() && r.domains.is_empty() { return .None }
+    .Some(move r)
+}
+
+priv fn regular(pattern: str) -> bool {
+    let end = std.bytes.rfind_byte(pattern, '/') ?? 0
+    end > 0 && (end + 1 == pattern.len() || pattern.byte(end + 1) == '$')
+        && (pattern.contains("\\") || pattern.contains("[") || pattern.contains("(") || pattern.contains(".*") || end + 1 < pattern.len())
+}
+
+priv fn options_follow(s: str, at: u64) -> bool {
+    let c = s.byte(at)
+    (c >= 'a' && c <= 'z') || c == '~' || (c >= '1' && c <= '3')
+}
+
+/// The runs of letters and digits that an address must hold as they are for the pattern to match.
+priv fn tokens_of(r: NetRule) -> Vec<(u64, u64)> {
+    let p: [u8] = r.pattern
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < p.len() {
+        if !token_byte(p[i]) { i += 1; continue }
+        let from = i
+        while i < p.len() && token_byte(p[i]) { i += 1 }
+        let open = if from == 0 { r.flags & (R_HOST | R_START) != 0 } else { p[from - 1] != '*' }
+        let shut = if i == p.len() { r.flags & R_END != 0 } else { p[i] != '*' }
+        if open && shut && i - from >= 2 { out.push((from, i)) }
+    }
+    move out
+}
+
+priv fn everywhere(word: str) -> bool { word is "http" | "https" | "www" | "com" | "net" | "org" | "js" | "html" | "php" | "co" }
+
+priv fn plain_host(r: NetRule) -> bool {
+    if r.flags & (R_EXCEPT | R_IMPORTANT | R_FIRST | R_END) != 0 || r.flags & R_HOST == 0 || r.types != T_REQUESTS || !r.domains.is_empty() { return false }
+    let p: [u8] = r.pattern
+    if p.len() < 2 || p[p.len() - 1] != '^' { return false }
+    for i in 0..p.len() - 1 { if !token_byte(p[i]) && p[i] != '.' && p[i] != '-' && p[i] != '_' { return false } }
+    true
+}
+
+/// Selectors we can hand to the style engine. The rest need a script or are another blocker's own.
+priv fn usable_selector(s: str) -> bool {
+    !s.is_empty() && s.len() < 2000 && !s.contains("{") && !s.contains(":-abp-") && !s.contains(":style(") && !s.contains(":remove(") && !s.contains(":matches-")
+        && !s.contains(":upward(") && !s.contains(":xpath(") && !s.contains(":has-text(") && !s.contains(":min-text") && !s.contains(":others(") && !s.contains(":watch-")
+        && !s.starts_with("+js") && !s.starts_with("^")
+}
+
+/// What must be on a page for a selector to match anything: a class (`.name`), an id (`#name`), an
+/// attribute or a custom element (`[name`), or a link to a host (`@host`). Empty if it can't be told.
+priv fn first_name(s: str) -> str {
+    let b: [u8] = s
+    if b.len() < 2 || s.contains(",") || s.contains("\\") { return "" }
+    if b[0] != '.' && b[0] != '#' { return needed_part(s) }
+    let i: u64 = 1
+    while i < b.len() && (b[i] == '-' || b[i] == '_' || b[i] >= 128 || (b[i] >= '0' && b[i] <= '9') || (b[i] >= 'a' && b[i] <= 'z') || (b[i] >= 'A' && b[i] <= 'Z')) { i += 1 }
+    if i == 1 { "" } else { net.own(s[0..i]) }
+}
+
+priv fn name_byte(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' }
+
+priv fn needed_part(s: str) -> str {
+    // What stands in brackets like `:not(...)` needn't be there.
+    if s.contains("(") { return "" }
+    let b: [u8] = s
+    let word: u64 = 0
+    while word < b.len() && name_byte(b[word]) { word += 1 }
+    if word == b.len() && s.contains("-") { return "[${net.lower(s)}" }
+    let host = ""
+    let at: u64 = 0
+    while (try s.find_from("[", at)) is .Ok(open) {
+        let end = open + 1
+        while end < b.len() && name_byte(b[end]) { end += 1 }
+        let name = net.lower(s[open + 1..end])
+        if name.contains("-") { return "[$name" }
+        if name == "href" && host.is_empty() { host = host_in_text(s[end..]) }
+        // Past the value, which may hold brackets of its own.
+        let quote = s.find_from("\"", end) ?? b.len()
+        let shut = s.find_from("]", end) ?? b.len()
+        at = if quote < shut { (s.find_from("\"", quote + 1) ?? b.len() - 1) + 1 } else { shut }
+    }
+    if host.is_empty() { "" } else { "@$host" }
+}
+
+/// The whole host of an address at the start of an attribute test such as `^="https://ads.example/"]`,
+/// or "" if the test leaves the host open.
+priv fn host_in_text(s: str) -> str {
+    if !s.starts_with("^=\"http") && !s.starts_with("=\"http") { return "" }
+    let from = (s.find("://") ?? return "") + 3
+    let host = link_host(net.own(s[from - 3..]))
+    let end = from + host.len()
+    if end < s.len() && s.byte(end) is '/' | ':' | '?' { host } else { "" }
+}
+
+/// The host of a link, in lower case and as it stands, or "".
+pub fn link_host(url: str) -> str {
+    let from = (url.find("://") ?? return "") + 3
+    let b: [u8] = url
+    let end = from
+    while end < b.len() && (name_byte(b[end]) || b[end] == '.') { end += 1 }
+    net.lower(url[from..end])
+}
+
+priv fn put_table(mut out: std.bytes.Bytes, mut head: Vec<u32>, move table: Vec<u64>) {
+    table.sort()
+    while out.len() % 8 != 0 { out.push_byte(0) }
+    head.push(out.len().to_u32())
+    head.push(table.len().to_u32())
+    for v in table { out.push_u64_le(v) }
+}
+
+/// Turns the text of some lists into one file for `filter_ok` and the rest.
+pub fn compile_filters(lists: Vec<str>) -> (std.bytes.Bytes, FilterCount) {
+    let count = FilterCount {}
+    let rules: Vec<NetRule> = []
+    let hides: Vec<(str, str, bool)> = []
+    let dropped: Set<str> = Set.new()
+    let bad: Set<str> = Set.new()
+    let seen: Set<str> = Set.new()
+    // Rules that take back another one, wherever that stands.
+    for list in lists {
+        if !list.contains("badfilter") { continue }
+        for raw in list.split("\n") {
+            if raw.contains("badfilter") { let _ = bad.insert(raw.trim().replace(",badfilter", "").replace("$$badfilter", "")) }
+        }
+    }
+    for list in lists {
+        for raw in list.split("\n") {
+            let line = raw.trim()
+            if line.is_empty() || line.starts_with("!") || line.starts_with("[") { continue }
+            if !seen.insert(line.clone()) { continue }
+            if line.contains("badfilter") { continue }
+            if (try line.find("#@#")) is .Ok(at) {
+                let sel = net.own(line[at + 3..]).trim()
+                if at == 0 { let _ = dropped.insert(move sel) }
+                else if usable_selector(sel) { hides.push((net.lower(line[0..at]), move sel, true)) }
+                continue
+            }
+            if (try line.find("##")) is .Ok(at) {
+                let sel = net.own(line[at + 2..]).trim()
+                if usable_selector(sel) { hides.push((net.lower(line[0..at]), move sel, false)) } else { count.skipped += 1 }
+                continue
+            }
+            if line.contains("#?#") || line.contains("#$$#") || line.contains("#%#") { count.skipped += 1; continue }
+            if net_rule(line) is .Some(r) { if !bad.contains(line) { rules.push(r.clone()) } } else { count.skipped += 1 }
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(4_000_000)
+    for _ in 0..HEAD { out.push_byte(0) }
+    let head: Vec<u32> = [FILTER_MAGIC, 0]
+    // Most rules only name a host.
+    let hosts: Vec<u64> = []
+    let uses: Map<str, u32> = Map.new()
+    for r in rules {
+        if plain_host(r) {
+            let b: [u8] = r.pattern
+            hosts.push(hash_of(b, 0, b.len() - 1) & 0xffff_ffff_ffff_ff00 | (r.flags & R_THIRD).to_u64())
+            count.hosts += 1
+            continue
+        }
+        count.rules += 1
+        for t in tokens_of(r) {
+            let word = net.own(r.pattern[t.0..t.1])
+            let n = uses.get_cloned(word) ?? 0
+            uses.insert(move word, n + 1)
+        }
+    }
+    put_table(mut out, mut head, move hosts)
+    // The others hang on their rarest word, so an address is only held against a few of them.
+    let tokens: Vec<u64> = []
+    for r in rules {
+        if plain_host(r) { continue }
+        let key: u64 = 0
+        let least: u32 = std.u32.MAX
+        for t in tokens_of(r) {
+            let word = net.own(r.pattern[t.0..t.1])
+            let n = (uses.get_cloned(word) ?? 0) + if everywhere(word) { 1_000_000 } else { 0 }
+            if n < least { least = n; key = hash_str(word) | (1u64 << 32) }
+        }
+        tokens.push(key & 0xffff_ffff_0000_0000 | out.len())
+        out.push_u16_le(r.types.to_u16())
+        out.push_u16_le(r.flags.to_u16())
+        out.push_u16_le(r.pattern.len().to_u16())
+        out.push_u16_le(r.domains.len().to_u16())
+        out.push_str(r.pattern)
+        out.push_str(r.domains)
+    }
+    put_table(mut out, mut head, move tokens)
+    let names: Vec<u64> = []
+    let sites: Vec<u64> = []
+    for h in hides {
+        let generic = h.0.is_empty()
+        if generic && dropped.contains(h.1) { continue }
+        count.hides += 1
+        let at = out.len()
+        out.push_u16_le(if h.2 { 1 } else { 0 })
+        out.push_u16_le(h.0.len().to_u16())
+        out.push_u16_le(h.1.len().to_u16())
+        out.push_str(h.0)
+        out.push_str(h.1)
+        let name = if generic { first_name(h.1) } else { "" }
+        if !name.is_empty() { names.push(hash_str(name) & 0xffff_ffff_0000_0000 | at); continue }
+        let placed = false
+        for d in h.0.split(",") {
+            if d.is_empty() || d.starts_with("~") { continue }
+            sites.push(hash_str(site_key(d)) & 0xffff_ffff_0000_0000 | at)
+            placed = true
+        }
+        // Hash 0 is for every site.
+        if !placed { sites.push(at) }
+    }
+    put_table(mut out, mut head, move names)
+    put_table(mut out, mut head, move sites)
+    head[1] = out.len().to_u32()
+    let done = std.bytes.Bytes.with_capacity(out.len())
+    for v in head { done.push_u32_le(v) }
+    while done.len() < HEAD { done.push_byte(0) }
+    done.push_bytes(out.view_of()[HEAD..])
+    (move done, move count)
+}
+
+/// `google.*` is kept as `google`.
+priv fn site_key(domain: str) -> str { if domain.ends_with(".*") { net.own(domain[0..domain.len() - 2]) } else { net.own(domain) } }
+
+// ---- Looking things up
+
+/// Whether `f` is a whole file that this version made.
+pub fn filter_ok(f: [u8]) -> bool {
+    f.len() >= HEAD && std.bytes.load_u32_le(f, 0) == FILTER_MAGIC && std.bytes.load_u32_le(f, 4).to_u64() == f.len()
+}
+
+priv fn table(f: [u8], n: u64) -> (u64, u64) {
+    (std.bytes.load_u32_le(f, 8 + n * 8).to_u64(), std.bytes.load_u32_le(f, 12 + n * 8).to_u64())
+}
+
+/// The first entry of a table that isn't below `key`.
+priv fn lower_bound(f: [u8], at: u64, n: u64, key: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = n
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if std.bytes.load_u64_le(f, at + mid * 8) < key { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// A request as the lists see it. `url` is in lower case, `top` is the host of the page the user sees.
+pub struct FilterAsk { pub url: str, pub host_at: u64, pub host_end: u64, pub top: str, pub third: bool, pub kind: u32 }
+
+/// Describes the request for `url` from a page at `top`.
+pub fn filter_ask(url: std.url.Url, top: str, kind: u32) -> FilterAsk {
+    let text = net.lower(url.text)
+    let at = url.scheme.len() + 3
+    let end = std.num.min(at + url.host.len(), text.len())
+    FilterAsk { url: move text, host_at: std.num.min(at, end), host_end: end, top: net.lower(top), third: !top.is_empty() && site_of(url.host) != site_of(top), kind }
+}
+
+/// Whether `host` is `domain` or below it. `google.*` covers every ending.
+priv fn under(host: str, domain: str) -> bool {
+    if domain.ends_with(".*") {
+        let at = suffix(host)
+        if at == 0 { return false }
+        return under(net.own(host[0..at - 1]), net.own(domain[0..domain.len() - 2]))
+    }
+    host == domain || (host.len() > domain.len() && host.ends_with(domain) && host.byte(host.len() - domain.len() - 1) == '.')
+}
+
+/// Whether a rule for these domains counts on `host`. Names after `~` are left out.
+priv fn for_domains(list: str, split: str, host: str) -> bool {
+    if list.is_empty() { return true }
+    let any = false
+    let hit = false
+    for d in list.split(split) {
+        if d.starts_with("~") { if under(host, net.own(d[1..])) { return false } }
+        else { any = true; if !hit && under(host, d) { hit = true } }
+    }
+    hit || !any
+}
+
+/// Holds `p` against `u` from `at` on. A floating pattern may start anywhere after that.
+priv fn glob(p: [u8], u: [u8], at: u64, floating: bool, to_end: bool) -> bool {
+    let pi: u64 = 0
+    let ui = at
+    let star_p: u64 = 0
+    let star_u = at
+    let star = floating
+    while true {
+        if pi == p.len() && (!to_end || ui == u.len()) { return true }
+        if pi < p.len() && p[pi] == '*' { pi += 1; star = true; star_p = pi; star_u = ui; continue }
+        if pi < p.len() && ui < u.len() && (p[pi] == u[ui] || (p[pi] == '^' && separator(u[ui]))) { pi += 1; ui += 1; continue }
+        if pi < p.len() && p[pi] == '^' && ui == u.len() { pi += 1; continue }
+        if !star || star_u >= u.len() { return false }
+        star_u += 1
+        ui = star_u
+        pi = star_p
+    }
+    false
+}
+
+priv fn rule_hits(f: [u8], at: u64, q: FilterAsk) -> bool {
+    let types = std.bytes.load_u16_le(f, at).to_u32()
+    let flags = std.bytes.load_u16_le(f, at + 2).to_u32()
+    if types & q.kind == 0 || (flags & R_THIRD != 0 && !q.third) || (flags & R_FIRST != 0 && q.third) { return false }
+    let p_end = at + 8 + std.bytes.load_u16_le(f, at + 4).to_u64()
+    let p = f[at + 8..p_end]
+    let u: [u8] = q.url
+    let to_end = flags & R_END != 0
+    let hit = false
+    if flags & R_HOST != 0 {
+        let i = q.host_at
+        while i < q.host_end && !hit {
+            hit = glob(p, u, i, false, to_end)
+            while i < q.host_end && u[i] != '.' { i += 1 }
+            i += 1
+        }
+    } else { hit = glob(p, u, 0, flags & R_START == 0, to_end) }
+    if !hit { return false }
+    let n = std.bytes.load_u16_le(f, at + 6).to_u64()
+    n == 0 || for_domains(std.text.from_utf8_lossy(f[p_end..p_end + n]), "|", q.top)
+}
+
+/// Whether a rule with `want` among the flags in `mask` covers the request. 2 for an important one.
+priv fn any_rule(f: [u8], q: FilterAsk, mask: u32, want: u32) -> u32 {
+    let (at, n) = table(f, 1)
+    let u: [u8] = q.url
+    let best: u32 = 0
+    let i: u64 = 0
+    let key: u64 = 0
+    while true {
+        let k = lower_bound(f, at, n, key)
+        while k < n {
+            let e = std.bytes.load_u64_le(f, at + k * 8)
+            if e & 0xffff_ffff_0000_0000 != key { break }
+            let rule = e & 0xffff_ffff
+            let flags = std.bytes.load_u16_le(f, rule + 2).to_u32()
+            if flags & mask == want && (best == 0 || flags & R_IMPORTANT != 0) && rule_hits(f, rule, q) {
+                if flags & R_IMPORTANT != 0 { return 2 }
+                best = 1
+            }
+            k += 1
+        }
+        // The next word of the address that is long enough.
+        let found = false
+        while i < u.len() && !found {
+            while i < u.len() && !token_byte(u[i]) { i += 1 }
+            let from = i
+            while i < u.len() && token_byte(u[i]) { i += 1 }
+            if i - from >= 2 { key = (hash_of(u, from, i) | (1u64 << 32)) & 0xffff_ffff_0000_0000; found = true }
+        }
+        if !found { return best }
+    }
+    best
+}
+
+priv fn host_listed(f: [u8], q: FilterAsk) -> bool {
+    let (at, n) = table(f, 0)
+    let u: [u8] = q.url
+    let i = q.host_at
+    while i < q.host_end {
+        let key = hash_of(u, i, q.host_end) & 0xffff_ffff_ffff_ff00
+        let k = lower_bound(f, at, n, key)
+        while k < n {
+            let e = std.bytes.load_u64_le(f, at + k * 8)
+            if e & 0xffff_ffff_ffff_ff00 != key { break }
+            if e & R_THIRD.to_u64() == 0 || q.third { return true }
+            k += 1
+        }
+        while i < q.host_end && u[i] != '.' { i += 1 }
+        i += 1
+    }
+    false
+}
+
+/// What the lists say of one request.
+pub fn filter_verdict(f: [u8], q: FilterAsk) -> Verdict {
+    let rule = any_rule(f, q, R_EXCEPT, 0)
+    if rule == 2 { return .Block }
+    if rule == 0 && !host_listed(f, q) { return .Pass }
+    if any_rule(f, q, R_EXCEPT, R_EXCEPT) != 0 { .Allow } else { .Block }
+}
+
+/// Which of `T_PAGE`, `T_GENERIC_HIDE` and `T_HIDE` the lists ask for on the page at `url`.
+pub fn filter_page(f: [u8], url: std.url.Url) -> u32 {
+    let got: u32 = 0
+    for kind in [T_PAGE, T_GENERIC_HIDE, T_HIDE] {
+        if any_rule(f, filter_ask(url, url.host, kind), R_EXCEPT, R_EXCEPT) != 0 { got |= kind }
+    }
+    got
+}
+
+priv fn hide_at(f: [u8], at: u64) -> (bool, str, str) {
+    let mid = at + 6 + std.bytes.load_u16_le(f, at + 2).to_u64()
+    let end = mid + std.bytes.load_u16_le(f, at + 4).to_u64()
+    (std.bytes.load_u16_le(f, at) == 1, std.text.from_utf8_lossy(f[at + 6..mid]), std.text.from_utf8_lossy(f[mid..end]))
+}
+
+/// The hiding rules filed under `key` that count on `host`: first the exceptions, then the selectors.
+priv fn hides_under(f: [u8], t: u64, key: u64, host: str, mut spared: Set<str>, mut out: Vec<str>) {
+    let (at, n) = table(f, t)
+    let k = lower_bound(f, at, n, key)
+    while k < n {
+        let e = std.bytes.load_u64_le(f, at + k * 8)
+        if e & 0xffff_ffff_0000_0000 != key { break }
+        let (spare, domains, selector) = hide_at(f, e & 0xffff_ffff)
+        if for_domains(domains, ",", host) { if spare { let _ = spared.insert(move selector) } else { out.push(move selector) } }
+        k += 1
+    }
+}
+
+/// The rules a site has for itself, by every name its host goes by in a list.
+priv fn site_hides(f: [u8], host: str, mut spared: Set<str>, mut out: Vec<str>) {
+    let b: [u8] = host
+    let ending = suffix(host)
+    let i: u64 = 0
+    while i < b.len() {
+        hides_under(f, 3, hash_of(b, i, b.len()) & 0xffff_ffff_0000_0000, host, mut spared, mut out)
+        if ending > i + 1 { hides_under(f, 3, hash_of(b, i, ending - 1) & 0xffff_ffff_0000_0000, host, mut spared, mut out) }
+        while i < b.len() && b[i] != '.' { i += 1 }
+        i += 1
+    }
+}
+
+/// Selectors of what to hide on `host` whatever is on the page, or its own ones only without `generic`.
+pub fn filter_hides(f: [u8], host: str, generic: bool) -> Vec<str> {
+    let spared: Set<str> = Set.new()
+    let all: Vec<str> = []
+    site_hides(f, host, mut spared, mut all)
+    if generic { hides_under(f, 3, 0, host, mut spared, mut all) }
+    all.retain({ s => !spared.contains(s) })
+    move all
+}
+
+/// Selectors that what was found on a page brings in, named as by `first_name`.
+pub fn filter_named(f: [u8], host: str, names: Vec<str>) -> Vec<str> {
+    let spared: Set<str> = Set.new()
+    let all: Vec<str> = []
+    for n in names { hides_under(f, 2, hash_str(n) & 0xffff_ffff_0000_0000, host, mut spared, mut all) }
+    if all.is_empty() { return [] }
+    let own: Vec<str> = []
+    site_hides(f, host, mut spared, mut own)
+    // Names can share a hash, so look again at what was found.
+    all.retain({ s => !spared.contains(s) && names.contains(first_name(s)) })
+    move all
+}

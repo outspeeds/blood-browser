@@ -88,19 +88,23 @@ pub fn print_events(mut rt: js.Runtime) {
 
 pub fn Window_alert(mut rt: js.Runtime) {
     if rt.host.view.no_modals { rt.host.note("alert blocked: sandboxed"); return }
+    if script_asks(mut rt, "alert", "", "").is_some() { return }
     rt.host.note("alert")
 }
 pub fn Window_alert_2(mut rt: js.Runtime, message: str) {
     if rt.host.view.no_modals { rt.host.note("alert blocked: sandboxed"); return }
+    if script_asks(mut rt, "alert", message, "").is_some() { return }
     rt.host.note("alert: $message")
 }
 pub fn Window_confirm(mut rt: js.Runtime, message: str) -> bool {
     if rt.host.view.no_modals { rt.host.note("confirm blocked: sandboxed"); return false }
+    if script_asks(mut rt, "confirm", message, "") is .Some(d) { return d.accepted }
     rt.host.note("confirm: $message")
     rt.host.platform.confirm_answer
 }
 pub fn Window_prompt(mut rt: js.Runtime, message: str, fallback: str) -> Option<str> {
     if rt.host.view.no_modals { rt.host.note("prompt blocked: sandboxed"); return .None }
+    if script_asks(mut rt, "prompt", message, fallback) is .Some(d) { return if d.accepted { .Some(d.text.clone()) } else { .None } }
     rt.host.note("prompt: $message")
     rt.host.platform.prompt_answer.clone()
 }

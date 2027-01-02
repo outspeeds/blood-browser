@@ -231,6 +231,9 @@ pub fn Tools.close(move t: Tools) {
 @derive(Copy)
 pub struct Heap { pub ix: u32, pub doc: u32, priv back: u32, priv realm: u32 }
 
+/// How long a page may take over something a person did: a key, a click, a turn of the wheel, a new size.
+const USER_TASK_MS: u64 = 5_000
+
 /// Open the heap of document `doc`, making it when no script has run there yet. `None` when scripts
 /// are off or the heap can't be made. Each needs its `close_heap`; they don't nest.
 pub fn Page.open_heap(mut p: Page, doc: u32) -> Option<Heap> {
@@ -250,7 +253,9 @@ pub fn Page.open_heap(mut p: Page, doc: u32) -> Option<Heap> {
         p.host.enter(back)
         return .None
     }
-    p.runtimes[0].set_deadline(0)
+    // A client may take its time. What a person did must end. The heap has the page's state by now, `p.host` is a stand-in.
+    let person = p.runtimes[0].host.o.live
+    p.runtimes[0].set_deadline(if person { deadline_in(USER_TASK_MS) } else { 0 })
     // Nothing outside of the heap holds bare values now.
     p.runtimes[0].tidy()
     p.runtimes[0].no_gc += 1
@@ -273,6 +278,11 @@ pub fn Page.close_heap(mut p: Page, h: Heap) {
     p.runtimes[h.ix].no_gc -= 1
     p.runtimes[h.ix].tidy()
     p.runtimes[h.ix].realm = 0
+    if p.runtimes[h.ix].host.o.live && p.runtimes[h.ix].terminated {
+        p.runtimes[h.ix].jobs.clear()
+        p.runtimes[h.ix].next_job = 0
+        p.runtimes[h.ix].set_deadline(deadline_in(1000))
+    }
     tools_jobs(mut p.runtimes[h.ix])
     after_task(mut p.runtimes[h.ix])
     p.runtimes[h.ix].safepoint()
@@ -502,9 +512,18 @@ const TOOL_BINDING: u32 = 200
 const TOOL_AVAILABILITY: u32 = 201
 const TOOL_REQUEST_DEVICE: u32 = 202
 
+/// Runs `source` in every document from now on, before the page's own scripts. For a page without a client.
+pub fn Host.run_first(mut h: Host, source: str) { h.tools.preload.push(ToolScript { source: base.own(source) }) }
+
 /// A heap was just set up: the console, dialogs, bindings, then the preload scripts.
 priv fn tools_fresh(mut rt: js.Runtime) {
-    if !rt.host.tools.on { return }
+    if !rt.host.tools.on {
+        for i in 0..rt.host.tools.preload.len() {
+            let source = rt.host.tools.preload[i].source.clone()
+            let _ = rt.eval_script(source, "") catch { js.Throw { v } => { let why = rt.format_uncaught(v); rt.host.note(why); js.UNDEFINED } }
+        }
+        return
+    }
     if rt.host.tools.zone is .Some(z) { rt.date_zone = z.clone() }
     tools_world(mut rt)
     let window = rt.host.window_of(rt.host.at)
