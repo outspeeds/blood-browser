@@ -239,6 +239,9 @@ pub fn Page.wheel_room(p: Page) -> f32 {
     std.f32.max(whole.h - port.h, 0.0)
 }
 
+/// Less than one notch of a wheel, in CSS px.
+priv const NOTCH: f32 = 40.0
+
 /// Takes the view to line `to`, where the window already is. The page hears of it as a turn of the wheel at
 /// `x`, `y` and may stop it. But nothing under the pointer scrolls instead: it may have come there only now.
 pub fn Page.scroll_view(mut p: Page, x: f32, y: f32, to: f32) {
@@ -254,7 +257,11 @@ pub fn Page.scroll_view(mut p: Page, x: f32, y: f32, to: f32) {
     }
     p.host.enter(p.top)
     p.host.ensure_layout()
-    let _ = wheel_to(mut p.host, .Viewport, base.Point { x: p.host.view.scroll.x, y: to })
+    let end = base.Point { x: p.host.view.scroll.x, y: to }
+    // A turn of the wheel goes on to the next place a page wants to stop at. Fingers on a touchpad move it bit
+    // by bit, and could never leave such a place.
+    if std.f32.abs(by) >= NOTCH { end = snapped_end(mut p.host, .Viewport, end, true) }
+    let _ = wheel_to(mut p.host, .Viewport, end)
 }
 
 /// Whether the page lets a turn of the wheel go ahead.

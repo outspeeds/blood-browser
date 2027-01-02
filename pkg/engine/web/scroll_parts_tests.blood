@@ -114,6 +114,15 @@ test "a change is known by the part it is in" {
     assert all.parts.len() == 1 && p.part_with_box(all, a) == 0 && p.part_with_box(all, b) == NO_SLOT && p.part_with_box(all, layout.NONE) == NO_SLOT
 }
 
+test "a turn of the wheel ends where a page snaps to" {
+    let p = parts_page("<!doctype html><style>html{scroll-snap-type:y mandatory}body{margin:0}div{height:60px;scroll-snap-align:start}</style><div></div><div></div><div></div><div></div>")?
+    defer p.close()
+    p.scroll_view(10.0, 10.0, 45.0)
+    assert p.host.view.scroll.y == 60.0
+    p.scroll_view(10.0, 10.0, 15.0)
+    assert p.host.view.scroll.y == 0.0
+}
+
 test "the view goes where the window is, and not what came under the pointer" {
     let p = parts_page("<!doctype html><body style='margin:0'><div id=a style='overflow:auto;height:60px'><div style='height:200px'></div></div><div style='height:500px'></div>")?
     defer p.close()
