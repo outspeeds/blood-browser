@@ -518,20 +518,28 @@ priv fn svg_node(mut p: Painter, mut db: fonts.FontDb, g: Svg, n: base.NodeId, o
     let clip = svg_property(g,n,css.prop.CLIP_PATH,"clip-path")
     let id = url_fragment(clip)
     // The page clips its own `<svg>` elements, which have boxes.
-    let shaped = id.is_empty() && !clip.is_empty() && (n != g.root || g.external)
+    let shaped = id.is_empty() && (clip.contains("(") || clip.contains("-box")) && (n != g.root || g.external)
     let mask = if_rendered(d,g.css,by_id(d,url_fragment(svg_property(g,n,css.prop.MASK,"mask")),n))
     let filter = if_rendered(d,g.css,by_id(d,url_fragment(svg_property(g,n,css.prop.FILTER,"filter")),n))
     if mask.is_some() && d.atoms.text(d.at(mask).name) != "mask" { mask = base.NO_NODE }
     if filter.is_some() && d.atoms.text(d.at(filter).name) != "filter" { filter = base.NO_NODE }
+    // Whether `bounds` is the element's own box, not the viewport's.
+    let known = !q.pts.is_empty()
     if tag is "g" | "a" | "switch" | "use" && (!id.is_empty() || shaped || mask.is_some() || filter.is_some()) {
-        bounds = group_bounds(g,n,a.size,depth,mut budget) ?? bounds
+        if group_bounds(g,n,a.size,depth,mut budget) is .Some(r) { bounds = r; known = true }
     }
     if !id.is_empty() { svg_clip(mut p,g,if_rendered(d,g.css,by_id(d,id,n)),bounds,a.size,base.IDENTITY) }
     if shaped {
         let wide = !q.pts.is_empty() && (a.stroke.a > 0 || a.paint_stroke.is_some())
-        if svg_basic_shape(clip,bounds,if wide { grow(bounds,a.width/2.0) } else { bounds },a.size,a.em) is .Some(c) {
-            p.c.clip_path(c.0,c.1)
-            p.cull = p.cull.intersect(path_bounds(c.0))
+        let own = bounds
+        if tag == "image" { own = image_place(g,n,a.size).1; known = true }
+        if tag == "foreignObject" { own = foreign_place(g,n,a.size); known = true }
+        // Text has a box too, but its size isn't known here. Uncut it is at least all there.
+        if known || clip.contains("view-box") {
+            if svg_basic_shape(clip,own,if wide { grow(own,a.width/2.0) } else { own },a.size,a.em) is .Some(c) {
+                p.c.clip_path(c.0,c.1)
+                p.cull = p.cull.intersect(path_bounds(c.0))
+            }
         }
     }
     let layer = alpha < 1.0 || mask.is_some() || filter.is_some()
@@ -633,19 +641,26 @@ priv fn image_side(s: str, whole: f32) -> f32 {
     if v < 0.0 && s.contains("(") && length(s,whole,-2.0) == v { 0.0 } else { v }
 }
 
-priv fn svg_image(mut p: Painter,mut db: fonts.FontDb,g: Svg,n: base.NodeId,a: Pen) {
-    let d = g.d
+/// The picture of an `<image>`, NONE without one, and where it goes.
+priv fn image_place(g: Svg,n: base.NodeId,size: base.Size) -> (u32, base.Rect) {
     let ix = if !g.external { g.images.by_node.lookup(n.ix) ?? NONE } else { NONE }
-    if ix == NONE { ix = g.images.find(attr(d,n,"href")) ?? NONE }
-    if ix >= g.images.items.len() || p.depth >= 32 || g.external && g.images.items[ix] is .Vector(_) { return }
+    if ix == NONE { ix = g.images.find(attr(g.d,n,"href")) ?? NONE }
+    if ix >= g.images.items.len() { return (NONE,EMPTY) }
     let nat = g.images.items[ix].natural()
-    let dst = rect(length(svg_property(g,n,css.prop.X,"x"),a.size.w,0.0),length(svg_property(g,n,css.prop.Y,"y"),a.size.h,0.0),
-        image_side(svg_property(g,n,css.prop.WIDTH,"width"),a.size.w),image_side(svg_property(g,n,css.prop.HEIGHT,"height"),a.size.h))
+    let dst = rect(length(svg_property(g,n,css.prop.X,"x"),size.w,0.0),length(svg_property(g,n,css.prop.Y,"y"),size.h,0.0),
+        image_side(svg_property(g,n,css.prop.WIDTH,"width"),size.w),image_side(svg_property(g,n,css.prop.HEIGHT,"height"),size.h))
     // A size that isn't given follows from the other one.
     let auto = (dst.w < 0.0,dst.h < 0.0)
     if auto.0 { dst.w = if auto.1 || nat.ratio <= 0.0 { nat.w } else { dst.h*nat.ratio } }
     if auto.1 { dst.h = if auto.0 || nat.ratio <= 0.0 { nat.h } else { dst.w/nat.ratio } }
-    if dst.is_empty() { return }
+    (ix,dst)
+}
+
+priv fn svg_image(mut p: Painter,mut db: fonts.FontDb,g: Svg,n: base.NodeId,a: Pen) {
+    let d = g.d
+    let (ix,dst) = image_place(g,n,a.size)
+    if ix == NONE || dst.is_empty() || p.depth >= 32 || g.external && g.images.items[ix] is .Vector(_) { return }
+    let nat = g.images.items[ix].natural()
     let src = rect(0.0,0.0,nat.w,nat.h)
     let box = if src.is_empty() { dst } else { map_rect(aspect(src,dst,attr(d,n,"preserveAspectRatio")),src) }
     save(mut p)

@@ -104,6 +104,22 @@ test "clip-path shapes cut SVG elements, in the box around them" {
     assert pixel(bm,72,24) == rgb(0,0,255) && pixel(bm,56,8) == base.WHITE && pixel(bm,72,40) == base.WHITE
 }
 
+test "a clip-path shape counts from the picture's own place" {
+    let pg = page(96.0,48.0)
+    let b = add_box(mut pg,1,"img",rect(0.0,0.0,96.0,48.0),base.TRANSPARENT)
+    pg.t.boxes[b].kind = .Replaced
+    let d = dom.Document.new()
+    let root = d.root
+    let svg = element(mut d,root,"svg",[("viewBox","0 0 96 48")])
+    let _ = element(mut d,svg,"image",[("href","dot.png"),("x","60"),("y","4"),("width","32"),("height","32"),("preserveAspectRatio","none"),("clip-path","circle(10px)")])
+    let solid = raster.Bitmap.new(4,4)
+    for i in 0..solid.px.len() { solid.px[i] = if i % 4 == 0 || i % 4 == 3 { 255 } else { 0 } }
+    let _ = pg.im.add("dot.png",.Pixels(move solid))
+    let _ = pg.im.add_node(pg.t.boxes[b].node,.Vector(move d))
+    let bm = shot(mut pg)
+    assert pixel(bm,76,20) == rgb(255,0,0) && pixel(bm,62,6) == base.WHITE && pixel(bm,48,24) == base.WHITE
+}
+
 test "the boxes a clip-path shape of an SVG element can name" {
     let fill = rect(10.0,10.0,20.0,20.0)
     let stroke = rect(8.0,8.0,24.0,24.0)

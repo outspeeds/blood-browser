@@ -1,13 +1,17 @@
 namespace paint
 
+priv fn foreign_place(g: Svg, n: base.NodeId, size: base.Size) -> base.Rect {
+    rect(length(svg_property(g,n,css.prop.X,"x"),size.w,0.0),length(svg_property(g,n,css.prop.Y,"y"),size.h,0.0),
+        length(svg_property(g,n,css.prop.WIDTH,"width"),size.w,0.0),length(svg_property(g,n,css.prop.HEIGHT,"height"),size.h,0.0))
+}
+
 /// foreignObject creates a CSS viewport inside the SVG transform. Keep the
 /// original node IDs so selector matches, inherited style and images survive.
 /// Only enter one foreign layout at a time (SVG/use can reference ancestors).
 priv fn foreign_object(mut p: Painter, mut db: fonts.FontDb, g: Svg, n: base.NodeId, size: base.Size) {
     if p.in_foreign || g.d.at(n).first.is_none() { return }
     let .Some(st) = g.css else { return }
-    let r = rect(length(svg_property(g,n,css.prop.X,"x"),size.w,0.0),length(svg_property(g,n,css.prop.Y,"y"),size.h,0.0),
-        length(svg_property(g,n,css.prop.WIDTH,"width"),size.w,0.0),length(svg_property(g,n,css.prop.HEIGHT,"height"),size.h,0.0))
+    let r = foreign_place(g,n,size)
     if r.is_empty() || !sees(p,r) { return }
     // A sub-layout still needs index tables for the enclosing document.
     let cost = g.d.nodes.len() + st.pool.len() + st.exprs.len() + 256
