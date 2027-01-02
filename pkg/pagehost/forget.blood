@@ -8,7 +8,7 @@ namespace pagehost
 /// What of a page's news is for a tab that has the sites of the first line. Gives `share`.
 pub const SHARE: u32 = 107
 /// {"what","url","since"}: what goes is cookies, storage or both, of the site of `url` or of all when that is empty, and only
-/// what came since that Unix second when it isn't 0.
+/// what came since that Unix second when it isn't 0. Gives `forgot` {"ok"}, false when something couldn't be removed.
 pub const FORGET_SOME: u32 = 108
 
 @derive(std.Json)
@@ -73,48 +73,71 @@ pub fn spared(all: Vec<net.Cookie>, times: Vec<Stamp>, site: str, since: i64) ->
 }
 
 priv fn times_file(k: Keeper) -> str { std.path.join(k.folder, "times") }
-fn times_of(k: Keeper) -> Vec<Stamp> needs { std.sys.Fs, Keeping } { std.json.decode<Vec<Stamp>>(read_kept(times_file(k))) ?? [] }
-fn keep_times(k: Keeper, times: Vec<Stamp>) needs { std.sys.Fs, Keeping } { let _ = write_kept(times_file(k), std.json.encode(times)) }
-
-/// Files of sites that changed since then, or all. As elsewhere, a site's storage goes as a whole.
-priv fn clear_since(folder: str, since: i64) needs { std.sys.Fs } {
-    let list = try std.sys.Fs.list(folder)
-    if list is .Ok(all) {
-        for e in all {
-            let path = std.path.join(folder, e.name)
-            let there = try std.sys.Fs.stat(path)
-            if there is .Ok(s) { if s.modified.ns / 1_000_000_000 >= since { let _ = try std.sys.Fs.remove(path) } }
-        }
-    }
+/// Times of cookies that end with this window, and of the saved ones.
+pub fn split_times(times: Vec<Stamp>, session: Vec<net.Cookie>) -> (Vec<Stamp>, Vec<Stamp>) {
+    let ends: Map<str, i64> = Map.new()
+    for c in session { ends.insert(stamp_key(c), 1) }
+    let mine: Vec<Stamp> = []
+    let saved: Vec<Stamp> = []
+    for t in times { if ends.contains(t.key) { mine.push(t.clone()) } else { saved.push(t.clone()) } }
+    (move mine, move saved)
 }
 
-fn Keeper.forget_some(mut k: Keeper, text: str) needs { std.sys.Fs, Keeping } {
-    let f = std.json.decode<ForgetSome>(text) ?? return
+fn times_of(k: Keeper) -> Vec<Stamp> needs { std.sys.Fs, Keeping } {
+    let all = std.json.decode<Vec<Stamp>>(read_kept(times_file(k))) ?? []
+    for t in k.session_times { all.push(t.clone()) }
+    move all
+}
+
+fn Keeper.keep_times(mut k: Keeper, times: Vec<Stamp>, session: Vec<net.Cookie>) needs { std.sys.Fs, Keeping } {
+    let (mine, saved) = split_times(times, session)
+    k.session_times = move mine
+    let _ = write_kept(times_file(k), std.json.encode(saved))
+}
+
+/// Removes a file that changed since then. True when it is gone or didn't have to go.
+priv fn drop_since(path: str, since: i64) -> bool needs { std.sys.Fs } {
+    let there = try std.sys.Fs.stat(path)
+    let .Ok(s) = there else { return true }
+    if s.modified.ns / 1_000_000_000 < since { return true }
+    (try std.sys.Fs.remove(path)) is .Ok(_)
+}
+
+/// Files of sites that changed since then, or all. As elsewhere, a site's storage goes as a whole.
+priv fn clear_since(folder: str, since: i64) -> bool needs { std.sys.Fs } {
+    let list = try std.sys.Fs.list(folder)
+    let .Ok(all) = list else { return false }
+    let gone = true
+    for e in all { if !drop_since(std.path.join(folder, e.name), since) { gone = false } }
+    gone
+}
+
+/// False when something that had to go is still there.
+fn Keeper.forget_some(mut k: Keeper, text: str) -> bool needs { std.sys.Fs, Keeping } {
+    let f = std.json.decode<ForgetSome>(text) ?? return false
     let site = if f.url.is_empty() { "" } else { web.kept_site(f.url) }
     // An address without a site has nothing kept. It must not count as all of them.
-    if !f.url.is_empty() && site.is_empty() { return }
+    if !f.url.is_empty() && site.is_empty() { return true }
     if std.os.target() is .Windows { let _ = Keeping.enter() }
+    let gone = true
     if f.what.contains("cookies") {
-        let old = all_cookies(k)
         let times = times_of(k)
-        let left = spared(old, times, site, f.since)
+        let left = spared(all_cookies(k), times, site, f.since)
         let (stay, session) = sorted_out(left)
-        let _ = write_kept(cookie_file(k), std.json.encode(stay))
-        keep_times(k, stamped(times, left, left, 0))
+        if write_kept(cookie_file(k), std.json.encode(stay)) { k.keep_times(stamped(times, left, left, 0), session) } else { gone = false }
         k.session = move session
     }
     if f.what.contains("storage") {
         if site.is_empty() {
-            clear_since(std.path.join(k.folder, "storage"), f.since)
-            clear_since(std.path.join(k.folder, "data"), f.since)
+            if !clear_since(std.path.join(k.folder, "storage"), f.since) { gone = false }
+            if !clear_since(std.path.join(k.folder, "data"), f.since) { gone = false }
         } else {
-            for path in [shelf_file(k, site), data_file(k, site)] {
-                let there = try std.sys.Fs.stat(path)
-                if there is .Ok(s) { if s.modified.ns / 1_000_000_000 >= f.since { let _ = try std.sys.Fs.remove(path) } }
-            }
+            if !drop_since(shelf_file(k, site), f.since) { gone = false }
+            if !drop_since(data_file(k, site), f.since) { gone = false }
         }
     }
     if std.os.target() is .Windows { let _ = Keeping.leave() }
+    gone
 }
 
 priv fn bit(name: str, domain: str) -> net.Cookie { net.Cookie { name: net.own(name), value: "1", domain: net.own(domain) } }
@@ -163,4 +186,10 @@ test "the last hour and one site can be forgotten" {
     assert names_in(spared(all, times, "a.test", 0)) == " new@b.test"
     assert names_in(spared(all, times, "a.test", 4000)) == " before@a.test new@b.test"
     assert spared(all, times, "", 0).is_empty()
+}
+
+test "the times of session cookies stay with their window" {
+    let times = stamped([], [], [bit("s", "a.test"), bit("k", "a.test")], 7)
+    let (mine, saved) = split_times(times, [bit("s", "a.test")])
+    assert mine.len() == 1 && mine[0].key.starts_with("s\n") && saved.len() == 1 && saved[0].key.starts_with("k\n")
 }

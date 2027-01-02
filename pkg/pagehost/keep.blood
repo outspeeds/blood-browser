@@ -41,6 +41,8 @@ pub struct Keeper {
     folder: str
     /// Cookies without a date end with the window, as in other browsers.
     session: Vec<net.Cookie> = []
+    /// When those came. The times of saved ones are in a file, which other windows write as well.
+    session_times: Vec<Stamp> = []
     files: Vec<Incoming> = []
 }
 
@@ -164,8 +166,9 @@ fn Keeper.merge(mut k: Keeper, news: web.Kept, now: i64) needs { std.sys.Fs, Kee
     if !news.cookies.is_empty() {
         let old = all_cookies(k)
         let all = net.merge_cookie_changes(old.clone(), news.cookies, now)
-        keep_times(k, stamped(times_of(k), old, all, now))
+        let times = stamped(times_of(k), old, all, now)
         let (stay, session) = sorted_out(all)
+        k.keep_times(times, session)
         let _ = write_kept(cookie_file(k), std.json.encode(stay))
         k.session = move session
     }
@@ -282,7 +285,8 @@ fn Keeper.answer(mut k: Keeper, r: Request, now: i64) -> str needs { std.sys.Fs,
         MERGE => {
             let (sites, body) = allowed(r.text)
             let news = std.json.decode<web.Kept>(body) ?? return ""
-            if sites is .Some(mine) { news = only_for(mine, news) }
+            // Without the window's line nothing is allowed.
+            news = only_for(sites ?? [], news)
             k.merge(news, now)
             news.site = ""
             news.shelves = []
@@ -293,7 +297,7 @@ fn Keeper.answer(mut k: Keeper, r: Request, now: i64) -> str needs { std.sys.Fs,
             let news = std.json.decode<web.Kept>(body) ?? return ""
             note_of("share", std.json.encode(only_for(sites ?? [], news)))
         }
-        FORGET_SOME => { k.forget_some(r.text); "" }
+        FORGET_SOME => { let gone = k.forget_some(r.text); note_of("forgot", "{\"ok\":$gone}") }
         SAVE => {
             let s = std.json.decode<Saving>(r.text) ?? return ""
             let name = web.tidy_name(s.name)
@@ -330,7 +334,7 @@ fn Keeper.answer(mut k: Keeper, r: Request, now: i64) -> str needs { std.sys.Fs,
         }
         FORGET => {
             let f = std.json.decode<Forget>(r.text) ?? return ""
-            if f.what.contains("cookies") { k.session = []; let _ = try std.sys.Fs.remove(cookie_file(k)); let _ = try std.sys.Fs.remove(std.path.join(k.folder, "times")) }
+            if f.what.contains("cookies") { k.session = []; k.session_times = []; let _ = try std.sys.Fs.remove(cookie_file(k)); let _ = try std.sys.Fs.remove(std.path.join(k.folder, "times")) }
             if f.what.contains("storage") { clear_folder(std.path.join(k.folder, "storage")); clear_folder(std.path.join(k.folder, "data")) }
             ""
         }
