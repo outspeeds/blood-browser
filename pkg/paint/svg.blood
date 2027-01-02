@@ -128,13 +128,7 @@ priv fn svg_shape(g: Svg, n: base.NodeId, size: base.Size) -> raster.Path {
 priv fn by_id(d: dom.Document, id: str, scope: base.NodeId = base.NO_NODE) -> base.NodeId {
     if id.is_empty() { return base.NO_NODE }
     let .Some(a) = d.atoms.find(id) else { return base.NO_NODE }
-    let tree = if scope.is_some() { d.root_of(scope) } else { d.root }
-    let at = tree
-    while at.is_some() {
-        if d.nodes[at.ix].id == a { return at }
-        at = d.next_in(at,tree)
-    }
-    base.NO_NODE
+    d.by_id(if scope.is_some() { d.root_of(scope) } else { d.root },a)
 }
 
 /// What `url(#x) blue` paints when there is no `x`: the colour behind it, or nothing.
