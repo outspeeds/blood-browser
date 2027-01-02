@@ -1,0 +1,68 @@
+/// Seeded answers for the HTTP/1.1 reader, the body decoders and the cookie jar. A longer campaign:
+/// blood test pkg/netio/h1_fuzz_tests.blood --release --seeds 0:20000
+namespace net
+
+priv fn pieces(mut rng: std.rand.Rng, parts: Vec<str>, most: u64) -> str {
+    let s = ""
+    for _i in 0..rng.below(most) { s.push(parts[rng.below(parts.len())]) }
+    move s
+}
+
+/// The body of `b` read in pieces of `width`: what came out, how much was used and whether it went wrong.
+priv fn chunked(b: [u8], width: u64) -> (Vec<u8>, u64, bool) {
+    let c = Chunks {}
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < b.len() && !c.done() {
+        let used = try { c.feed(b[at..std.num.min(at + width, b.len())], mut out)? }
+        match used {
+            .Ok(n) => { assert n > 0; at += n }
+            .Err(_) => return (move out, 0, true)
+        }
+    }
+    (move out, at, false)
+}
+
+test "fuzz heads, chunks and where they are cut" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let s = pieces(mut rng, ["HTTP/1.1 ", "HTTP/1.0 200 OK\r\n", "http/9", "200", " ", "\r\n", "\n", "\r", "\r\n\r\n", ":", "Content-Length: ", "content-length: 5, 5", "99999999999999999999", "-1"
+        "Transfer-Encoding: chunked", "Location: ", "\u{0}", "é", "Set-Cookie: a=b", "\t", "X-Y", "0"], 40)
+    let bytes = std.slice.to_vec(std.bytes.of_str(s).view_of())
+    if !bytes.is_empty() && seed % 3 == 0 { let at = rng.below(bytes.len()); bytes[at] = rng.next().to_u8() }
+    let scan: u64 = 0
+    let whole = try { read_head(bytes, mut scan)? }
+    if whole is .Ok(.Some((h, n))) {
+        assert n > 0 && n <= bytes.len()
+        let _ = try { body_framing(h, "GET")? }
+        let _ = header_all(h.headers, "set-cookie")
+    }
+    let body = pieces(mut rng, ["0", "1", "5", "a", "ffffffffffffffff", ";x=y", "\r\n", "\n", "hello", " ", "\r\n\r\n", "T: 1", "5\r\nhello\r\n", "0\r\n\r\n"], 30)
+    let (all, used, bad) = chunked(body, body.len() + 1)
+    let (cut, used_cut, bad_cut) = chunked(body, 1 + rng.below(9))
+    assert all == cut && used == used_cut && bad == bad_cut
+}
+
+test "fuzz packed bodies" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let text = pieces(mut rng, ["hello ", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "<p>", "é", "\u{0}"], 200)
+    let b = if seed % 2 == 0 { std.compress.gzip.compress(text) } else { std.compress.deflate.deflate_zlib(text) }
+    for _i in 0..rng.below(5) { let at = rng.below(b.len()); b[at] = rng.next().to_u8() }
+    if rng.below(3) == 0 { b.truncate(rng.below(b.len())) }
+    for name in ["gzip", "deflate", "br", "zstd"] {
+        let got = try { run_decoding(name, b, 4096, 1 + rng.below(64))? }
+        if got is .Ok(s) { assert s.len() <= 4096 }
+    }
+}
+
+test "fuzz cookies" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let jar = Jar.new()
+    let u = std.url.parse("https://a.b.example.com/x/y") catch { std.Malformed { .. } => return }
+    for _i in 0..8 {
+        let line = pieces(mut rng, ["a", "=", ";", " ", "b", "é", "\u{0}", "Domain=", ".example.com", "com", "Path=", "/", "/x", "Expires=", "Wed, 21 Oct 2099 07:28:00 GMT", "99", "Max-Age=", "-1"
+            "99999999999999999999", "Secure", "HttpOnly", "SameSite=", "None", "__Host-", "Partitioned", ","], 20)
+        jar.set_line(u, line, .Http, .Same, false, 1_800_000_000)
+    }
+    let sent = jar.header(u, .Same, false, 1_800_000_000)
+    assert !sent.contains("\n") && !sent.contains("\r")
+}

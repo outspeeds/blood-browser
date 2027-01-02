@@ -82,7 +82,7 @@ priv fn eid(rt: js.Runtime, this: Handle) -> u32 { rt.host.slots.animation_effec
 /// Reading an animation of CSS first brings styles up to date: they may change it.
 priv fn styled(mut rt: js.Runtime, a: u32) { if !(rt.host.cssom.anims[a].kind is .Script) && !rt.host.cssom.anims[a].loose { rt.host.ensure_style() } }
 
-priv fn note_anim(n: AnimNote) -> u32 {
+pub fn note_anim(n: AnimNote) -> u32 {
     match n { .Ready(a) => a, .ReadyLost(a) => a, .Finished(a) => a, .FinishedNow(a) => a, .FinishedLost(a) => a, .Reopened(a) => a, .Cancelled(a) => a }
 }
 /// Settle promises and queue events for what happened to animations.
@@ -253,6 +253,7 @@ pub fn motion_step(mut rt: js.Runtime, stamp: f64) {
     settle(mut rt)
     send_events(mut rt, asked, css)
     release_ended(mut rt)
+    free_anims(mut rt.host)
 }
 pub fn begin_pending(mut h: Host, scrolled: bool = true) {
     let doc = h.at

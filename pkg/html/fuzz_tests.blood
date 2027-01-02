@@ -1,3 +1,5 @@
+/// Most of these take a seed. A longer campaign:
+/// blood test pkg/html/fuzz_tests.blood --release --seeds 0:20000
 namespace html
 
 priv fn assert_stream(b: [u8], width: u64, charset: str) {
@@ -65,4 +67,17 @@ test "100000 nested start and end tags use a flat stack" {
     let d = parse(s, Options {})
     assert d.nodes.len() == 100004
     assert serialize(d, d.root, false).len() == s.len() + 39
+}
+
+test "fuzz markup, attributes and broken bytes" (seed: u64) {
+    let pieces = ["<p", "<table>", "<tr><td>", "</table>", "<svg>", "<math>", "<mi>", "</svg>", "<template>", "</template>", "<select>", "<option>", "<a href=", "<b>", "<i>", "</b>", "</p>", "<script>", "</script>"
+        "<style>", "</style>", "<textarea>", "</textarea>", "<title>", "<!--", "--!>", "-->", "<!doctype html>", "<![CDATA[", "]]>", "'", "\"", ">", "/>", " ", "=", "x", "&amp", "&#x", "&#1114112;", "&notin;"
+        "\0", "\r", "é", "<frameset>", "<body a=1>", "<html b=2>", "</body>", "</html>", "<foreignObject>", "<annotation-xml encoding=text/html>", "<plaintext>", "<form>", "<button>", "<image>", "<noscript>"]
+    let rng = std.rand.seeded(seed)
+    let s = ""
+    for _i in 0..rng.below(80) { s.push(pieces[rng.below(pieces.len())]) }
+    let b = std.slice.to_vec(std.bytes.of_str(s).view_of())
+    for _i in 0..rng.below(4) { if !b.is_empty() { let at = rng.below(b.len()); b[at] = rng.next().to_u8() } }
+    let charsets = ["utf-8", "", "utf-16le", "shift_jis", "gb18030", "windows-1252"]
+    assert_stream(b, 1 + rng.below(40), charsets[rng.below(charsets.len())])
 }
