@@ -174,6 +174,7 @@ priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>, line: Line) -> u8
     let hand = Hand {}
     let shield = Shielding {}
     let daily = Daily.start(mut p)
+    let eyes = Eyes {}
     p.host.tools.hear(line.asks.sink())
     loop {
         line.rest()
@@ -196,6 +197,7 @@ priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>, line: Line) -> u8
             if did is .Err(e) { fine = false; if r.op is OPEN | RELOAD { why = e.message.clone() } }
         }
         daily.obey(mut p, r, line)
+        if eyes.obey(mut p, r) is .Some(said) { daily.say("reader", said) }
         // The user's own doings are answered before the page's work goes on.
         let end = web.deadline_in(if r.op == IDLE && !easel.hurries { 12 } else { 3 })
         let ran = r.op == IDLE && hand.rest(mut p) || busy
@@ -204,6 +206,7 @@ priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>, line: Line) -> u8
         while daily.waits(p) && p.pump(end) { ran = true }
         if daily.arrived(p) { easel.begin(); easel.opened_ns = std.perf.now_ns() }
         if shield.look(mut p) { ran = true }
+        if eyes.look(mut p) { ran = true }
         if p.host.view.error is .Some(e) { why = e.message.clone() }
         let scene = Scene {}
         if why.is_empty() {

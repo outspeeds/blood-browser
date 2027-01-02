@@ -1,0 +1,53 @@
+/// Dark colours for sites that have none: see `reading.twins`. Nothing of this is kept in `Host` or `View`.
+namespace web
+
+/// The address of the user sheet with the dark colours. No page can have it.
+priv const DARK_SHEET: str = "moonhare:dark"
+
+/// Changes whenever the page's colours may have: how many sheets and nodes, and how much text the sheets have.
+pub fn Host.colours_mark(h: Host) -> (u64, u64, u64) {
+    let long: u64 = 0
+    for s in h.view.sheets { if !s.dead && !s.disabled { long += s.sheet.source.len() } }
+    (h.view.sheets.len(), long, h.doc.nodes.len())
+}
+
+pub fn Host.is_darkened(h: Host) -> bool { h.view.css.has_user_sheet(DARK_SHEET) }
+
+/// Gives the current document its dark twins, or takes them away. A site with dark colours of its own is left alone.
+/// Returns whether the page looks different now.
+pub fn Host.darken(mut h: Host, on: bool) -> bool {
+    let sheet = ""
+    if on {
+        let order: Vec<(u32, u64)> = []
+        for i in 0..h.view.sheets.len() {
+            let s: view SheetSlot = h.view.sheets[i]
+            if s.dead || s.disabled || s.cascade_index == NO_SLOT || !media_ok(h, s.media) { continue }
+            order.push((s.cascade_index, i))
+        }
+        order.sort()
+        let own = false
+        for n in h.doc.nodes {
+            if n.kind is .Element && n.name == base.atom.META && n.attrs.any({ a => a.name == base.atom.NAME && a.value == "color-scheme" }) && n.attrs.any({ a => a.name == base.atom.CONTENT && a.value.contains("dark") }) { own = true }
+        }
+        for x in order { if own || reading.has_dark(h.view.sheets[x.1].sheet.source) { own = true; break } }
+        if !own {
+            sheet = base.own(reading.GROUND)
+            for x in order { sheet.push(reading.twins(h.view.sheets[x.1].sheet.source)) }
+            sheet.push(reading.inline_twins(h.doc))
+        }
+    }
+    if sheet.is_empty() && !h.is_darkened() { return false }
+    h.view.css.put_user_sheet(css.parse_sheet(sheet, DARK_SHEET))
+    h.view.sheets_dirty = true
+    h.view.layout_dirty = true
+    true
+}
+
+/// Whether sites are told that the person prefers dark colours.
+pub fn Host.prefer_dark(mut h: Host, on: bool) {
+    if h.o.dark == on { return }
+    h.o.dark = on
+    h.view.css.media = media_of(h.o, h.view.size)
+    h.view.sheets_dirty = true
+    h.view.layout_dirty = true
+}

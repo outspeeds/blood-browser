@@ -1,0 +1,66 @@
+/// Reader view and dark websites. The window sends:
+///
+/// `READER` with a look as JSON, {"font","size","width","ink","paper","link"}, all of them: shows the article of this
+/// page in that look. An amount of 1 only asks whether there is one. The note `reader` {"found","shown"} answers.
+/// A new look while it shows is the same request again. `RELOAD` brings the page itself back.
+///
+/// `DARK` with {"on","off"}: whether sites should be dark, and the hosts that stay as they are. A host covers the ones
+/// below it. It holds at once and for every later page, so it's sent once for each tab and after each change.
+namespace pagehost
+
+pub const READER: u32 = 110
+pub const DARK: u32 = 111
+
+@derive(std.Json)
+pub struct Darkness { pub on: bool = false, pub off: Vec<str> = [] }
+
+pub struct Eyes {
+    dark: Darkness = Darkness {}
+    mark: (u64, u64, u64) = (0, 0, 0)
+    next_ns: u64 = 0
+    /// The page under the reader view, to show it again in another look.
+    under: str = ""
+    at: str = ""
+}
+
+fn Eyes.obey(mut e: Eyes, mut p: web.Page, r: Request) -> Option<str> {
+    if r.op is OPEN | RELOAD | BACK | FORWARD | CLICK { e.under = "" }
+    if r.op == DARK {
+        if (try std.json.decode<Darkness>(r.text)) is .Ok(d) { e.dark = move d; e.mark = (0, 0, 0); e.next_ns = 0 }
+        return .None
+    }
+    if r.op != READER { return .None }
+    let url = p.loaded().url.clone()
+    if r.amount == 1 { return .Some("{\"found\":${reading.find_article(p.host.doc) is .Some(_)},\"shown\":false}") }
+    if e.under.is_empty() || e.at != url { e.under = p.html(); e.at = url.clone() }
+    let look = std.json.decode<reading.Look>(r.text) ?? reading.Look {}
+    let made = reading.article(html.parse(e.under, html.Options { charset: "utf-8" }), url, look)
+    let .Some(text) = move made else { e.under = ""; return .Some("{\"found\":false,\"shown\":false}") }
+    let _ = p.set_content(text, url)
+    .Some("{\"found\":true,\"shown\":true}")
+}
+
+/// Whether a host, or one above it, is in the list.
+priv fn covered(host: str, list: [str]) -> bool {
+    for x in list { if !x.is_empty() && (host == x || host.ends_with(".$x")) { return true } }
+    false
+}
+
+/// Darkens what came in since the last look. Returns whether the page looks different now.
+fn Eyes.look(mut e: Eyes, mut p: web.Page) -> bool {
+    if std.perf.now_ns() < e.next_ns { return false }
+    e.next_ns = std.perf.now_ns() + 200_000_000
+    let on = e.dark.on && e.under.is_empty() && !covered(net.link_host(p.host.doc.url), e.dark.off)
+    p.host.prefer_dark(on)
+    if !on { return p.host.is_darkened() && p.host.darken(false) }
+    let mark = p.host.colours_mark()
+    if mark == e.mark && p.host.is_darkened() { return false }
+    // A site that has its own stays without, and isn't read again until it changes.
+    if mark == e.mark { return false }
+    e.mark = mark
+    p.host.darken(true)
+}
+
+test "a host covers the ones below it" {
+    assert covered("www.a.test", ["a.test"]) && covered("a.test", ["a.test"]) && !covered("ba.test", ["a.test"]) && !covered("a.test", [""])
+}

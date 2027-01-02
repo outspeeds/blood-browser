@@ -1,0 +1,296 @@
+/// The article of a page as a page of its own: its text, headings, pictures and links, in the person's look.
+/// Nothing that runs, nothing that reports back.
+namespace reading
+
+/// How the person likes to read. Colours that can't be read fall back to these.
+@derive(std.Json)
+pub struct Look {
+    pub font: str = "Georgia, serif"
+    /// In points, and the width of a line in letters.
+    pub size: f64 = 20.0
+    pub width: f64 = 68.0
+    pub ink: str = "#222222"
+    pub paper: str = "#fbf9f4"
+    pub link: str = "#1a5fb4"
+}
+
+/// Fewer letters than this are no article.
+priv const SHORTEST: u64 = 400
+priv const DEEPEST_TREE: u32 = 400
+
+priv fn tag(d: dom.Document, n: base.NodeId) -> str {
+    let x: view dom.Node = d.nodes[n.ix]
+    if x.kind is .Element { base.own(d.atoms.text(x.name)) } else { "" }
+}
+
+priv fn attr(d: dom.Document, n: base.NodeId, name: str) -> str {
+    for a in d.nodes[n.ix].attrs { if d.atoms.text(a.name) == name { return base.own(a.value.trim_view()) } }
+    ""
+}
+
+priv fn escaped(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+
+/// Parts that are never text to read, whatever they are called.
+priv fn dropped(d: dom.Document, n: base.NodeId, t: str) -> bool {
+    if t is "script" | "style" | "noscript" | "template" | "iframe" | "object" | "embed" | "form" | "button" | "input" | "select" | "textarea" | "nav" | "aside"
+        | "footer" | "svg" | "canvas" | "dialog" | "link" | "meta" | "head" | "audio" | "video" { return true }
+    if attr(d, n, "aria-hidden") == "true" || d.nodes[n.ix].attrs.any({ a => d.atoms.text(a.name) == "hidden" }) { return true }
+    if attr(d, n, "style").replace(" ", "").contains("display:none") { return true }
+    if attr(d, n, "role") is "navigation" | "complementary" | "banner" | "contentinfo" | "dialog" | "search" { return true }
+    if t is "article" | "main" | "body" | "html" | "h1" | "h2" | "h3" | "p" { return false }
+    let names = std.text.ascii_lower_str("${attr(d, n, "class")} ${attr(d, n, "id")}".replace("_", "-"))
+    for word in names.split(" ") {
+        if word is "ad" | "ads" | "comments" | "related" | "share" | "sharing" | "social" | "sidebar" | "menu" | "promo" | "toc" { return true }
+        for part in ["advert", "newsletter", "share-", "social-", "related-", "cookie", "breadcrumb", "sponsor", "comment-list", "recommend", "subscribe", "editsection"] {
+            if word.contains(part) { return true }
+        }
+    }
+    false
+}
+
+@derive(Copy)
+priv struct Weight { score: f64 = 0.0, text: u64 = 0, linked: u64 = 0 }
+
+/// Adds up each element's text from below. A paragraph counts for its parent, and half for the one above that.
+priv fn weigh(d: dom.Document, n: base.NodeId, in_link: bool, mut all: Map<u32, Weight>, deep: u32) -> Weight {
+    let w = Weight {}
+    if deep > DEEPEST_TREE { return w }
+    let t = tag(d, n)
+    let c = d.at(n).first
+    while c.is_some() {
+        let x: view dom.Node = d.nodes[c.ix]
+        if x.kind is .Text | .CData {
+            let long = x.text.trim_view().len()
+            w.text += long
+            if in_link || t == "a" { w.linked += long }
+        } else if x.kind is .Element {
+            let name = tag(d, c)
+            if !dropped(d, c, name) {
+                let k = weigh(d, c, in_link || t == "a", mut all, deep + 1)
+                w.text += k.text
+                w.linked += k.linked
+                if name is "p" | "pre" | "blockquote" && k.text >= 25 && k.linked * 2 < k.text {
+                    w.score += 1.0 + std.num.min(k.text / 50, 6).to_f64()
+                } else if !(name is "p" | "pre" | "blockquote") { w.score += k.score / 2.0 }
+            }
+        }
+        c = d.at(c).next
+    }
+    let _ = all.insert(n.ix, w)
+    w
+}
+
+/// The element that holds the article, or nothing if the page has none.
+pub fn find_article(d: dom.Document) -> Option<base.NodeId> {
+    let all: Map<u32, Weight> = Map.new()
+    let _ = weigh(d, d.root, false, mut all, 0)
+    let best = base.NO_NODE
+    let high = 0.0
+    for i in 0..d.nodes.len() {
+        let w = all.get_cloned(i.to_u32()) ?? continue
+        if w.text == 0 { continue }
+        let n = base.NodeId { ix: i.to_u32() }
+        let score = w.score * (1.0 - w.linked.to_f64() / w.text.to_f64())
+        if tag(d, n) is "article" | "main" { score *= 1.3 }
+        if score > high { high = score; best = n }
+    }
+    if best.is_none() { return .None }
+    // The article element around it has the title, the first picture, and sections beside this one.
+    let at = d.at(best).parent
+    while at.is_some() {
+        if tag(d, at) is "article" | "main" {
+            let inner = all.get_cloned(best.ix) ?? break
+            let outer = all.get_cloned(at.ix) ?? break
+            if outer.linked * 3 < outer.text && outer.text < inner.text * 4 { best = at }
+            break
+        }
+        at = d.at(at).parent
+    }
+    let w = all.get_cloned(best.ix) ?? return .None
+    if w.text < SHORTEST { .None } else { .Some(best) }
+}
+
+/// An address without the parts that only tell where a reader came from. Nothing for what isn't a page or a picture.
+pub fn clean_link(url: str) -> Option<str> {
+    let low = std.text.ascii_lower_str(base.own(url.trim_view()))
+    let colon = low.find(":")
+    if colon is .Some(at) && !low[..at].contains("/") && !low[..at].contains("?") && !low[..at].contains("#") && !(low[..at] is "http" | "https" | "mailto") { return .None }
+    let ask = url.find("?") ?? return .Some(base.own(url.trim_view()))
+    let hash = url.find("#") ?? url.len()
+    if hash < ask { return .Some(base.own(url.trim_view())) }
+    let kept = ""
+    for part in url[ask + 1..hash].split("&") {
+        let name = std.text.ascii_lower_str(base.own(part.split("=")[0]))
+        if name.starts_with("utm_") || name is "fbclid" | "gclid" | "dclid" | "msclkid" | "mc_eid" | "igshid" | "yclid" { continue }
+        kept.push(if kept.is_empty() { "?" } else { "&" })
+        kept.push(part)
+    }
+    .Some("${url[..ask]}$kept${url[hash..]}")
+}
+
+/// Where a picture is, also when a script was to load it later. Nothing for dots that only count visits.
+priv fn picture(d: dom.Document, n: base.NodeId) -> Option<str> {
+    for side in ["width", "height"] { if attr(d, n, side) is "0" | "1" | "2" | "1px" | "0px" { return .None } }
+    for name in ["data-src", "data-original", "data-lazy-src", "src"] {
+        let v = attr(d, n, name)
+        if v.is_empty() || v.starts_with("data:") && v.len() < 400 { continue }
+        if v.starts_with("data:image/") { return .Some(v) }
+        return clean_link(v)
+    }
+    for name in ["srcset", "data-srcset"] {
+        let first = attr(d, n, name).split(" ")[0].clone()
+        if !first.is_empty() { return clean_link(first) }
+    }
+    .None
+}
+
+priv struct Writer { out: str = "", title: str = "", titled: bool = false, pre: bool = false }
+
+priv fn Writer.inside(mut w: Writer, d: dom.Document, n: base.NodeId, deep: u32) {
+    let c = d.at(n).first
+    while c.is_some() { w.node(d, c, deep + 1); c = d.at(c).next }
+}
+
+/// Mostly links, and several of them: a list of other pages.
+priv fn link_list(d: dom.Document, n: base.NodeId) -> bool {
+    let all: Map<u32, Weight> = Map.new()
+    let w = weigh(d, n, false, mut all, 0)
+    w.text > 0 && w.linked * 4 > w.text * 3 && w.text > 60
+}
+
+priv fn Writer.node(mut w: Writer, d: dom.Document, n: base.NodeId, deep: u32) {
+    let x: view dom.Node = d.nodes[n.ix]
+    if x.kind is .Text | .CData { w.out.push(escaped(x.text)); return }
+    if !(x.kind is .Element) || deep > DEEPEST_TREE { return }
+    let t = tag(d, n)
+    if dropped(d, n, t) { return }
+    if t == "img" {
+        if picture(d, n) is .Some(src) { w.out.push("<img src=\"${escaped(src)}\" alt=\"${escaped(attr(d, n, "alt"))}\">") }
+        return
+    }
+    if t is "br" | "hr" { w.out.push("<$t>"); return }
+    if t == "h1" {
+        // The title stands above already.
+        if !w.titled && same(d.text_content(n), w.title) { w.titled = true; return }
+        t = "h2"
+    }
+    if t is "ul" | "ol" | "div" | "section" && link_list(d, n) { return }
+    if t == "a" {
+        let to = attr(d, n, "href")
+        if !to.is_empty() && clean_link(to) is .Some(url) {
+            w.out.push("<a href=\"${escaped(url)}\" rel=\"noreferrer\">")
+            w.inside(d, n, deep)
+            w.out.push("</a>")
+        } else { w.inside(d, n, deep) }
+        return
+    }
+    let kept = t is "p" | "div" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol" | "li" | "dl" | "dt" | "dd" | "blockquote" | "pre" | "code" | "kbd" | "samp" | "em" | "strong"
+        | "b" | "i" | "u" | "s" | "del" | "ins" | "mark" | "small" | "sub" | "sup" | "q" | "cite" | "abbr" | "figure" | "figcaption" | "table" | "thead" | "tbody" | "tfoot"
+        | "tr" | "td" | "th" | "caption" | "details" | "summary" | "ruby" | "rt" | "rp" | "bdi" | "bdo"
+    if !kept {
+        let block = t is "section" | "article" | "main" | "header" | "center" | "address"
+        if block { w.out.push("<div>") }
+        w.inside(d, n, deep)
+        if block { w.out.push("</div>") }
+        return
+    }
+    w.out.push("<$t")
+    for name in ["colspan", "rowspan", "dir", "lang", "id"] {
+        let v = attr(d, n, name)
+        if !v.is_empty() { w.out.push(" $name=\"${escaped(v)}\"") }
+    }
+    w.out.push(">")
+    w.inside(d, n, deep)
+    w.out.push("</$t>")
+}
+
+priv fn tight(s: str) -> str {
+    let out = ""
+    for word in s.replace("\n", " ").replace("\t", " ").replace("\r", " ").split(" ") {
+        if word.is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(word)
+    }
+    out
+}
+
+priv fn same(a: str, b: str) -> bool { std.text.ascii_lower_str(tight(a)) == std.text.ascii_lower_str(tight(b)) }
+
+/// Title, author, day and site, as far as the page says.
+priv fn about(d: dom.Document) -> (str, str, str, str) {
+    let (title, shown, named, author, line, day, site) = ("", "", "", "", "", "", "")
+    for i in 0..d.nodes.len() {
+        let n = base.NodeId { ix: i.to_u32() }
+        // What a script took out again is still in the arena.
+        if d.at(n).parent.is_none() { continue }
+        let t = tag(d, n)
+        if t == "meta" {
+            let content = attr(d, n, "content")
+            let key = std.text.ascii_lower_str(if attr(d, n, "property").is_empty() { attr(d, n, "name") } else { attr(d, n, "property") })
+            if key == "og:title" { named = content }
+            else if key is "author" | "article:author" { if !content.contains("://") { author = content } }
+            else if key == "article:published_time" { day = base.own(content.split("T")[0]) }
+            else if key == "og:site_name" { site = content }
+        } else if t == "title" && title.is_empty() { title = tight(d.text_content(n)) }
+        else if t == "h1" && shown.is_empty() { shown = tight(d.text_content(n)) }
+        else if line.is_empty() && !t.is_empty() && (attr(d, n, "rel") == "author" || attr(d, n, "itemprop") == "author" || attr(d, n, "class").split(" ").any({ c => c is "byline" | "author" })) {
+            let text = tight(d.text_content(n))
+            if text.len() < 120 { line = text }
+        }
+    }
+    // The tab's title often has the site's name behind it, the heading doesn't.
+    let best = if !shown.is_empty() && (title.is_empty() || title.contains(shown) || named == shown) { shown } else if !named.is_empty() { named } else if !title.is_empty() { title } else { shown }
+    (best, if author.is_empty() { line } else { author }, day, site)
+}
+
+priv fn between(v: f64, lo: f64, hi: f64) -> f64 { if v >= lo && v <= hi { v } else if v > hi { hi } else { lo } }
+
+/// The style sheet for the person's look.
+pub fn look_css(l: Look) -> str {
+    let ink = colour_of(l.ink) ?? Colour { r: 0.13, g: 0.13, b: 0.13 }
+    let paper = colour_of(l.paper) ?? Colour { r: 0.98, g: 0.97, b: 0.95 }
+    // Nobody can read this, or find the way to the settings.
+    if contrast(ink, paper) < 2.0 { ink = if paper.light() > 0.18 { Colour { r: 0.0, g: 0.0, b: 0.0 } } else { Colour { r: 1.0, g: 1.0, b: 1.0 } } }
+    let link = colour_of(l.link) ?? ink
+    if contrast(link, paper) < 2.0 { link = ink }
+    let odd = ["<", ">", "{", "}", ";", "\\", "(", "/", "&"].any({ c => l.font.contains(c) })
+    let font: view str = if odd || l.font.is_empty() { "serif" } else { l.font }
+    let scheme = if paper.light() < 0.18 { "dark" } else { "light" }
+    let size = between(l.size, 8.0, 72.0)
+    let width = between(l.width, 20.0, 200.0)
+    ":root{color-scheme:$scheme}body{margin:0 auto;padding:48px 24px 96px;max-width:${width}ch;font:${size}px/1.6 $font;color:${ink.css()};background:${paper.css()};overflow-wrap:break-word}html{background:${paper.css()}}a{color:${link.css()}}h1{line-height:1.2;font-size:1.9em;margin:0 0 .4em}h2,h3,h4{line-height:1.3;margin:1.6em 0 .5em}img{max-width:100%;height:auto;display:block;margin:1em auto}figure{margin:1.5em 0}figcaption,.by{font-size:.8em;opacity:.75}blockquote{margin:1em 0;padding-left:1em;border-left:3px solid ${link.css()}}pre{overflow-x:auto;font-size:.8em;line-height:1.45}table{border-collapse:collapse;display:block;overflow-x:auto}td,th{border:1px solid;padding:.3em .6em}"
+}
+
+/// The article at `url` as a whole page, or nothing if there is none.
+pub fn article(d: dom.Document, url: str, look: Look) -> Option<str> {
+    let top = find_article(d) ?? return .None
+    let (title, author, day, site) = about(d)
+    let w = Writer { title: title.clone() }
+    w.inside(d, top, 0)
+    let by = ""
+    for x in [author, day, site] { if !x.is_empty() { if !by.is_empty() { by.push(" · ") }; by.push(escaped(x)) } }
+    // Should a tag ever slip through, the policy still keeps it from running or asking for anything but pictures.
+    .Some("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src http: https: data:; style-src 'unsafe-inline'\"><meta name=\"referrer\" content=\"no-referrer\"><base href=\"${escaped(url)}\"><title>${escaped(title)}</title><style>${look_css(look)}</style></head><body><h1>${escaped(title)}</h1><p class=\"by\">$by</p>${w.out}</body></html>")
+}
+
+priv fn page(s: str) -> dom.Document { html.parse(s, html.Options { charset: "utf-8" }) }
+
+test "an article is found among everything around it" {
+    let long = "This sentence is here to make the paragraph as long as paragraphs are in real articles, with some commas, and words. "
+    let d = page("<title>A day out - The Paper</title><meta name=author content='Ann Lee'><meta property=og:site_name content='The Paper'><nav><a href=/>Home</a></nav><div class=sidebar><p>$long$long</p></div><div id=story><h1>A day out</h1><p onclick=x()>First. $long$long</p><script>bad()</script><img src=/a.jpg alt='A \"hill\"'><img src=//t.test/p.gif width=1 height=1><div class='share-buttons'>Share!</div><p>Second. $long<a href='/next?utm_source=x&id=4#top'>next</a> <a href='javascript:bad()'>odd</a></p><h2>Later</h2><p>Third. $long &lt;b&gt;</p></div><footer>$long</footer>")
+    let .Some(got) = article(d, "https://paper.test/day", Look {}) else { assert false; return }
+    for s in ["<h1>A day out</h1>", "Ann Lee · The Paper", "<p>First.", "<h2>Later</h2>", "<img src=\"/a.jpg\" alt=\"A &quot;hill&quot;\">", "href=\"/next?id=4#top\"", "&lt;b&gt;", "<base href=\"https://paper.test/day\">"] { assert got.contains(s) }
+    for s in ["bad()", "onclick", "p.gif", "Share!", "Home", "utm_", "javascript:", "<script"] { assert !got.contains(s) }
+    assert got.split("<h1>").len() == 2
+}
+
+test "a page of links is no article" {
+    assert find_article(page("<ul><li><a href=/a>${"many words in a link ".repeat(40)}</a></ul>")) is .None
+    assert find_article(page("<p>Short.")) is .None && find_article(page("")) is .None
+}
+
+test "a look can't break the page or hide the text" {
+    let css = look_css(Look { font: "x}</style><script>", ink: "#fff", paper: "white", size: 9999.0 })
+    assert !css.contains("<") && css.contains("72") && css.contains("color:rgb(0,0,0)")
+    assert clean_link("data:text/html,x") is .None && (clean_link("/a:b") ?? "") == "/a:b"
+}

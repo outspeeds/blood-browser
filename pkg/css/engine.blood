@@ -383,6 +383,31 @@ pub fn Engine.set_user_sheets(mut e: Engine, move sheets: Vec<Sheet>) {
     e.author_start = next
     reindex(mut e)
 }
+
+/// Whether the user sheet with this address is in force.
+pub fn Engine.has_user_sheet(e: Engine, name: str) -> bool {
+    for i in 1..e.author_start { if e.sheets[i].base_url == name { return true } }
+    false
+}
+
+/// Puts a sheet before the other user sheets, in the place of the one with the same address.
+pub fn Engine.put_user_sheet(mut e: Engine, move sheet: Sheet) {
+    e.prepare_ua()
+    let old = std.mem.take(mut e.sheets)
+    let rest: Vec<Sheet> = []
+    let users: Vec<Sheet> = []
+    let name = sheet.base_url.clone()
+    users.push(move sheet)
+    let i: u32 = 0
+    for s in move old {
+        if i == 0 || i >= e.author_start { rest.push(move s) } else if s.base_url != name { users.push(move s) }
+        i += 1
+    }
+    e.sheets = move rest
+    e.author_start = 1
+    e.set_user_sheets(move users)
+}
+
 // Do not format and retain a second copy of every declaration just to
 // identify repeated blocks. Hashes choose a candidate, never equality.
 @overflow(wrap)
