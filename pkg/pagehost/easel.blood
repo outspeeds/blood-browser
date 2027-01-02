@@ -14,6 +14,7 @@ pub struct Easel {
     apart_y: f32 = 0.0
     /// The offset and how far it can go, and the height of the page, in device pixels.
     y: i32 = 0
+    x: f32 = 0.0
     room: i32 = 0
     tall: u32 = 0
     /// Something of this page was shown already.
@@ -133,12 +134,19 @@ fn Easel.update(mut v: Easel, mut p: web.Page, mut hand: Hand, r: Request, ran: 
         if areas is .Some(list) { for a in list { if v.change(p, a, r.scale) { redo = true } } }
         v.room = (p.wheel_room() * r.scale).round().to_i32()
         v.tall = std.f32.ceil(std.f32.max(p.host.view.tree.page.h, size.h) * r.scale - 0.01).to_u32()
+        // Strips are as wide as the view.
+        let aside = p.host.view.scroll.x != v.x
+        v.x = p.host.view.scroll.x
+        let known = areas.is_none() && v.ready && !aside && !loading && !v.parts.whole && !(r.op is REDRAW | OPEN | RELOAD | BACK | FORWARD)
+        if aside { changed = true }
         // The page stopped a turn that should have been its own to take, so look again at who listens.
         if r.op == SCROLL_TO && (p.host.view.scroll.y * r.scale).round().to_i32() != std.num.clamp(r.amount, 0, v.room) { changed = true }
-        if changed { v.unsure = false; v.sure_ns = now + SURE }
-        else if v.unsure && now >= v.sure_ns && r.op == IDLE { changed = true; v.unsure = false; v.sure_ns = now + 4 * SURE }
+        if changed {
+            v.unsure = known && v.compare_rows(mut p, r)
+            v.sure_ns = now + SURE
+            if !v.unsure { v.board.doubt() }
+        } else if v.unsure && now >= v.sure_ns && r.op == IDLE { changed = true; v.unsure = false; v.sure_ns = now + 4 * SURE; v.board.recheck() }
         else if (ran || asked) && !v.unsure { v.unsure = true; v.sure_ns = std.num.max(v.sure_ns, now + SURE) }
-        if changed { v.board.doubt() }
         let was = (v.caret, v.caret_part)
         v.caret = hand.caret_at(mut p)
         v.caret_part = p.part_with_focus(v.parts)
@@ -189,6 +197,21 @@ fn Easel.update(mut v: Easel, mut p: web.Page, mut hand: Hand, r: Request, ran: 
     s.fresh = v.board.fresh
     v.board.fresh = false
     s
+}
+
+/// Something changed, and nobody knows where. Finds the strips in view that would be drawn differently now, and
+/// doubts them and what is out of sight. False when that can't be told.
+fn Easel.compare_rows(mut v: Easel, mut p: web.Page, r: Request) -> bool {
+    let rows = v.board.rows
+    let y = std.num.max(0, (p.host.view.scroll.y * r.scale).round().to_i32()).to_u32()
+    let first = y / rows
+    let end = (y + r.h + rows - 1) / rows
+    // Well inside the first and last of them, so that no rounding adds another.
+    let clip = base.Rect { x: p.host.view.scroll.x, y: ((first * rows).to_f32() + 1.0) / r.scale, w: p.host.view.size.w, h: (((end - first) * rows).to_f32() - 2.0) / r.scale }
+    let looks = p.row_numbers(clip, rows)
+    if looks.len() != (end - first).to_u64() { return false }
+    v.board.compare(first, looks)
+    true
 }
 
 /// Notes that the page looks different at `c`. Whether that is in a part, or may show through one.
