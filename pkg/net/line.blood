@@ -1,0 +1,447 @@
+/// `Cmd` and `Event` as bytes, for a page whose network runs in another process. Then the page's process needs no right
+/// to the internet, and this is the whole of what it can say: the other side believes nothing it reads here.
+///
+/// A message is its length, a kind and its fields, little-endian. Texts and lists start with their length. What isn't
+/// whole, has bytes left over, or is more than a page may ask gives nothing, and the connection ends.
+/// Commands for tools, files of the user's choice and looser security aren't on the line at all.
+namespace net
+
+/// The longest message: a whole answer of 64 MB and its head.
+pub const LONGEST_LINE: u64 = 80_000_000
+
+priv const DESTS: [Dest; 12] = [.Document, .Frame, .Style, .Script, .Image, .Font, .Media, .Fetch, .Xhr, .Worker, .WebSocket, .Other]
+priv const MODES: [Mode; 4] = [.Navigate, .SameOrigin, .NoCors, .Cors]
+priv const CREDENTIALS: [Credentials; 3] = [.Omit, .SameOrigin, .Include]
+priv const REDIRECTS: [Redirect; 3] = [.Follow, .Error, .Manual]
+priv const CACHES: [CacheMode; 6] = [.Default, .NoStore, .Reload, .NoCache, .ForceCache, .OnlyIfCached]
+priv const PRIORITIES: [Priority; 3] = [.High, .Auto, .Low]
+priv const RELS: [SiteRel; 3] = [.Same, .SameSite, .Cross]
+priv const KINDS: [ErrorKind; 15] = [.BadUrl, .Dns, .Connect, .Tls, .Certificate, .Proxy, .ProxyAuth, .Protocol, .Timeout, .TooLarge, .TooManyRedirects, .Blocked, .Cors, .Aborted, .NotFound]
+
+priv fn number_of<T: Eq>(all: [T], x: T) -> u8 {
+    for i in 0..all.len() { if all[i] == x { return i.to_u8() } }
+    255
+}
+
+// ---- Writing
+
+priv fn put_text(mut b: std.bytes.Bytes, s: str) { b.push_u32_le(s.len().to_u32()); b.push_str(s) }
+priv fn put_bytes(mut b: std.bytes.Bytes, d: [u8]) { b.push_u32_le(d.len().to_u32()); b.push_bytes(d) }
+priv fn put_flag(mut b: std.bytes.Bytes, on: bool) { b.push_byte(if on { 1 } else { 0 }) }
+priv fn put_u64(mut b: std.bytes.Bytes, x: u64) { b.push_u32_le((x & 0xffff_ffff).to_u32()); b.push_u32_le((x >> 32).to_u32()) }
+priv fn put_i64(mut b: std.bytes.Bytes, x: i64) { put_u64(mut b, x.cast_unsigned()) }
+priv fn put_texts(mut b: std.bytes.Bytes, all: Vec<str>) { b.push_u32_le(all.len().to_u32()); for s in all { put_text(mut b, s) } }
+priv fn put_headers(mut b: std.bytes.Bytes, all: Vec<Header>) {
+    b.push_u32_le(all.len().to_u32())
+    for h in all { put_text(mut b, h.name); put_text(mut b, h.value) }
+}
+
+priv fn put_policy(mut b: std.bytes.Bytes, p: Option<CspRedirectPolicy>) {
+    put_flag(mut b, p is .Some(_))
+    if p is .Some(x) {
+        put_text(mut b, x.own.scheme)
+        put_text(mut b, x.own.host)
+        put_text(mut b, x.own.port)
+        b.push_u32_le(x.sources.len().to_u32())
+        for list in x.sources { put_texts(mut b, list) }
+    }
+}
+
+priv fn put_request(mut b: std.bytes.Bytes, r: Request) {
+    for on in [r.chain.secure_context, r.chain.form_submission, r.chain.dropped_body, r.chain.tainted, r.chain.cors, r.inspect, r.from_css, r.force_preflight, r.non_replayable, r.stream] { put_flag(mut b, on) }
+    b.push_u32_le(r.chain.hops)
+    put_u64(mut b, r.chain.end_ns)
+    for n in [number_of(RELS, r.chain.rel), number_of(PRIORITIES, r.priority), number_of(DESTS, r.dest), number_of(MODES, r.mode), number_of(CREDENTIALS, r.credentials), number_of(REDIRECTS, r.redirect), number_of(CACHES, r.cache)] { b.push_byte(n) }
+    for s in [r.url, r.method, r.referrer, r.referer_source, r.fragment, r.referer_policy, r.top, r.form_action, r.form_origin] { put_text(mut b, s) }
+    put_headers(mut b, r.headers)
+    put_headers(mut b, r.byte_fields)
+    put_texts(mut b, r.above)
+    put_u64(mut b, r.timeout_ms)
+    put_policy(mut b, r.worker_policy)
+    put_policy(mut b, r.object_policy)
+    put_policy(mut b, r.csp_redirect)
+    put_bytes(mut b, r.body)
+}
+
+priv fn put_cookies(mut b: std.bytes.Bytes, all: Vec<Cookie>) {
+    b.push_u32_le(all.len().to_u32())
+    for c in all {
+        for s in [c.partition, c.source_scheme, c.name, c.value, c.domain, c.path, c.same_site] { put_text(mut b, s) }
+        for on in [c.cross_site_ancestor, c.host_only, c.secure, c.http_only, c.expires is .Some(_)] { put_flag(mut b, on) }
+        put_i64(mut b, c.expires ?? 0)
+    }
+}
+
+priv fn put_files(mut b: std.bytes.Bytes, all: Vec<FontFile>) {
+    b.push_u32_le(all.len().to_u32())
+    for f in all {
+        put_text(mut b, f.path)
+        for n in [f.size, f.dev, f.ino] { put_u64(mut b, n) }
+        put_i64(mut b, f.mtime)
+        put_i64(mut b, f.ctime)
+    }
+}
+
+/// Puts the length before what was written from `at` on, or takes it back if it is too long.
+priv fn finish_line(mut b: std.bytes.Bytes, at: u64) -> bool {
+    let n = b.len() - at - 4
+    if n > LONGEST_LINE { b.resize(at, 0); return false }
+    b.put_u32_le(at, n.to_u32())
+    true
+}
+
+priv fn open_line(mut b: std.bytes.Bytes, kind: u8, id: ReqId) -> u64 {
+    let at = b.len()
+    b.push_u32_le(0)
+    b.push_byte(kind)
+    put_u64(mut b, id.raw)
+    at
+}
+
+priv const NO_ID: ReqId = ReqId { raw: 0 }
+
+/// Adds a page's command to `b`. False for one that doesn't travel.
+pub fn put_cmd(mut b: std.bytes.Bytes, c: Cmd) -> bool {
+    let at = b.len()
+    match c {
+        .Start { id, req } => { at = open_line(mut b, 1, id); put_request(mut b, req) }
+        .Upload { id, bytes, last } => { at = open_line(mut b, 2, id); put_flag(mut b, last); put_bytes(mut b, bytes) }
+        .Cancel(id) => at = open_line(mut b, 3, id)
+        .Cookie { id, url, set, top, above } => {
+            at = open_line(mut b, 4, id)
+            for s in [url, set, top] { put_text(mut b, s) }
+            put_texts(mut b, above)
+        }
+        .WatchCookies => at = open_line(mut b, 5, NO_ID)
+        .CookieChanges(id) => at = open_line(mut b, 6, id)
+        .LoadCookies(all) => { at = open_line(mut b, 7, NO_ID); put_cookies(mut b, all) }
+        .ListFonts(id) => at = open_line(mut b, 8, id)
+        .FinishFonts(id) => at = open_line(mut b, 9, id)
+        .ReadFile { id, path, sample } => {
+            at = open_line(mut b, 10, id)
+            put_text(mut b, path)
+            put_flag(mut b, sample is .Some(_))
+            if sample is .Some(s) { for n in [s.size, s.head, s.tail] { put_u64(mut b, n) } }
+        }
+        .LoadCache { id, name } => { at = open_line(mut b, 11, id); put_text(mut b, name) }
+        .WsOpen { inspect: _, id, url, protocols, origin } => {
+            at = open_line(mut b, 12, id)
+            put_text(mut b, url)
+            put_texts(mut b, protocols)
+            put_text(mut b, origin)
+        }
+        .WsSend { id, text, bytes } => { at = open_line(mut b, 13, id); put_flag(mut b, text); put_bytes(mut b, bytes) }
+        .WsClose { id, code, reason } => { at = open_line(mut b, 14, id); b.push_u32_le(code.to_u32()); put_text(mut b, reason) }
+        .CheckFonts { id, files, watch } => { at = open_line(mut b, 15, id); put_files(mut b, files); put_files(mut b, watch) }
+        .ClearCookies => at = open_line(mut b, 16, NO_ID)
+        .Quit => at = open_line(mut b, 17, NO_ID)
+        _ => return false
+    }
+    finish_line(mut b, at)
+}
+
+/// Adds what the network says to `b`. False for what only tools hear.
+pub fn put_event(mut b: std.bytes.Bytes, e: Event) -> bool {
+    let at = b.len()
+    match e {
+        .Head { id, head } => {
+            at = open_line(mut b, 1, id)
+            b.push_u32_le(head.status.to_u32())
+            for s in [head.status_text, head.url, head.protocol] { put_text(mut b, s) }
+            for on in [head.redirected, head.opaque, head.corp_blocked, head.cors, head.cookies, head.navigation_referrer is .Some(_)] { put_flag(mut b, on) }
+            put_text(mut b, head.navigation_referrer ?? "")
+            put_headers(mut b, head.headers)
+            put_flag(mut b, !head.hop.is_empty())
+            if !head.hop.is_empty() { put_request(mut b, head.hop[0]) }
+        }
+        .Data { id, bytes } => { at = open_line(mut b, 2, id); put_bytes(mut b, bytes) }
+        .Done { id, bytes } => { at = open_line(mut b, 3, id); put_bytes(mut b, bytes) }
+        .Failed { id, kind, message, sent, cookies, blocked_url } => {
+            at = open_line(mut b, 4, id)
+            b.push_byte(number_of(KINDS, kind))
+            put_text(mut b, message)
+            put_headers(mut b, sent)
+            put_flag(mut b, cookies)
+            put_text(mut b, blocked_url)
+        }
+        .Cookies { id, text } => { at = open_line(mut b, 5, id); put_text(mut b, text) }
+        .CookieList { id, cookies } => { at = open_line(mut b, 6, id); put_cookies(mut b, cookies) }
+        .CookieBatch(cookies) => { at = open_line(mut b, 7, NO_ID); put_cookies(mut b, cookies) }
+        .Fonts { id, files, watch, hit, index } => {
+            at = open_line(mut b, 8, id)
+            put_files(mut b, files)
+            put_files(mut b, watch)
+            put_flag(mut b, hit)
+            put_bytes(mut b, index)
+        }
+        .UploadReady(id) => at = open_line(mut b, 9, id)
+        .FormViolation { id, doc, page, policy, origin, report } => {
+            at = open_line(mut b, 10, id)
+            b.push_u32_le(doc)
+            put_u64(mut b, page)
+            put_text(mut b, policy)
+            put_text(mut b, origin)
+            put_flag(mut b, report)
+        }
+        .WsOpened { id, protocol } => { at = open_line(mut b, 11, id); put_text(mut b, protocol) }
+        .WsMessage { id, text, bytes } => { at = open_line(mut b, 12, id); put_flag(mut b, text); put_bytes(mut b, bytes) }
+        .WsClosed { id, code, reason, clean } => {
+            at = open_line(mut b, 13, id)
+            b.push_u32_le(code.to_u32())
+            put_text(mut b, reason)
+            put_flag(mut b, clean)
+        }
+        _ => return false
+    }
+    finish_line(mut b, at)
+}
+
+// ---- Reading
+
+/// Where the next field is. Once something is wrong, everything after it reads as nothing.
+priv struct Taker { at: u64 = 0, bad: bool = false }
+
+priv fn Taker.room(mut t: Taker, b: [u8], n: u64) -> u64 {
+    if t.bad || n > b.len() - t.at { t.bad = true; return 0 }
+    t.at += n
+    t.at - n
+}
+priv fn Taker.byte(mut t: Taker, b: [u8]) -> u8 { let i = t.room(b, 1); if t.bad { 0 } else { b[i] } }
+priv fn Taker.flag(mut t: Taker, b: [u8]) -> bool {
+    let v = t.byte(b)
+    if v > 1 { t.bad = true }
+    v == 1
+}
+priv fn Taker.u32(mut t: Taker, b: [u8]) -> u32 { let i = t.room(b, 4); if t.bad { 0 } else { std.bytes.load_u32_le(b, i) } }
+priv fn Taker.u16(mut t: Taker, b: [u8]) -> u16 {
+    let v = t.u32(b)
+    if v > 65_535 { t.bad = true; return 0 }
+    v.to_u16()
+}
+priv fn Taker.u64(mut t: Taker, b: [u8]) -> u64 { let i = t.room(b, 8); if t.bad { 0 } else { std.bytes.load_u64_le(b, i) } }
+priv fn Taker.i64(mut t: Taker, b: [u8]) -> i64 { t.u64(b).cast_signed() }
+priv fn Taker.text(mut t: Taker, b: [u8]) -> str {
+    let n = t.u32(b).to_u64()
+    let i = t.room(b, n)
+    if t.bad { return "" }
+    match try std.text.from_utf8_slice(b[i..i + n]) {
+        .Ok(s) => base.own(s)
+        .Err(_) => { t.bad = true; "" }
+    }
+}
+priv fn Taker.bytes(mut t: Taker, b: [u8]) -> Vec<u8> {
+    let n = t.u32(b).to_u64()
+    let i = t.room(b, n)
+    let out: Vec<u8> = []
+    if !t.bad { out.push_bytes(b[i..i + n]) }
+    move out
+}
+/// How many things a list has. Each takes at least `least` bytes, so a lie about them costs no memory.
+priv fn Taker.count(mut t: Taker, b: [u8], least: u64) -> u64 {
+    let n = t.u32(b).to_u64()
+    if t.bad || n > (b.len() - t.at) / least { t.bad = true; return 0 }
+    n
+}
+priv fn Taker.texts(mut t: Taker, b: [u8]) -> Vec<str> { let n = t.count(b, 4); [t.text(b) for _ in 0..n] }
+priv fn Taker.headers(mut t: Taker, b: [u8]) -> Vec<Header> {
+    let out: Vec<Header> = []
+    for _ in 0..t.count(b, 8) { out.push(Header { name: t.text(b), value: t.text(b) }) }
+    move out
+}
+priv fn Taker.pick<T: Copy>(mut t: Taker, b: [u8], all: [T]) -> T {
+    let i = t.byte(b).to_u64()
+    if i >= all.len() { t.bad = true; return all[0] }
+    all[i]
+}
+
+priv fn Taker.policy(mut t: Taker, b: [u8]) -> Option<CspRedirectPolicy> {
+    if !t.flag(b) { return .None }
+    let own = CspOrigin { scheme: t.text(b), host: t.text(b), port: t.text(b) }
+    let sources: Vec<Vec<str>> = []
+    for _ in 0..t.count(b, 4) { sources.push(t.texts(b)) }
+    .Some(CspRedirectPolicy { own: move own, sources: move sources })
+}
+
+priv fn Taker.request(mut t: Taker, b: [u8]) -> Request {
+    let r = Request { url: "" }
+    r.chain.secure_context = t.flag(b)
+    r.chain.form_submission = t.flag(b)
+    r.chain.dropped_body = t.flag(b)
+    r.chain.tainted = t.flag(b)
+    r.chain.cors = t.flag(b)
+    r.inspect = t.flag(b)
+    r.from_css = t.flag(b)
+    r.force_preflight = t.flag(b)
+    r.non_replayable = t.flag(b)
+    r.stream = t.flag(b)
+    r.chain.hops = t.u32(b)
+    r.chain.end_ns = t.u64(b)
+    r.chain.rel = t.pick(b, RELS)
+    r.priority = t.pick(b, PRIORITIES)
+    r.dest = t.pick(b, DESTS)
+    r.mode = t.pick(b, MODES)
+    r.credentials = t.pick(b, CREDENTIALS)
+    r.redirect = t.pick(b, REDIRECTS)
+    r.cache = t.pick(b, CACHES)
+    r.url = t.text(b)
+    r.method = t.text(b)
+    r.referrer = t.text(b)
+    r.referer_source = t.text(b)
+    r.fragment = t.text(b)
+    r.referer_policy = t.text(b)
+    r.top = t.text(b)
+    r.form_action = t.text(b)
+    r.form_origin = t.text(b)
+    r.headers = t.headers(b)
+    r.byte_fields = t.headers(b)
+    r.above = t.texts(b)
+    r.timeout_ms = t.u64(b)
+    r.worker_policy = t.policy(b)
+    r.object_policy = t.policy(b)
+    r.csp_redirect = t.policy(b)
+    r.body = t.bytes(b)
+    move r
+}
+
+priv fn Taker.cookies(mut t: Taker, b: [u8]) -> Vec<Cookie> {
+    let out: Vec<Cookie> = []
+    for _ in 0..t.count(b, 41) {
+        let c = Cookie { partition: t.text(b), source_scheme: t.text(b), name: t.text(b), value: t.text(b), domain: t.text(b), path: t.text(b), same_site: t.text(b) }
+        c.cross_site_ancestor = t.flag(b)
+        c.host_only = t.flag(b)
+        c.secure = t.flag(b)
+        c.http_only = t.flag(b)
+        let ends = t.flag(b)
+        let at = t.i64(b)
+        c.expires = if ends { .Some(at) } else { .None }
+        out.push(move c)
+    }
+    move out
+}
+
+priv fn Taker.files(mut t: Taker, b: [u8]) -> Vec<FontFile> {
+    let out: Vec<FontFile> = []
+    for _ in 0..t.count(b, 44) {
+        let path = t.text(b)
+        let size = t.u64(b)
+        let dev = t.u64(b)
+        let ino = t.u64(b)
+        out.push(FontFile { path: move path, size, dev, ino, mtime: t.i64(b), ctime: t.i64(b) })
+    }
+    move out
+}
+
+/// Whether `t` read the whole message and nothing was wrong.
+priv fn Taker.done(t: Taker, b: [u8]) -> bool { !t.bad && t.at == b.len() }
+
+/// The length of the message that starts with these four bytes, or nothing if none is that long.
+pub fn line_length(head: [u8]) -> Option<u64> {
+    if head.len() < 4 { return .None }
+    let n = std.bytes.load_u32_le(head, 0).to_u64()
+    if n < 9 || n > LONGEST_LINE { .None } else { .Some(n) }
+}
+
+/// What a page asked, from the bytes after the length.
+pub fn take_cmd(b: [u8]) -> Option<Cmd> {
+    let t = Taker {}
+    let kind = t.byte(b)
+    let id = ReqId { raw: t.u64(b) }
+    let c: Cmd = match kind {
+        1 => .Start { id, req: t.request(b) }
+        2 => { let last = t.flag(b); .Upload { id, bytes: t.bytes(b), last } }
+        3 => .Cancel(id)
+        4 => {
+            let url = t.text(b)
+            let set = t.text(b)
+            let top = t.text(b)
+            .Cookie { id, url: move url, set: move set, top: move top, above: t.texts(b) }
+        }
+        5 => .WatchCookies
+        6 => .CookieChanges(id)
+        7 => .LoadCookies(t.cookies(b))
+        8 => .ListFonts(id)
+        9 => .FinishFonts(id)
+        10 => {
+            let path = t.text(b)
+            let some = t.flag(b)
+            let sample: Option<FileSample> = .None
+            if some {
+                let size = t.u64(b)
+                let head = t.u64(b)
+                sample = .Some(FileSample { size, head, tail: t.u64(b) })
+            }
+            .ReadFile { id, path: move path, sample }
+        }
+        11 => .LoadCache { id, name: t.text(b) }
+        12 => {
+            let url = t.text(b)
+            let protocols = t.texts(b)
+            .WsOpen { inspect: false, id, url: move url, protocols: move protocols, origin: t.text(b) }
+        }
+        13 => { let text = t.flag(b); .WsSend { id, text, bytes: t.bytes(b) } }
+        14 => { let code = t.u16(b); .WsClose { id, code, reason: t.text(b) } }
+        15 => { let files = t.files(b); .CheckFonts { id, files: move files, watch: t.files(b) } }
+        16 => .ClearCookies
+        17 => .Quit
+        _ => return .None
+    }
+    if t.done(b) { .Some(move c) } else { .None }
+}
+
+/// What the network said, from the bytes after the length.
+pub fn take_event(b: [u8]) -> Option<Event> {
+    let t = Taker {}
+    let kind = t.byte(b)
+    let id = ReqId { raw: t.u64(b) }
+    let e: Event = match kind {
+        1 => {
+            let h = Head { status: t.u16(b), status_text: t.text(b), url: t.text(b), protocol: t.text(b), redirected: false, headers: [] }
+            h.redirected = t.flag(b)
+            h.opaque = t.flag(b)
+            h.corp_blocked = t.flag(b)
+            h.cors = t.flag(b)
+            h.cookies = t.flag(b)
+            let referred = t.flag(b)
+            let from = t.text(b)
+            if referred { h.navigation_referrer = .Some(move from) }
+            h.headers = t.headers(b)
+            if t.flag(b) { h.hop.push(t.request(b)) }
+            .Head { id, head: move h }
+        }
+        2 => .Data { id, bytes: t.bytes(b) }
+        3 => .Done { id, bytes: t.bytes(b) }
+        4 => {
+            let why = t.pick(b, KINDS)
+            let message = t.text(b)
+            let sent = t.headers(b)
+            let cookies = t.flag(b)
+            .Failed { id, kind: why, message: move message, sent: move sent, cookies, blocked_url: t.text(b) }
+        }
+        5 => .Cookies { id, text: t.text(b) }
+        6 => .CookieList { id, cookies: t.cookies(b) }
+        7 => .CookieBatch(t.cookies(b))
+        8 => {
+            let files = t.files(b)
+            let watch = t.files(b)
+            let hit = t.flag(b)
+            .Fonts { id, files: move files, watch: move watch, hit, index: t.bytes(b) }
+        }
+        9 => .UploadReady(id)
+        10 => {
+            let doc = t.u32(b)
+            let page = t.u64(b)
+            let policy = t.text(b)
+            let origin = t.text(b)
+            .FormViolation { id, doc, page, policy: move policy, origin: move origin, report: t.flag(b) }
+        }
+        11 => .WsOpened { id, protocol: t.text(b) }
+        12 => { let text = t.flag(b); .WsMessage { id, text, bytes: t.bytes(b) } }
+        13 => {
+            let code = t.u16(b)
+            let reason = t.text(b)
+            .WsClosed { id, code, reason: move reason, clean: t.flag(b) }
+        }
+        _ => return .None
+    }
+    if t.done(b) { .Some(move e) } else { .None }
+}
