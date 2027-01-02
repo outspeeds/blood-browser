@@ -199,6 +199,7 @@ priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>, line: Line) -> u8
         // The user's own doings are answered before the page's work goes on.
         let end = web.deadline_in(if r.op == IDLE && !easel.hurries { 12 } else { 3 })
         let ran = r.op == IDLE && hand.rest(mut p) || busy
+        if p.resume_styles() { ran = true }
         while std.perf.now_ns() < end && p.pump_ready(end) == 0 { ran = true }
         // Nothing else to do until the answer comes.
         while daily.waits(p) && p.pump(end) { ran = true }

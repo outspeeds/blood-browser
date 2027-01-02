@@ -1,0 +1,65 @@
+namespace css
+
+priv fn long_page(mut d:dom.Document) -> Vec<base.NodeId> {
+    let html = d.create_element("html")
+    let body = d.create_element("body")
+    d.append(d.root,html)
+    d.append(html,body)
+    let all:Vec<base.NodeId> = []
+    for i in 0..100u64 {
+        let row = d.create_element("div")
+        d.set_attr(row,base.atom.CLASS,if i % 3 == 0 { "row odd" } else { "row" })
+        d.append(body,row)
+        all.push(row)
+        for _j in 0..3 { let cell = d.create_element("span"); d.append(row,cell); all.push(cell) }
+    }
+    all
+}
+priv fn unstyled(st:Styles, all:Vec<base.NodeId>) -> u64 {
+    let n:u64 = 0
+    for x in all { if st.of_node[x.ix] == NO_STYLE { n += 1 } }
+    n
+}
+
+test "a walk without time styles the first elements, and later ones the rest" {
+    let d = dom.Document.new()
+    let all = long_page(mut d)
+    let e = Engine.new(Media {})
+    e.set_sheets([parse_sheet(".row{color:red} .odd{color:blue} .row>span{margin-left:1em} .new{color:green}","")])
+    e.stop_ns = 1
+    let st = e.style_all(mut d)
+    assert st.unfinished && st.of_node[all[0].ix] != NO_STYLE && unstyled(st,all) > 300
+    d.log_mutations = true
+    let passes:u64 = 0
+    while st.unfinished && passes < 50 {
+        let before = unstyled(st,all)
+        // A change meanwhile, in what has a style and in what has none.
+        if passes == 1 { d.set_attr(all[4],base.atom.CLASS,"new"); d.set_attr(all[396],base.atom.CLASS,"new") }
+        d.note_state(d.at(d.root).first)
+        e.restyle(mut d,mut st)
+        assert unstyled(st,all) < before
+        passes += 1
+    }
+    assert !st.unfinished && passes > 3
+    assert computed_text(st,all[4],.None,"color") == "rgb(0, 128, 0)" && computed_text(st,all[396],.None,"color") == "rgb(0, 128, 0)"
+    e.stop_ns = 0
+    assert first_difference(d,st,e.style_all(mut d)) == ""
+}
+
+test "a walk over everything that runs out of time keeps the old styles until it goes on" {
+    let d = dom.Document.new()
+    let all = long_page(mut d)
+    let e = Engine.new(Media {})
+    e.set_sheets([parse_sheet("html[lang]{font-size:20px} html[lang] .row{color:red} span{margin-left:1rem}","")])
+    let st = e.style_all(mut d)
+    d.log_mutations = true
+    e.stop_ns = 1
+    d.set_attr(d.at(d.root).first,d.atoms.intern("lang"),"de")
+    e.restyle(mut d,mut st)
+    assert st.unfinished && unstyled(st,all) == 0
+    let passes:u64 = 0
+    while st.unfinished && passes < 50 { d.note_state(d.at(d.root).first); e.restyle(mut d,mut st); passes += 1 }
+    assert !st.unfinished
+    e.stop_ns = 0
+    assert first_difference(d,st,e.style_all(mut d)) == ""
+}
