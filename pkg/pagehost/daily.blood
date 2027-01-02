@@ -11,7 +11,7 @@ namespace pagehost
 /// Which requests besides the first ones does this engine know?
 pub const CAN: u32 = 50
 /// Their numbers. Whoever adds one adds it here.
-pub const OPS: str = "50 51 55 56 90 91 92"
+pub const OPS: str = "50 51 55 56 57 90 91 92"
 /// Find the text in the page, or stop when there is none: the amount is 0 to start, 1 for the next match and
 /// -1 for the one before. The note `found` {"at","of"} counts from 1.
 pub const FIND: u32 = 51
