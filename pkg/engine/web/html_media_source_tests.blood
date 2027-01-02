@@ -43,6 +43,8 @@ test "a page hands over a video in pieces" {
     let _ = act(mut p, "ms.endOfStream(); 0")?
     let _ = act(mut p, "0")?
     assert act(mut p, "[ms.readyState, v.duration, v.readyState, log[log.length - 1]]")? == "[\"ended\",0.24,4,\"sourceended\"]"
+    // As in the program, the players' turn comes after a layout.
+    assert act(mut p, "v.offsetWidth")? == "320"
     let _ = p.media_turn()
     let sent = kinds(p.media_takes())
     assert sent.contains(media.M_OPEN) && sent.contains(media.M_VIDEO) && sent.contains(media.M_END)

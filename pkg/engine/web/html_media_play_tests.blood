@@ -79,6 +79,8 @@ test "a video loads, plays, ends and starts again" {
     feed(mut p)?
     assert act(mut p, "seen.join()")? == "\"loadstart,durationchange,loadedmetadata,loadeddata,canplay,canplaythrough\""
     assert act(mut p, "[v.duration, v.videoWidth, v.videoHeight, v.readyState, v.paused, v.buffered.length, v.buffered.end(0), v.seekable.end(0), v.offsetWidth]")? == "[0.24,320,180,4,true,1,0.24,0.24,320]"
+    // The line above laid the page out. As in the program, the players' turn comes after that.
+    let _ = p.media_turn()
     // Everything of it went to the decoder for its first picture, and nothing plays.
     let sent = kinds(p.media_takes())
     assert sent[0] == media.M_OPEN && sent.contains(media.M_VIDEO) && sent.contains(media.M_AUDIO) && sent.contains(media.M_END) && !sent.contains(media.M_PLAY)
