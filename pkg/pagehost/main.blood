@@ -16,6 +16,7 @@ pub fn main() -> u8 {
         if lock(mut args) is .Some(code) { return code }
         // It writes the user's files, so it isn't locked, and never opens a page.
         if args.len() == 2 && args[0] == "keep" { return keep(args[1]) ?? 1 }
+        // A sixth of a page's memory limit: see `PAGE_ANSWERS` in pkg/netio.
         let config = net.Config { allow_file: false, windows_roots: std.os.target() is .Windows, max_body: 268_435_456 }
         if args.len() == 3 && args[0] == "serve" && args[1] == "--block" {
             match block_list(args[2]) {

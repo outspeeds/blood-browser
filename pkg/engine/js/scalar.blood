@@ -107,9 +107,11 @@ priv fn scalar_call(mut rt: Runtime, f: Value, number: u32, args: u32, argc: u32
     let result = scalar_run(rt.code[info.scalar..info.end], rt.stack[args..args + argc], info.regs,
                             limit, rt.deadline_ns, mut rt.fuel)
     if result.is_empty() {
-        // Don't repeatedly speculate down the same overflowing subtree.
-        rt.funcs[number].scalar = 0
-        rt.poll()?
+        // Out of time, and the script may go on: the interpreter takes over this call, and smaller ones come back here.
+        // Otherwise don't repeatedly speculate down the same overflowing subtree.
+        let late = rt.deadline_ns != 0 && std.perf.now_ns() >= rt.deadline_ns
+        if !late { rt.funcs[number].scalar = 0 }
+        rt.poll(late)?
     }
     result
 }

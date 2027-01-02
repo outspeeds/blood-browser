@@ -487,14 +487,15 @@ priv fn Io.body_limit(io: Io, ji: u64) -> u64 {
 
 /// Up to here an answer is never held back for memory.
 priv const SMALL_BODY: u64 = 67_108_864
-/// What a page's process may use while a large answer comes in: the engine's own limit for a page, `js.PAGE_LIMIT`.
-priv const PAGE_ROOM: u64 = 805_306_368
+/// What a process may use while a large answer comes in, in answers of the largest size. The page host allows 256 MB, so
+/// this is its limit for a page, `js.MAX_PAGE_LIMIT`.
+priv const PAGE_ANSWERS: u64 = 6
 
 /// Whether the process has room for an answer of `total` bytes. Scripts only notice a full page once they run, which
 /// is too late for one large answer. Its room can double when it grows, so as much again as it has must be free.
 priv fn Io.has_room(io: Io, ji: u64, total: u64) -> bool {
     if total <= SMALL_BODY || io.body_limit(ji) > io.config.max_body { return true }
-    (std.perf.rss_bytes() ?? 0).saturating_add(total) <= PAGE_ROOM
+    (std.perf.rss_bytes() ?? 0).saturating_add(total) <= io.config.max_body.saturating_mul(PAGE_ANSWERS)
 }
 
 /// Part of the body, still encoded.
