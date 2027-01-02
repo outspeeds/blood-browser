@@ -651,6 +651,8 @@ priv struct Plan {
     /// The walk ran out of time, and how many elements it styled since it last looked at the clock.
     cut:bool = false
     styled:u32 = 0
+    /// How many of them had no style before.
+    bare:u32 = 0
     roots:Vec<base.NodeId> = []
     everywhere:bool = false
     /// Elements to look at with nothing below them, unless that inherits from them.

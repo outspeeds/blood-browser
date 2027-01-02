@@ -4,17 +4,21 @@
 /// rest has to ask for one, as with `Document.note_state`.
 namespace css
 
-/// Elements between two looks at the clock. A walk always gets this far.
+/// Elements between two looks at the clock. A walk always gets this far, and to as many without any style: changes that
+/// have much styled again would otherwise keep it from them.
 priv const STEP: u32 = 64
 
 /// Whether `n` has to wait for the next walk.
 priv fn put_off(e:Engine, mut st:Styles, mut plan:Plan, n:base.NodeId) -> bool {
-    if !plan.cut {
-        if e.stop_ns == 0 || plan.styled < STEP { return false }
+    if e.stop_ns == 0 && !plan.cut { return false }
+    if !plan.cut && plan.styled >= STEP {
         plan.styled = 0
-        if std.perf.now_ns() < e.stop_ns { return false }
-        plan.cut = true
-        st.unfinished = true
+        if std.perf.now_ns() >= e.stop_ns { plan.cut = true; st.unfinished = true }
+    }
+    let bare = st.of_node[n.ix] == NO_STYLE
+    if !plan.cut || bare && plan.bare < STEP {
+        if bare { plan.bare += 1 }
+        return false
     }
     st.met[n.ix] = st.walk
     st.prints[n.ix] = Print {}

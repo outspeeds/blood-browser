@@ -24,6 +24,7 @@ priv fn unstyled(st:Styles, all:Vec<base.NodeId>) -> u64 {
 test "a walk without time styles the first elements, and later ones the rest" {
     let d = dom.Document.new()
     let all = long_page(mut d)
+    let html = d.at(d.root).first
     let e = Engine.new(Media {})
     e.set_sheets([parse_sheet(".row{color:red} .odd{color:blue} .row>span{margin-left:1em} .new{color:green}","")])
     e.stop_ns = 1
@@ -35,7 +36,7 @@ test "a walk without time styles the first elements, and later ones the rest" {
         let before = unstyled(st,all)
         // A change meanwhile, in what has a style and in what has none.
         if passes == 1 { d.set_attr(all[4],base.atom.CLASS,"new"); d.set_attr(all[396],base.atom.CLASS,"new") }
-        d.note_state(d.at(d.root).first)
+        d.note_state(html)
         e.restyle(mut d,mut st)
         assert unstyled(st,all) < before
         passes += 1
@@ -49,16 +50,18 @@ test "a walk without time styles the first elements, and later ones the rest" {
 test "a walk over everything that runs out of time keeps the old styles until it goes on" {
     let d = dom.Document.new()
     let all = long_page(mut d)
+    let html = d.at(d.root).first
     let e = Engine.new(Media {})
     e.set_sheets([parse_sheet("html[lang]{font-size:20px} html[lang] .row{color:red} span{margin-left:1rem}","")])
     let st = e.style_all(mut d)
     d.log_mutations = true
     e.stop_ns = 1
-    d.set_attr(d.at(d.root).first,d.atoms.intern("lang"),"de")
+    let lang = d.atoms.intern("lang")
+    d.set_attr(html,lang,"de")
     e.restyle(mut d,mut st)
     assert st.unfinished && unstyled(st,all) == 0
     let passes:u64 = 0
-    while st.unfinished && passes < 50 { d.note_state(d.at(d.root).first); e.restyle(mut d,mut st); passes += 1 }
+    while st.unfinished && passes < 50 { d.note_state(html); e.restyle(mut d,mut st); passes += 1 }
     assert !st.unfinished
     e.stop_ns = 0
     assert first_difference(d,st,e.style_all(mut d)) == ""
@@ -67,6 +70,7 @@ test "a walk over everything that runs out of time keeps the old styles until it
 test "an animated element that has to wait gets its new rules in the end" {
     let d = dom.Document.new()
     let all = long_page(mut d)
+    let html = d.at(d.root).first
     let last = all[396]
     let e = Engine.new(Media {})
     e.set_sheets([parse_sheet("html[lang] .row{color:red} .row{width:10px}","")])
@@ -75,12 +79,13 @@ test "an animated element that has to wait gets its new rules in the end" {
     let st = e.style_all(mut d)
     d.log_mutations = true
     e.stop_ns = 1
-    d.set_attr(d.at(d.root).first,d.atoms.intern("lang"),"de")
+    let lang = d.atoms.intern("lang")
+    d.set_attr(html,lang,"de")
     e.restyle(mut d,mut st)
     assert st.unfinished
     e.stop_ns = 0
     e.restyle_nodes(mut d,mut st,[last])
-    d.note_state(d.at(d.root).first)
+    d.note_state(html)
     e.restyle(mut d,mut st)
     assert !st.unfinished && computed_text(st,last,.None,"color") == "rgb(255, 0, 0)"
     assert first_difference(d,st,e.style_all(mut d)) == ""

@@ -39,7 +39,7 @@ pub fn Alive.root(mut a: Alive, d: dom.Document, n: base.NodeId) -> u32 {
     root
 }
 
-priv fn Alive.pin(mut a: Alive, d: dom.Document, n: base.NodeId) {
+fn Alive.pin(mut a: Alive, d: dom.Document, n: base.NodeId) {
     if n.ix < d.nodes.len() { let _ = a.roots.insert(a.root(d, n)) }
 }
 
