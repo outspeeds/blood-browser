@@ -9,6 +9,48 @@ callbacks only, so ordinary page code runs in the interpreter.
 On ordinary code (`bench/js/tiergap`) the interpreter takes about twice the time of Chrome's interpreter, and tens
 of times that of Chrome's compilers. The first factor can be had by a better interpreter. The second can't.
 
+## What Speedometer spends its time on
+
+One pass of Speedometer 3.1 in an engine of 1 January 2027 without LTO, 17,344 samples, each given to the operation the
+interpreter was in. Shares of all samples, so waiting counts as well. JavaScript is about half of them; 20% is in Windows
+(12% waiting for input), 7% in DOM code, 7% in styles, 4% in drawing, 2% in layout.
+
+| Operation | In the loop | In its helpers | What a compiler saves |
+|---|---|---|---|
+| Calls and returns | 4.9 | about 4, without collections | Most of it: frames and arguments set up for a known function |
+| Reading and writing properties | 4.1 | 3.0 | The loop's part. Helpers only where the shape is known |
+| Fetching and decoding | 6.0 | | All of it, with whatever is compiled |
+| Comparing and arithmetic | 1.5 | 1.9 | Small numbers. 0.7 is comparing strings |
+| Variables of outer functions | 2.1 | 0.3 | Most |
+| Moves and constants | 1.9 | | All |
+| Jumps | 1.4 | | Most |
+| Array elements | 1.1 | 0.7 | Dense arrays |
+| Collections | | about 4 | Nothing |
+
+Joining strings hardly shows (0.1). Strings matter where names are looked up and compared.
+
+**What to expect.** The loop is 25% of all time. A tier that made it free would make Speedometer a third faster, not eight
+times. One that also halves the helpers gets to about 1.5 times. The rest of the distance to Chrome is in DOM code,
+styles, drawing, collections and waiting, and waiting is the largest single part: see first why 12% is spent there.
+
+**The handoff** (`tests/jsjit/handoff.c`, on a PC that was busy): 0.1 microseconds to a thread that spins, 28 to 45 to one
+that sleeps, and up to 240 in the worst tenth. So code on a second thread suits long loops. Speedometer makes many short
+runs of calls, where a spinning thread would take a second core. This tier has to run on the page's own thread, so the
+second way out below, or the third, comes before any code.
+
+## Order of work for it, by gain
+
+1. Let the interpreter's loop call native code on its own thread (`needs` through the signatures, or a newer Blood). Try it
+   with one kernel. Nothing else here pays without it.
+2. Moves, constants, jumps, small-number arithmetic and comparing, and own properties with a known shape: about 15 of the
+   25%, since decoding goes along with them.
+3. Calls between compiled functions, and returns: about 7 more.
+4. Variables of outer functions, prototype properties, dense arrays: about 4.
+5. The maker takes larger requests: bytecode of a whole function, checked there again, several pages of code for each, and
+   numbers of a script hidden. Heap indexes are checked in the code that it makes, never by the page's word.
+
+Without a compiler, two things can start now: the waiting (12%), and calls, whose frames are the largest helper cost.
+
 ## How others do it
 
 - V8 runs bytecode, then Sparkplug: one pass over the bytecode, no optimizing, the same frame as the interpreter.
@@ -60,8 +102,8 @@ thread. Three ways out:
 | Keep hot loops over built-ins inside the loop, so that no stored `fn` lies between, and pass `needs` from the host down | A large change of signatures through the engine |
 | A newer Blood in which a stored function can carry a shareable service | Not in 0.0.21 |
 
-**The sandbox.** The page process forbids new executable memory. Any compiler needs the exception described in
-docs/JS-JIT.md. That has to be worth its price.
+**The sandbox.** The page process forbids new executable memory. `--native-js` gets code from another process without an
+exception for the page: see docs/JS-JIT.md, "Under the lock".
 
 ## Before building
 
