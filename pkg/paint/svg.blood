@@ -515,15 +515,25 @@ priv fn svg_node(mut p: Painter, mut db: fonts.FontDb, g: Svg, n: base.NodeId, o
         a.size = base.Size { w: src.w,h: src.h }
     }
     let bounds = if q.pts.is_empty() { rect(0.0,0.0,a.size.w,a.size.h) } else { path_bounds(q) }
-    let id = url_fragment(svg_property(g,n,css.prop.CLIP_PATH,"clip-path"))
+    let clip = svg_property(g,n,css.prop.CLIP_PATH,"clip-path")
+    let id = url_fragment(clip)
+    // The page clips its own `<svg>` elements, which have boxes.
+    let shaped = id.is_empty() && !clip.is_empty() && (n != g.root || g.external)
     let mask = if_rendered(d,g.css,by_id(d,url_fragment(svg_property(g,n,css.prop.MASK,"mask")),n))
     let filter = if_rendered(d,g.css,by_id(d,url_fragment(svg_property(g,n,css.prop.FILTER,"filter")),n))
     if mask.is_some() && d.atoms.text(d.at(mask).name) != "mask" { mask = base.NO_NODE }
     if filter.is_some() && d.atoms.text(d.at(filter).name) != "filter" { filter = base.NO_NODE }
-    if tag is "g" | "a" | "switch" | "use" && (!id.is_empty() || mask.is_some() || filter.is_some()) {
+    if tag is "g" | "a" | "switch" | "use" && (!id.is_empty() || shaped || mask.is_some() || filter.is_some()) {
         bounds = group_bounds(g,n,a.size,depth,mut budget) ?? bounds
     }
     if !id.is_empty() { svg_clip(mut p,g,if_rendered(d,g.css,by_id(d,id,n)),bounds,a.size,base.IDENTITY) }
+    if shaped {
+        let wide = !q.pts.is_empty() && (a.stroke.a > 0 || a.paint_stroke.is_some())
+        if svg_basic_shape(clip,bounds,if wide { grow(bounds,a.width/2.0) } else { bounds },a.size,a.em) is .Some(c) {
+            p.c.clip_path(c.0,c.1)
+            p.cull = p.cull.intersect(path_bounds(c.0))
+        }
+    }
     let layer = alpha < 1.0 || mask.is_some() || filter.is_some()
     if layer { p.c.push_layer(alpha,.SrcOver,svg_filters(g,filter,scale_of(p.m),.Some(Place { r:bounds,size:a.size,m:p.m }))) }
     if tag == "svg" || tag == "g" || tag == "a" || tag == "symbol" {

@@ -54,13 +54,46 @@ priv fn basic_shape(cs: css.ComputedStyle, ts: css.TextStyle, st: css.Styles, tr
         if w.0 == w.1 { break }
         if at < b.len() && b[at] == '(' { name = w; args = read_parens(b, mut at) } else { area = geometry_box(b[w.0..w.1], tree, bx, r); boxed = true }
     }
-    let q = raster.Path.new()
     if name.0 == name.1 {
         // A box alone clips to that box with the element's corners.
         if !boxed { return .None }
+        let q = raster.Path.new()
         add_to(radii(st, cs, r, area), mut q, false)
         return .Some((move q, .NonZero))
     }
+    shape_in(s, name, args, area, units)
+}
+
+/// The `clip-path` of an SVG element without a layout box. `fill` is the box around its outline, and `stroke` the one
+/// with its stroke, which a shape refers to when no box is named.
+priv fn svg_basic_shape(s: str, fill: base.Rect, stroke: base.Rect, size: base.Size, em: f32) -> Option<(raster.Path, raster.FillRule)> {
+    let b: [u8] = s
+    let at: u64 = 0
+    let area = stroke
+    let name = (0u64, 0u64)
+    let args = (0u64, 0u64)
+    let boxed = false
+    loop {
+        let w = read_name(b, mut at)
+        if w.0 == w.1 { break }
+        if at < b.len() && b[at] == '(' { name = w; args = read_parens(b, mut at); continue }
+        let word = b[w.0..w.1]
+        if is_word(word, "fill-box") || is_word(word, "content-box") || is_word(word, "padding-box") { area = fill }
+        else if is_word(word, "view-box") { area = rect(0.0, 0.0, size.w, size.h) }
+        else if !is_word(word, "stroke-box") && !is_word(word, "border-box") && !is_word(word, "margin-box") { return .None }
+        boxed = true
+    }
+    if name.0 != name.1 { return shape_in(s, name, args, area, Units { em, whole: 0.0, vw: size.w, vh: size.h }) }
+    if !boxed { return .None }
+    let q = raster.Path.new()
+    q.rect(area)
+    .Some((move q, .NonZero))
+}
+
+/// The shape function in `s` whose name and arguments are at these places, in the box `area`.
+priv fn shape_in(s: str, name: (u64, u64), args: (u64, u64), area: base.Rect, units: Units) -> Option<(raster.Path, raster.FillRule)> {
+    let b: [u8] = s
+    let q = raster.Path.new()
     let a = b[args.0..args.1]
     let f = b[name.0..name.1]
     let ux = Units { whole: area.w, ..units }
