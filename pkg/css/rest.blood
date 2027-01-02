@@ -18,6 +18,8 @@ priv fn put_off(e:Engine, mut st:Styles, mut plan:Plan, n:base.NodeId) -> bool {
     }
     st.met[n.ix] = st.walk
     st.prints[n.ix] = Print {}
+    // The next frame of an animation would go on with the rules that matched before.
+    let _ = st.base_prints.remove(n.ix)
     true
 }
 

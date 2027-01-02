@@ -63,3 +63,25 @@ test "a walk over everything that runs out of time keeps the old styles until it
     e.stop_ns = 0
     assert first_difference(d,st,e.style_all(mut d)) == ""
 }
+
+test "an animated element that has to wait gets its new rules in the end" {
+    let d = dom.Document.new()
+    let all = long_page(mut d)
+    let last = all[396]
+    let e = Engine.new(Media {})
+    e.set_sheets([parse_sheet("html[lang] .row{color:red} .row{width:10px}","")])
+    let frame = Decls.parse("opacity:0.5")
+    e.set_samples(last,.None,[AnimSample { frames: [AnimFrame { offset: 0.0, decls: frame.clone() }, AnimFrame { offset: 1.0, decls: move frame }], progress: 0.5 }])
+    let st = e.style_all(mut d)
+    d.log_mutations = true
+    e.stop_ns = 1
+    d.set_attr(d.at(d.root).first,d.atoms.intern("lang"),"de")
+    e.restyle(mut d,mut st)
+    assert st.unfinished
+    e.stop_ns = 0
+    e.restyle_nodes(mut d,mut st,[last])
+    d.note_state(d.at(d.root).first)
+    e.restyle(mut d,mut st)
+    assert !st.unfinished && computed_text(st,last,.None,"color") == "rgb(255, 0, 0)"
+    assert first_difference(d,st,e.style_all(mut d)) == ""
+}
