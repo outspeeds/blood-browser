@@ -104,10 +104,10 @@ fn Easel.update(mut v: Easel, mut p: web.Page, mut hand: Hand, r: Request, ran: 
     if !v.ready && p.host.view.phase is .Loading && too_early(now, v.opened_ns, v.worked_ns) { return Scene {} }
     if r.op == REDRAW { v.board.forget(); v.prints.clear() }
     let waits = lets_go(r)
-    if r.op == HOVER || waits { v.next_ns = std.num.min(v.next_ns, now + 2 * SHORTEST_GAP) }
+    if r.op is HOVER | DRAG || waits { v.next_ns = std.num.min(v.next_ns, now + 2 * SHORTEST_GAP) }
     let blinks = hand.blinks()
     if ran || r.op != IDLE || blinks || v.behind && now >= v.look_ns { v.dirty = true }
-    let asked = !v.ready || !(r.op is IDLE | HOVER | SCROLL_TO || waits)
+    let asked = !v.ready || !(r.op is IDLE | HOVER | SCROLL_TO | DRAG || waits)
     let due = asked || !waits && (blinks || now >= v.next_ns)
     let moved = (p.host.view.scroll.y * r.scale).round().to_i32() != v.y
     let changed = false
