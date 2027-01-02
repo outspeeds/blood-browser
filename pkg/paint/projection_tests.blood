@@ -67,3 +67,27 @@ test "preserved descendants use parent perspective and depth order rather than D
     assert pixel(bm,15,50) == rgb(255,0,0)
     assert pixel(bm,3,50) == base.WHITE
 }
+
+test "positioned boxes deep in a preserve-3d element slide along with it" {
+    for slide in ["translate3d(40px,0,0)", "translateX(40px) translateZ(0)", "translateX(40px)"] {
+        let d = dom.Document.new()
+        let h = d.create_element("html")
+        d.append(d.root,h)
+        let menu = d.create_element("div")
+        d.append(h,menu)
+        let list = d.create_element("div")
+        d.append(menu,list)
+        let item = d.create_element("div")
+        d.append(list,item)
+        d.set_attr(menu,base.atom.STYLE,"position:absolute;left:0;top:0;width:50px;height:60px;z-index:2;background:blue;transform-style:preserve-3d;backface-visibility:hidden;transform:$slide")
+        d.set_attr(list,base.atom.STYLE,"position:absolute;inset:0;overflow:auto")
+        d.set_attr(item,base.atom.STYLE,"position:relative;top:10px;left:10px;width:20px;height:20px;background:red")
+        let e = css.Engine.new(css.Media {})
+        let st = e.style_all(mut d)
+        let db = fonts.FontDb.new()
+        let t = layout.run(d,st,mut db,Map.new(),layout.Options { viewport:base.Size { w:100.0,h:100.0 } })
+        let bm = render(t,d,st,mut db,Images.new(),Options { clip:rect(0.0,0.0,100.0,100.0) })
+        assert pixel(bm,60,20) == rgb(255,0,0) && pixel(bm,45,20) == rgb(0,0,255) && pixel(bm,80,50) == rgb(0,0,255)
+        assert pixel(bm,20,20) == base.WHITE
+    }
+}

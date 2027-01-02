@@ -365,7 +365,7 @@ priv fn unpack_db(mut rt: js.Runtime, name: str, body: str, chain: u64, revision
 }
 
 priv fn db_origin(h: Host) -> str {
-    if !h.tools.on || h.view.opaque_origin { return "null" }
+    if !h.tools.on && !keeps_data(h) || h.view.opaque_origin { return "null" }
     h.storage_origin(h.at)
 }
 
@@ -445,6 +445,11 @@ priv fn restore_databases(mut rt: js.Runtime) {
 }
 
 priv fn publish_database(mut rt: js.Runtime, db: u32, deleted: bool) {
+    if !deleted && keeps_data(rt.host) { let name = rt.host.slots.idb_database.at[db].name.clone(); data_later(mut rt.host, name); return }
+    publish_now(mut rt, db, deleted)
+}
+
+priv fn publish_now(mut rt: js.Runtime, db: u32, deleted: bool) {
     rt.host.tools.database_revision += 1
     let origin = db_origin(rt.host)
     if origin == "null" { return }

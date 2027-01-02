@@ -715,7 +715,8 @@ priv fn stringify_rows_with_buf(mut rt: Runtime, list: u32, n: u64, shape: u32, 
     let bp: u64 = 1
     let lim = bcap - 176
     for i in 0..n {
-        if i != 0 && i & 255 == 0 { rt.poll() catch { e => { rt.latin.truncate(start); fail e } } }
+        // The error's text lies behind what was written so far, so that can't be cut off here.
+        if i != 0 && i & 255 == 0 { rt.poll()? }
         let x = rt.heap[list.to_u64() + 1 + i]
         if x >> 48 != TAG_OBJECT { rt.latin.truncate(start); return EMPTY }
         let o = x.to_u32()

@@ -637,7 +637,7 @@ priv fn collect(e: Engine, d: dom.Document, n: base.NodeId, refs: [Ref], tree: b
         let candidate = refs[i]
         if candidate.direct {
             let sh = e.sheets[candidate.hit.r.sheet]
-            if candidate.hit.r.origin == 0 || sh.tree == tree || (sh.tree.is_none() && tree == d.root) { hits.push(candidate.hit) }
+            if candidate.hit.r.origin < 2 || sh.tree == tree || (sh.tree.is_none() && tree == d.root) { hits.push(candidate.hit) }
             continue
         }
         if !candidate.projected && ((candidate.root_only && !root) || (candidate.host && !host) || candidate.state & flags != candidate.state) { continue }
@@ -650,7 +650,8 @@ priv fn collect(e: Engine, d: dom.Document, n: base.NodeId, refs: [Ref], tree: b
         let sheet = e.sheets[r.sheet]
         let origin = if sheet.tree.is_some() { sheet.tree } else { d.root }
         let encapsulation:u8 = LOCAL_TREE
-        if !candidate.projected && r.origin != 0 {
+        // Only the page's own sheets belong to one tree. The browser's and the user's count in all of them.
+        if !candidate.projected && r.origin > 1 {
             if origin != tree {
                 if d.at(n).shadow != origin { continue }
                 if !host_test(sel.parts[sel.parts.len()-1]) && (rule.scopes.is_empty() || !sel.anchored) { continue }

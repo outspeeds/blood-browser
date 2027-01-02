@@ -105,10 +105,12 @@ priv fn perform_input(mut rt: js.Runtime, move a: InputAction) -> bool {
 priv fn send_input(mut p: Page, move a: InputAction) fails { LoadError } {
     p.host.deadline = std.num.min(p.action_deadline, deadline_in(input_time(p)))
     if p.host.deadline <= now() { fail late("input") }
+    // The limit is for pages that keep leaving by themselves, not for a person following links.
+    if p.host.o.live && !(a.kind is .Move | .Wheel) { p.hops = 0 }
     if !dispatch(mut p, .Input(move a)) {
         fail LoadError { kind: .Unsupported, message: "Input could not be delivered" }
     }
-    if pending_navigation(mut p) {
+    if pending_navigation(mut p) && !p.host.o.live {
         while p.host.view.phase is .Requested {
             let until = p.host.deadline
             if !p.pump(until) { fail late("navigation") }

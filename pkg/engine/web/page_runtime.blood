@@ -190,7 +190,9 @@ priv fn execute_task(mut rt: js.Runtime, fresh: bool) -> bool {
         return true
     }
     let over = rt.terminated && !rt.out_of_memory && budget != 0 && now() >= budget && (budget == cutoff || !evaluation)
-    if over && (living || rt.host.tools.on && now() < rt.host.deadline) {
+    // What a person did has a limit of its own. The page's next tasks must not run into it.
+    if over && rt.host.o.live && now() >= rt.host.deadline { rt.host.deadline = deadline_in(1000) }
+    if over && (living || (rt.host.tools.on || rt.host.o.live) && now() < rt.host.deadline) {
         // Nobody waits for this page to be finished: a client or a person goes on using it. Only the work that took
         // too long is over, like after any other error.
         if micro { rt.jobs.clear(); rt.next_job = 0 }

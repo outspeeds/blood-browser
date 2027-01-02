@@ -1,0 +1,89 @@
+/// The small picture of a site for its tab.
+namespace web
+
+pub const ICON_SIZE: u32 = 32
+
+/// The address of the page's icon: the smallest picture that is large enough, or the usual place.
+pub fn Host.icon_address(mut h: Host) -> str {
+    let best = ""
+    let best_rank: i64 = -1
+    let n = h.doc.root
+    while n.is_some() {
+        if h.doc.is_element(n, base.atom.LINK) && has_word(lower(attr_or_empty(h.doc, n, base.atom.REL)), "icon") {
+            let href = base.own(attr_or_empty(h.doc, n, base.atom.HREF))
+            let kind = lower(ha(h.doc, n, "type"))
+            // Drawings can't be decoded here.
+            let drawn = kind.contains("svg") || href.ends_with(".svg") || href.starts_with("data:image/svg")
+            if !href.is_empty() && !drawn && h.resolve(href) is .Some(url) {
+                let sizes = lower(ha(h.doc, n, "sizes"))
+                let side = (std.num.parse_u64(sizes[..sizes.find("x") ?? 0]) ?? 0).to_i64()
+                let rank = if side >= 32 { 10_000 - std.num.min(side, 9000) } else { side }
+                if rank > best_rank { best_rank = rank; best = url.clone() }
+            }
+        }
+        // They belong in the head.
+        if h.doc.is_element(n, base.atom.BODY) { break }
+        n = h.doc.next_in(n, h.doc.root)
+    }
+    if !best.is_empty() { return best }
+    if h.doc.url.starts_with("http") { h.resolve("/favicon.ico") ?? "" } else { "" }
+}
+
+/// Get it like a file, but as a picture, which may come from the cache.
+pub fn Host.get_icon(mut h: Host, url: str) -> u32 {
+    let id = h.io.fresh_id()
+    h.tools.frame_names.insert(id.raw.to_u32(), "icon")
+    h.io.send(.Start { id, req: net.Request { url: base.own(url), dest: .Image, stream: true, priority: .Low, referrer: h.doc.url.clone(), referer_policy: h.view.referer_policy.clone() } })
+    id.raw.to_u32()
+}
+
+/// A picture file as `ICON_SIZE` squared pixels, red first, not premultiplied.
+pub fn icon_pixels(move file: Vec<u8>) -> Option<Vec<u8>> {
+    let map = match paint.probe(move file) { .Pixels(b) => b.clone(), .Encoded(e) => e.decode(ICON_SIZE.to_f32(), ICON_SIZE.to_f32())?, _ => return .None }
+    if map.w == 0 || map.h == 0 || map.px.len() < map.w.to_u64() * map.h.to_u64() * 4 { return .None }
+    let out: Vec<u8> = Vec.with_capacity(ICON_SIZE.to_u64() * ICON_SIZE.to_u64() * 4)
+    let side = std.num.max(map.w, map.h)
+    let left = (side - map.w) / 2
+    let top = (side - map.h) / 2
+    for y in 0..ICON_SIZE {
+        for x in 0..ICON_SIZE {
+            // The mean of what this pixel covers, or the nearest one when the picture is smaller.
+            let x0 = x * side / ICON_SIZE
+            let y0 = y * side / ICON_SIZE
+            let x1 = std.num.max((x + 1) * side / ICON_SIZE, x0 + 1)
+            let y1 = std.num.max((y + 1) * side / ICON_SIZE, y0 + 1)
+            let sum: Vec<u32> = [0, 0, 0, 0]
+            for v in y0..y1 {
+                if v < top || v >= top + map.h { continue }
+                for u in x0..x1 {
+                    if u < left || u >= left + map.w { continue }
+                    let at = ((v - top).to_u64() * map.w.to_u64() + (u - left).to_u64()) * 4
+                    for c in 0..4u64 { sum[c] += map.px[at + c].to_u32() }
+                }
+            }
+            let n = (x1 - x0) * (y1 - y0)
+            for c in 0..3u64 { out.push(if sum[3] == 0 { 0 } else { std.num.min((sum[c].to_u64() * 255 + sum[3].to_u64() / 2) / sum[3].to_u64(), 255).to_u8() }) }
+            out.push((sum[3] / n).to_u8())
+        }
+    }
+    .Some(move out)
+}
+
+test "an icon is square, and its colours are whole again" {
+    // A bitmap of 2 by 1: red and blue, as paint keeps it.
+    let b = image.png_encode(image.Image { w: 2, h: 1, pixels: [255, 0, 0, 255, 0, 0, 255, 255] })?
+    let .Some(px) = icon_pixels(b.clone()) else { assert false; return }
+    assert px.len() == 4096
+    let mid = (4 * 32 + 4) * 4u64
+    assert px[(20 * 32 + 4) * 4 + 3] == 0 && px[mid] == 255 && px[mid + 2] == 0 && px[mid + 3] == 255 && px[mid + 24 * 4 + 2] == 255
+    assert icon_pixels([1, 2, 3]).is_none()
+}
+
+test "the icon to take is the smallest that is large enough" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    let _ = p.set_content("<p>x", "https://a.test/b/c")
+    assert p.host.icon_address() == "https://a.test/favicon.ico"
+    let _ = p.set_content("<link rel='shortcut icon' href=s.ico><link rel=icon sizes=180x180 href=/l.png><link rel=icon sizes=48x48 href=m.png><link rel=icon type=image/svg+xml href=v.svg>", "https://a.test/b/c")
+    assert p.host.icon_address() == "https://a.test/b/m.png"
+}

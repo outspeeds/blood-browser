@@ -304,8 +304,9 @@ priv fn answer(line:str, v:str, html:bool) -> bool {
 /// Whether some selector gets another answer about this attribute than before it changed. `[class*=dark]` is nothing
 /// to an element that got the class `open`.
 priv fn answers_differ(e:Engine, d:dom.Document, n:base.NodeId, name:base.Atom, old:Option<str>) -> bool {
-    let .Some(asked) = e.asked.get_view(hash_lower(d.atoms.text(name))) else { return false }
-    if asked == ANY_VALUE { return true }
+    let .Some(all) = e.asked.get_view(hash_lower(d.atoms.text(name))) else { return false }
+    if all == ANY_VALUE { return true }
+    let asked = base.own(all)
     let html = d.at(n).ns is .Html
     for a in asked.split("\n") {
         if a.len() < 3 { continue }

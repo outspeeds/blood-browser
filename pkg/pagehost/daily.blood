@@ -1,0 +1,422 @@
+/// What a page tells the window besides its picture. A note takes the place of an answer's error: a byte 1,
+/// its name, a line feed and a JSON object. An answer has one at most, and its flag `more` asks for the next.
+///
+/// `can {"ops"}` answers `CAN`. `open {"url","front"}` is a page for a new tab, and `blocked {"url"}` one that
+/// a script wanted to open by itself. `need {"url"}` is a site whose cookies the page waits for, and `keep`
+/// what it changed: both for the keeper. `offer {"url","name"}` is a file that the window may get with `FETCH`.
+/// `icon {"w","h","rgba"}` comes when the tab's icon is another one: base64 of pixels that aren't premultiplied,
+/// or a width of 0 when there is none.
+namespace pagehost
+
+/// Which requests besides the first ones does this engine know?
+pub const CAN: u32 = 50
+/// Their numbers. Whoever adds one adds it here.
+pub const OPS: str = "50 51 55 56 90 91 92"
+/// Find the text in the page, or stop when there is none: the amount is 0 to start, 1 for the next match and
+/// -1 for the one before. The note `found` {"at","of"} counts from 1.
+pub const FIND: u32 = 51
+/// Get a file: the window's name for it, a line feed and its address. It comes as notes `piece` {"id","data"}
+/// with base64 of at most 512 KB, in order, and `fetch` {"id","got","size","state","why"}, whose state is
+/// running, done, failed or stopped. The last one comes after the last piece.
+pub const FETCH: u32 = 55
+/// Stop loading, or getting the file with this name.
+pub const STOP: u32 = 56
+/// What the keeper (keep.blood) has of a site, as JSON.
+pub const KEEP: u32 = 92
+
+/// A page can't fill the window with tabs faster than this, per request.
+const MOST_NOTES: u64 = 64
+
+pub struct Daily {
+    notes: Vec<str> = []
+    /// The site that the page waits for, and since when.
+    site: str = ""
+    since_ns: u64 = 0
+    /// When to look for changes again, and how often before resting.
+    look_ns: u64 = 0
+    looks: u32 = 0
+    /// What was found last, and which of it is shown.
+    at: u64 = 0
+    saves: Vec<Save> = []
+    picks: Vec<Picking> = []
+    /// The next picker's number. The questions of ask.blood have the odd ones.
+    serial: u32 = 2
+    /// Files that a page made itself, by address: it may take them back before the window asks.
+    made: Vec<(str, Vec<u8>)> = []
+    /// The icon's address, its request, and what came of it.
+    icon: str = ""
+    icon_key: u32 = 0
+    icon_file: Vec<u8> = []
+    data_ns: u64 = 0
+    icon_due: bool = false
+    icon_ns: u64 = 0
+    /// The person opened an address, and how many pages this tab had.
+    opening: bool = false
+    pages: u32 = 0
+}
+
+/// A file on its way to the window.
+pub struct Save {
+    id: str
+    key: u32
+    got: u64 = 0
+    size: Option<u64> = .None
+    /// What the window doesn't have yet, from `at` on.
+    parts: Vec<Vec<u8>> = []
+    at: u64 = 0
+    ready: u64 = 0
+    /// How it ended: done, failed or stopped.
+    state: str = ""
+    why: str = ""
+    told_ns: u64 = 0
+}
+
+/// A file picker that waits for its files.
+pub struct Picking { id: u32, doc: u32, node: base.NodeId, files: Vec<web.Upload> = [], unfinished: bool = false }
+
+@derive(std.Json)
+priv struct FilePart { id: u32, name: str, data: str, last: bool }
+
+/// A file's content for the picker, in order: {"id","name","data","last"}, base64 of at most 512 KB each.
+/// `ANSWER` ends the picker.
+pub const FILE: u32 = 91
+
+const PIECE: u64 = 524_288
+const LARGEST_ICON: u64 = 2_000_000
+
+/// Ask for the icon once the page has what it needs itself.
+fn Daily.seek_icon(mut d: Daily, mut p: web.Page) {
+    if !(p.host.view.phase is .Complete) { return }
+    let url = p.host.icon_address()
+    if url == d.icon { return }
+    d.icon = url.clone()
+    if d.icon_key != 0 { p.host.stop_saving(d.icon_key) }
+    d.icon_file = []
+    d.icon_key = if url.is_empty() { 0 } else { p.host.get_icon(url) }
+    if url.is_empty() { d.say("icon", "{\"w\":0,\"h\":0,\"rgba\":\"\"}") }
+}
+
+fn Daily.take_icon(mut d: Daily, mut p: web.Page, news: web.SavedNews) {
+    match news {
+        .Head { .. } => {}
+        .Piece(data) => {
+            if d.icon_file.len() + data.len() > LARGEST_ICON { p.host.stop_saving(d.icon_key); d.icon_key = 0; return }
+            d.icon_file.push_bytes(data)
+        }
+        .End(_) => {
+            d.icon_key = 0
+            let size = web.ICON_SIZE
+            match web.icon_pixels(std.mem.take(mut d.icon_file)) {
+                .Some(px) => d.say("icon", "{\"w\":$size,\"h\":$size,\"rgba\":\"${std.enc.base64_str(px.view_of(), .Standard)}\"}")
+                .None => d.say("icon", "{\"w\":0,\"h\":0,\"rgba\":\"\"}")
+            }
+        }
+    }
+}
+
+const LOOK_NS: u64 = 400_000_000
+const PATIENCE_NS: u64 = 1_500_000_000
+/// Between two times of packing databases.
+const DATA_NS: u64 = 2_000_000_000
+
+pub fn Daily.start(mut p: web.Page) -> Daily {
+    p.host.tools.held()
+    Daily {}
+}
+
+/// Queue a note whose content is the JSON object `body`.
+pub fn Daily.say(mut d: Daily, name: str, body: str) {
+    if d.notes.len() < MOST_NOTES { d.notes.push(note_of(name, body)) }
+}
+
+pub fn note_of(name: str, body: str) -> str { "\u{1}$name\n$body" }
+
+pub fn Daily.next(mut d: Daily) -> Option<str> {
+    if !d.notes.is_empty() { return (try d.notes.remove(0)).ok() }
+    let now = std.perf.now_ns()
+    for i in 0..d.saves.len() {
+        if d.saves[i].full(now) { return .Some(d.saves[i].piece(now)) }
+        if d.saves[i].state.is_empty() { continue }
+        let end = d.saves[i].report()
+        let _ = try d.saves.remove(i)
+        return .Some(end)
+    }
+    .None
+}
+
+/// There is more to tell at once.
+pub fn Daily.hurries(d: Daily) -> bool { !d.notes.is_empty() || d.saves.any({ s => s.ready >= PIECE || !s.state.is_empty() }) }
+
+/// Whether a piece is worth sending.
+fn Save.full(s: Save, now: u64) -> bool { s.ready >= PIECE || s.ready > 0 && (!s.state.is_empty() || now > s.told_ns + 200_000_000) }
+
+fn Save.piece(mut s: Save, now: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(std.num.min(s.ready, PIECE))
+    while s.at < s.parts.len() && out.len() + s.parts[s.at].len() <= PIECE {
+        out.push_bytes(s.parts[s.at])
+        s.parts[s.at] = []
+        s.at += 1
+    }
+    if s.at == s.parts.len() { s.parts = []; s.at = 0 }
+    s.ready -= out.len()
+    s.told_ns = now
+    note_of("piece", "{\"id\":${std.json.encode<str>(s.id)},\"data\":\"${std.enc.base64_str(out.view_of(), .Standard)}\"}")
+}
+
+fn Save.report(s: Save) -> str {
+    let size = if s.size is .Some(n) { "$n" } else { "null" }
+    let state = if s.state.is_empty() { "running" } else { s.state.clone() }
+    note_of("fetch", "{\"id\":${std.json.encode<str>(s.id)},\"got\":${s.got},\"size\":$size,\"state\":\"$state\",\"why\":${std.json.encode<str>(s.why)}}")
+}
+
+/// Cut what came into parts that fit in a piece.
+fn Save.take(mut s: Save, data: [u8]) {
+    let from: u64 = 0
+    while from < data.len() {
+        let to = std.num.min(from + PIECE, data.len())
+        s.parts.push(data[from..to].to_vec())
+        from = to
+    }
+    s.got += data.len()
+    s.ready += data.len()
+}
+
+fn Daily.fetch(mut d: Daily, mut p: web.Page, text: str) {
+    let lines = text.split("\n")
+    if lines.len() < 2 || lines[1].is_empty() { return }
+    let url = lines[1].trim()
+    let key: u32 = 0
+    if d.made.find_index({ m => m.0 == url }) is .Some(i) {
+        key = p.host.io.fresh_id().raw.to_u32()
+        p.host.hand_over(key, d.made[i].1)
+        let _ = try d.made.remove(i)
+    } else { key = p.host.save(url) }
+    d.saves.push(Save { id: net.own(lines[0]), key })
+}
+
+fn Daily.stop(mut d: Daily, mut p: web.Page, id: str) {
+    for s in mut d.saves {
+        if s.id != id || !s.state.is_empty() { continue }
+        p.host.stop_saving(s.key)
+        s.parts = []
+        s.at = 0
+        s.ready = 0
+        s.state = "stopped"
+    }
+}
+
+/// The page waits for the network and has nothing else to do that can't wait as well.
+fn Daily.waits(d: Daily, p: web.Page) -> bool {
+    (p.host.view.phase is .Requested || p.host.going().is_some()) && p.host.awaits_site().is_none()
+}
+
+/// Whether another page took the place of the last one since this was asked.
+fn Daily.arrived(mut d: Daily, p: web.Page) -> bool {
+    if p.host.going().is_none() { d.opening = false }
+    if p.host.tools.windows == d.pages { return false }
+    d.pages = p.host.tools.windows
+    true
+}
+
+/// What the address bar shows: where the person is going already, but not where a link would lead.
+fn Daily.address(d: Daily, p: web.Page) -> str {
+    if d.opening && p.host.going() is .Some(to) { return to.1.clone() }
+    p.host.doc.url.clone()
+}
+
+/// Collect what the page wants of the window.
+fn Daily.listen(mut d: Daily, mut p: web.Page, ran: bool) {
+    d.look_after(mut p, ran)
+    for e in std.mem.take(mut p.host.tools.events) {
+        if e is .Chooser { doc, node, many } {
+            let accept = p.host.accepts(doc, node)
+            d.say("ask", "{\"id\":${d.serial},\"kind\":\"file\",\"text\":\"\",\"value\":\"\",\"from\":\"\",\"accept\":${std.json.encode<str>(accept)},\"many\":$many}")
+            d.picks.push(Picking { id: d.serial, doc, node })
+            d.serial += 2
+        }
+    }
+    if ran { d.icon_due = true }
+    if d.icon_due && std.perf.now_ns() > d.icon_ns {
+        d.icon_due = false
+        d.icon_ns = std.perf.now_ns() + LOOK_NS
+        d.seek_icon(mut p)
+    }
+    for news in p.host.take_saved() {
+        if d.icon_key != 0 && news.0 == d.icon_key { d.take_icon(mut p, news.1); continue }
+        let i = d.saves.find_index({ s => s.key == news.0 && s.state.is_empty() }) ?? continue
+        match news.1 {
+            .Head { size } => { d.saves[i].size = size; let first = d.saves[i].report(); d.notes.push(move first) }
+            .Piece(data) => d.saves[i].take(data)
+            .End(why) => { d.saves[i].state = if why.is_empty() { "done" } else { "failed" }; d.saves[i].why = why.clone() }
+        }
+    }
+    if !p.host.tools.downloads.is_empty() {
+        for x in std.mem.take(mut p.host.tools.downloads) {
+            if x.2 is .Some(all) { if d.made.len() >= 8 { let _ = try d.made.remove(0) }; d.made.push((x.0.clone(), all.clone())) }
+            let name = if x.1.is_empty() { web.file_name(net.Head { url: "", status: 200, status_text: "", protocol: "", redirected: false, headers: [] }, x.0) } else { web.tidy_name(x.1) }
+            d.say("offer", "{\"url\":${std.json.encode<str>(x.0)},\"name\":${std.json.encode<str>(name)}}")
+        }
+    }
+    if p.host.tools.popups.is_empty() { return }
+    for x in std.mem.take(mut p.host.tools.popups) {
+        let url = std.json.encode<str>(x.url)
+        if x.window == web.NO_SLOT { d.say("blocked", "{\"url\":$url}") }
+        // With a key held, or the middle button, the tab stays behind.
+        else { d.say("open", "{\"url\":$url,\"front\":${!x.alone}}") }
+    }
+}
+
+/// Ask for what is kept of the page's next site, and hand over what the page changed.
+priv fn Daily.look_after(mut d: Daily, mut p: web.Page, ran: bool) {
+    if !p.host.tools.keeps() { return }
+    let now = std.perf.now_ns()
+    if p.host.awaits_site() is .Some(url) {
+        let site = web.kept_site(url)
+        if site != d.site {
+            d.say("need", "{\"url\":${std.json.encode<str>(url)}}")
+            d.site = move site
+            d.since_ns = now
+        } else if now > d.since_ns + PATIENCE_NS { p.host.stop_waiting(); d.site = "" }
+    } else { d.site = "" }
+    // The last answers of the network come after the page has gone quiet.
+    if ran { d.looks = 3 }
+    if d.looks == 0 || now < d.look_ns { return }
+    d.looks -= 1
+    d.look_ns = now + LOOK_NS
+    if now > d.data_ns { d.data_ns = now + DATA_NS; p.pack_data() }
+    if p.host.take_changes() is .Some(k) { d.say("keep", std.json.encode(k)) }
+    p.host.ask_cookies()
+}
+
+/// The requests that are for this file.
+fn Daily.obey(mut d: Daily, mut p: web.Page, r: Request, line: Line) {
+    while move line.later.try_recv() is .Ok(x) { d.do_one(mut p, x) }
+    d.do_one(mut p, r)
+}
+
+priv fn Daily.do_one(mut d: Daily, mut p: web.Page, r: Request) {
+    match r.op {
+        CAN => d.say("can", "{\"ops\":\"$OPS\"}")
+        FIND => d.find(mut p, r.text, r.amount)
+        FETCH => d.fetch(mut p, r.text)
+        STOP => if r.text.is_empty() { p.stop() } else { d.stop(mut p, r.text) }
+        KEEP => if (try std.json.decode<web.Kept>(r.text)) is .Ok(k) { p.host.take_kept(k) }
+        FILE => {
+            let x = std.json.decode<FilePart>(r.text) ?? return
+            let i = d.picks.find_index({ k => k.id == x.id }) ?? return
+            let data = std.enc.base64_decode_vec(x.data, .Standard) ?? return
+            let n = d.picks[i].files.len()
+            if n > 0 && d.picks[i].unfinished { d.picks[i].files[n - 1].data.push_bytes(data) }
+            else { d.picks[i].files.push(web.Upload { name: net.own(x.name), mime: kind_of(x.name), data: move data }) }
+            d.picks[i].unfinished = !x.last
+        }
+        ANSWER => if (try std.json.decode<Answered>(r.text)) is .Ok(a) { d.picked(mut p, a) }
+        _ => ()
+    }
+}
+
+/// The person chose files, or none.
+fn Daily.picked(mut d: Daily, mut p: web.Page, a: Answered) {
+    let i = d.picks.find_index({ k => k.id == a.id }) ?? return
+    let .Ok(k) = try d.picks.remove(i) else { return }
+    if k.doc >= p.host.documents() { return }
+    if p.open_heap(k.doc) is .Some(heap) {
+        if a.yes && !k.files.is_empty() { let _ = web.user_files(mut p.runtimes[heap.ix], k.node, k.files.clone()) } else { web.user_cancel(mut p.runtimes[heap.ix], k.node) }
+        p.close_heap(heap)
+    }
+}
+
+/// Show a match and mark all of them. The page can have changed, so it is searched again each time.
+fn Daily.find(mut d: Daily, mut p: web.Page, text: str, step: i32) {
+    let all = p.find_text(text)
+    let of = all.len()
+    if of == 0 {
+        d.at = 0
+        p.mark_found([], 0)
+        d.say("found", "{\"at\":0,\"of\":0}")
+        return
+    }
+    if step == 0 {
+        // The first one from here on, as the eye goes.
+        d.at = all.find_index({ m => p.found_at(m) is .Some(r) && r.y >= 0.0 }) ?? 0
+    } else if step > 0 { d.at = if d.at + 1 < of { d.at + 1 } else { 0 } } else { d.at = if d.at > 0 && d.at <= of { d.at - 1 } else { of - 1 } }
+    p.mark_found(all, d.at)
+    p.show_found(all[d.at])
+    d.say("found", "{\"at\":${d.at + 1},\"of\":$of}")
+}
+
+priv fn heard(mut p: web.Page, mut d: Daily) -> str {
+    d.listen(mut p, true)
+    let out = std.mem.take(mut d.notes)
+    std.text.join(out, " ").replace("\u{1}", "").replace("\n", " ")
+}
+
+test "links and scripts open tabs after a click, and only then" {
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { width: 400.0, height: 300.0, scripts: true, visuals: false })
+    defer p.close()
+    let d = Daily.start(mut p)
+    let _ = p.set_content("""
+        <a id=l target=_blank href='/two?a=1&b=2'>two</a><button id=b onclick="w = window.open('/three', '', 'noopener')">three</button>
+        <button id=c onclick="w = window.open(''); w.location = '/four'; w.location = '/five'">four</button>
+        <button id=e onclick="w = window.open('/six'); again = window.open('/seven')">six</button>
+        <form target=_blank action='/find'><input name=q value=x><button id=f>go</button></form><script>var w = window.open('/ad'), again</script>
+        """, "https://a.test/one")
+    let _ = p.evaluate("l.click()")?
+    assert heard(mut p, mut d) == "blocked {\"url\":\"https://a.test/ad\"} blocked {\"url\":\"https://a.test/two?a=1&b=2\"}"
+    assert p.evaluate("w === null")? == "true"
+    p.user_gesture()
+    p.click("#l")?
+    assert heard(mut p, mut d) == "open {\"url\":\"https://a.test/two?a=1&b=2\",\"front\":true}"
+    p.user_gesture()
+    p.click("#b")?
+    assert heard(mut p, mut d) == "open {\"url\":\"https://a.test/three\",\"front\":true}"
+    p.user_gesture()
+    p.click("#c")?
+    let _ = p.evaluate("1")?
+    assert heard(mut p, mut d) == "open {\"url\":\"https://a.test/four\",\"front\":true} blocked {\"url\":\"https://a.test/five\"}"
+    p.user_gesture()
+    p.click("#e")?
+    assert p.evaluate("typeof w + (again === null)")? == "\"objecttrue\""
+    assert heard(mut p, mut d) == "open {\"url\":\"https://a.test/six\",\"front\":true} blocked {\"url\":\"https://a.test/seven\"}"
+    p.user_gesture()
+    p.click("#f")?
+    assert heard(mut p, mut d) == "open {\"url\":\"https://a.test/find?q=x\",\"front\":true}"
+    assert p.host.doc.url == "https://a.test/one"
+}
+
+test "notes wait for their turn" {
+    let d = Daily {}
+    d.say("can", "{}")
+    d.say("open", "{}")
+    assert d.next() == .Some("\u{1}can\n{}") && d.notes.len() == 1
+    let _ = d.next()
+    assert d.next().is_none()
+}
+
+test "find counts, steps and goes around" {
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { width: 400.0, height: 300.0, scripts: true, visuals: false })
+    defer p.close()
+    let d = Daily {}
+    let _ = p.set_content("<p>One <b>f</b>ish, two  FISH<p>fi<p>sh<p style='display:none'>fish<p style='visibility:hidden'>fish<div style='height:2000px'></div><p>red fish", "https://a.test/")
+    let steps: Vec<(str, i32)> = [("fish", 0), ("fish", 1), ("fish", 1), ("fish", 1), ("fish", -1), ("two fish", 0), ("cat", 0), ("", 0)]
+    let said: Vec<str> = []
+    for s in steps { d.find(mut p, s.0, s.1); said.push(d.next() ?? "") }
+    assert std.text.join(said, "").replace("\u{1}found\n", "").replace("\"", "") == "{at:1,of:3}{at:2,of:3}{at:3,of:3}{at:1,of:3}{at:3,of:3}{at:1,of:1}{at:0,of:0}{at:0,of:0}"
+    d.find(mut p, "red", 0)
+    assert p.host.view.scroll.y > 1500.0
+    d.find(mut p, "ONE", 0)
+    assert p.host.view.scroll.y < 100.0
+}
+
+test "a mark shows behind the text" {
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { width: 200.0, height: 60.0, scripts: true, visuals: true })
+    defer p.close()
+    let d = Daily {}
+    let _ = p.set_content("<body style='margin:0'><p style='margin:0;font-size:30px'>mmmm", "https://a.test/")
+    let plain = p.screenshot(web.ShotOptions {})?
+    d.find(mut p, "mm", 0)
+    let marked = p.screenshot(web.ShotOptions {})?
+    d.find(mut p, "", 0)
+    let after = p.screenshot(web.ShotOptions {})?
+    assert marked.px != plain.px && after.px == plain.px
+}

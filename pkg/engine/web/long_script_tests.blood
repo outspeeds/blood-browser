@@ -1,10 +1,11 @@
 namespace web
 
-/// What `script` and the page around it wrote to `L`, with a client connected and a tenth of a second for each task.
-priv fn long_script(script: str) -> str fails { std.sys.IoError, ScriptError } {
-    let p = Page.open(net.Handle.offline()?, PageOptions { visuals: false, scripts: true, settle_ms: 100 })
+/// What `script` and the page around it wrote to `L`, with a client connected
+/// or a person using it, and a tenth of a second for each task.
+priv fn long_script(script: str, live: bool = false) -> str fails { std.sys.IoError, ScriptError } {
+    let p = Page.open(net.Handle.offline()?, PageOptions { visuals: false, scripts: true, settle_ms: 100, live })
     defer p.close()
-    p.host.tools.on = true
+    p.host.tools.on = !live
     let _ = p.set_content("<script>var L=[];onerror=m=>{L.push(m.split(' ').pop())};setTimeout(()=>L.push('timer'),1)</script>$script<script>L.push('next')</script>", "https://long.test/")
     let _ = p.evaluate("new Promise(r=>setTimeout(r,60))")?
     p.evaluate("L.join()")?
@@ -14,6 +15,11 @@ test "a script that takes too long ends, and the page goes on for a connected cl
     assert long_script("<script>Promise.resolve().then(()=>L.push('job'));while(true){}</script>")? == "\"out,job,next,timer\""
     assert long_script("<script>const f=()=>Promise.resolve().then(f);f()</script>")? == "\"out,next,timer\""
     assert long_script("<script>setTimeout(()=>{while(true){}},20);setTimeout(()=>L.push('later'),30)</script>")? == "\"next,timer,out,later\""
+}
+
+test "a script that takes too long doesn't end the others of a page somebody uses" {
+    assert long_script("<script>Promise.resolve().then(()=>L.push('job'));while(true){}</script>", true)? == "\"out,job,next,timer\""
+    assert long_script("<script>setTimeout(()=>{while(true){}},20);setTimeout(()=>L.push('later'),30)</script>", true)? == "\"next,timer,out,later\""
 }
 
 
@@ -37,4 +43,43 @@ test "long-script recovery keeps its one-second deadline through same-origin err
     let took = now().saturating_sub(start)
     assert took < 1_300_000_000
     assert p.evaluate("log.join()")? == "\"error,timer\""
+}
+
+test "a listener that never ends costs somebody's page only that event" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { visuals: false, scripts: true, live: true })
+    defer p.close()
+    let _ = p.set_content("<body style='height:500px'><script>var n=0;onmousemove=()=>{while(true){}};setInterval(()=>n++,5)</script>", "https://long.test/")
+    for i in 0..2 {
+        p.action_deadline = deadline_in(100)
+        p.hover_at(50.0 + i.to_f32(), 50.0)?
+        p.action_deadline = std.u64.MAX
+        let end = now() + 100_000_000
+        while now() < end { let _ = p.pump(end) }
+        p.host.deadline = deadline_in(30_000)
+        assert p.evaluate("(()=>{let m=n;n=0;return m>1})()")? == "true" && !p.host.unsettled
+    }
+}
+
+test "a page that never ends its answer to a new window size can still be used" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { visuals: false, scripts: true, live: true, settle_ms: 100 })
+    defer p.close()
+    let _ = p.set_content("<script>var n=0;onresize=()=>{n++;while(true){}}</script>", "https://long.test/")
+    for _i in 0..2 {
+        if p.open_heap(p.top) is .Some(h) { user_resized(mut p.runtimes[h.ix]); p.close_heap(h) }
+    }
+    p.host.deadline = deadline_in(30_000)
+    assert p.evaluate("n")? == "2"
+}
+
+test "what a person does is answered to the end on a page that never settles" {
+    // The options of `pagehost.person`.
+    let p = Page.open(net.Handle.offline()?, PageOptions { visuals: false, scripts: true, observe_wait: true, settle_ms: 0, live: true })
+    defer p.close()
+    let _ = p.set_content("<body style='margin:0;height:5000px'><script>var done=[];const slow=e=>{const end=Date.now()+60;while(Date.now()<end);done.push(e.type)};onclick=slow;addEventListener('wheel',slow);addEventListener('resize',slow)</script>", "https://long.test/")
+    p.host.deadline = deadline_in(30_000)
+    p.click_at(50.0, 50.0)?
+    p.scroll_view(50.0, 50.0, 100.0)
+    p.scroll_at(50.0, 50.0, 0.0, 100.0)?
+    if p.open_heap(p.top) is .Some(h) { user_resized(mut p.runtimes[h.ix]); p.close_heap(h) }
+    assert p.evaluate("done.join()")? == "\"click,wheel,wheel,resize\""
 }

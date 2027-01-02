@@ -127,6 +127,7 @@ priv fn send_to(mut h: Host, doc: u32, url: str, referer_policy: str = "", sandb
     if is_unloading(h, doc) { return }
     let target = frame_current(h, doc)
     if sandbox_guard && !may_navigate_target(mut h, h.nav_source(), target) { return }
+    if h.tools.person() && h.window_of(doc) != 0 { stand_in_goes(mut h, doc, url, referer_policy); return }
     let source = NavigationSource { doc: h.nav_source(), url: h.doc.url.clone(), policy: base.own(referer_policy), form: form.clone() }
     let itself = decides_itself(h, doc)
     h.view_at(doc) { v =>
@@ -224,7 +225,9 @@ priv fn read_features(text: str) -> Features {
 priv fn open_apart(mut h: Host, url: str, quiet: bool, name: str, alone: bool = false, referer_policy: str = "") {
     if is_script_url(url) { return }
     let policy = if quiet { "no-referrer" } else { referer_policy }
-    if h.tools.on && !(h.view.boxed && !h.view.free_popups) {
+    // A sandbox that holds for what it opens can't follow to another process.
+    if h.tools.person() && h.view.boxed && !h.view.free_popups { popup_stopped(mut h, url); return }
+    if h.tools.opens_tabs() && !(h.view.boxed && !h.view.free_popups) {
         let referrer = document_referrer_policy(h.doc.url, url, policy)
         h.tools.popups.push(Detached { window: h.window_of(h.at), url: base.own(url), referrer, alone })
         return
@@ -276,6 +279,7 @@ pub fn Window_open(mut rt: js.Runtime, url: str, target: str, features: str) -> 
         }
     }
     if rt.host.view.no_popups || rt.host.view.leaving || !rt.host.o.scripts { rt.host.note("window.open blocked: $to"); return js.NULL }
+    if rt.host.tools.person() { return open_tab(mut rt, to, policy, f.apart, if blank { "" } else { target })? }
     // Virtual time has one scheduler for this process. Refuse a new shared
     // window rather than freezing two windows without a safe independent clock.
     if rt.host.scheduler.virtual_ns != 0 { rt.host.note("window.open blocked while virtual time is paused"); return js.NULL }
@@ -313,6 +317,10 @@ priv fn follow_elsewhere(mut rt: js.Runtime, n: base.NodeId, url: str) -> bool {
     }
     if rt.host.view.no_popups { rt.host.note("popup blocked: $url"); return true }
     let name = if blank { "" } else { target }
+    if rt.host.tools.person() {
+        if take_activation(mut rt.host) { open_apart(mut rt.host, url, quiet, name, false, policy) } else { popup_stopped(mut rt.host, url) }
+        return true
+    }
     if apart { open_apart(mut rt.host, url, quiet, name, false, policy.clone()); return true }
     if rt.host.tops.len() >= MAX_WINDOWS || !rt.host.o.scripts { return true }
     let size = frame_view(rt.host, frame_top(rt.host, rt.host.at)).size

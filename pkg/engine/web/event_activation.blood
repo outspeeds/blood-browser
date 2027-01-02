@@ -113,7 +113,7 @@ priv fn post_activate(mut rt: js.Runtime, a: Activation, allowed: bool, trusted:
         }
         "input" | "button" => {
             let t = if rt.host.doc.is_element(n, base.atom.INPUT) { input_type(rt.host.doc, n) } else { HTMLButtonElement_type(rt.host.doc, n) }
-            if t == "file" && rt.host.tools.on && take_activation(mut rt.host) {
+            if t == "file" && rt.host.tools.opens_tabs() && take_activation(mut rt.host) {
                 let many = rt.host.doc.has_attr(n, base.atom.MULTIPLE)
                 let doc = rt.host.at
                 rt.host.tools.events.push(.Chooser { doc, node: n, many })
@@ -126,7 +126,7 @@ priv fn post_activate(mut rt: js.Runtime, a: Activation, allowed: bool, trusted:
                     let name = base.own(ha(rt.host.doc, n, "download"))
                     if !(navigate_turn(mut rt, NavAsk { url: url.clone(), source: n, user: trusted, download: .Some(move name) }) ?? false) { return }
                 }
-                if rt.host.tools.on && rt.host.doc.has_attr(n, base.atom.DOWNLOAD) {
+                if rt.host.tools.opens_tabs() && rt.host.doc.has_attr(n, base.atom.DOWNLOAD) {
                     if rt.host.tools.downloads.len() >= 128 { return }
                     let snapshot: Option<Vec<u8>> = .None
                     if url.starts_with("blob:") {
@@ -152,13 +152,13 @@ priv fn post_activate(mut rt: js.Runtime, a: Activation, allowed: bool, trusted:
 
 /// Whether the click that runs asks for a page of its own: with Ctrl, Cmd or Shift held. Only a client
 /// can say that they are.
-priv fn opens_tab(rt: js.Runtime) -> bool { rt.host.tools.on && rt.host.events.input.mods & 11 != 0 }
+priv fn opens_tab(rt: js.Runtime) -> bool { rt.host.tools.opens_tabs() && rt.host.events.input.mods & 11 != 0 }
 
 /// The middle button opens links the same way.
 priv fn middle_click(mut rt: js.Runtime, on: base.NodeId) {
     let n = on
     while n.is_some() && !(html_tag(rt.host.doc, n) is "a" | "area" && rt.host.doc.has_attr(n, base.atom.HREF)) { n = rt.host.doc.at(n).parent }
-    if n.is_none() || !rt.host.tools.on || rt.host.view.no_popups { return }
+    if n.is_none() || !rt.host.tools.opens_tabs() || rt.host.view.no_popups { return }
     if rt.host.resolve(ha(rt.host.doc, n, "href")) is .Some(url) {
         if url.starts_with("http") {
             let policy = navigation_referrer_policy(rt.host.doc, n, rt.host.view.referer_policy.clone())

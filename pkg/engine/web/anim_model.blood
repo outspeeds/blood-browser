@@ -623,7 +623,8 @@ pub fn sample_motion(mut h: Host) {
     let started = if h.o.timings { now() } else { 0 }
     h.view.css.restyle_nodes(mut h.doc, mut h.view.styles, touched)
     if h.o.timings { note_pass(mut h,(now()-started)/1000) }
-    h.view.style_pass += 1
+    // Counted apart from other passes: changed.blood.
+    h.view.style_pass += 0x1_0000_0000
     h.view.layout_dirty = !can_patch || h.view.styles.epoch != epoch || h.view.tree.version != h.doc.version || !rebind(mut h, was, pseudos)
     if !h.view.layout_dirty && h.o.check_layout { check_pass(h,true) }
 }

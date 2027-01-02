@@ -1,1 +1,4 @@
+pkg/css/invalidate_tests.blood
+pkg/css/append_rules_tests.blood
+pkg/css/shadow_tests.blood
 pkg/css
