@@ -125,17 +125,6 @@ priv fn optical_families(d: [u8], base: u64, i: FaceInfo, gap: IndexGap = IndexG
     out
 }
 
-/// A table that only the index asks about.
-priv fn table_at(d: [u8], base: u64, tag: u32, gap: IndexGap) -> Tab {
-    for i in 0..std.num.min(off16(d, base + 4), 4096) {
-        let r = base + 12 + i * 16
-        if rd32(d, r) != tag { continue }
-        let size = off32(d, r + 12)
-        if gap.offset(off32(d, r + 8), size) is .Some(at) { if at + size <= d.len() { return Tab { at, len: size } } }
-    }
-    Tab {}
-}
-
 /// The English name with this number.
 priv fn name_of(d: [u8], t: Tab, id: u32) -> str {
     if t.len < 6 { return "" }

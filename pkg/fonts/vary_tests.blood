@@ -61,7 +61,7 @@ test "on Windows the sizes that a font names are its families" {
     db.by_path.insert(base.own(AS_WINDOWS), 0)
     db.files.push(FontFile { path: "test" })
     db.add_file("/fix.ttf", v.clone())
-    assert db.nearest("fix variable", 400.0, .Normal, 100.0).is_none()
+    assert !db.by_family.contains_str("fix variable")
     let id = db.select(Query { families: ["Fix Variable Fix Variable"] }, 'A')
     assert db.info(id).families == ["Fix Variable Fix Variable"] && db.css_instance(id, 42.0, []) == id
     assert db.shape("A", id, ShapeOptions { size: 1000.0 }).width == 660.0

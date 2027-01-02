@@ -77,6 +77,17 @@ priv fn IndexGap.offset(g: IndexGap, at: u64, size: u64) -> Option<u64> {
     .Some(at - g.skipped)
 }
 
+/// A table that only the index asks about.
+priv fn table_at(d: [u8], base: u64, tag: u32, gap: IndexGap) -> Tab {
+    for i in 0..std.num.min(off16(d, base + 4), 4096) {
+        let r = base + 12 + i * 16
+        if rd32(d, r) != tag { continue }
+        let size = off32(d, r + 12)
+        if gap.offset(off32(d, r + 8), size) is .Some(at) { if at + size <= d.len() { return Tab { at, len: size } } }
+    }
+    Tab {}
+}
+
 priv fn read_tables(d: [u8], base: u64, gap: IndexGap = IndexGap {}) -> Tables {
     let t = Tables {}
     let n = std.num.min(off16(d, base + 4), 4096)
