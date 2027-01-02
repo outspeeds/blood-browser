@@ -99,6 +99,29 @@ priv fn cache_reusable(m: Metadata, req: Request, mode: CacheMode, now: i64) -> 
     mode == .OnlyIfCached || mode == .ForceCache || header_has(request,"max-stale")
 }
 
+/// Whether an answer that is out of date may be used once more while a new one is fetched: `stale-while-revalidate`
+/// (RFC 5861). As in Chrome, not for the page itself.
+priv fn stale_serves(m: Metadata, req: Request, mode: CacheMode, now: i64) -> bool {
+    if mode != .Default || m.status != 200 || req.dest is .Document | .Frame || !req.method.is_empty() && req.method != "GET" { return false }
+    if has_header(req.headers, "cache-control") || has_header(req.headers, "range") || has_header(req.headers, "pragma") { return false }
+    let response = net.lower(header_all(m.headers, "cache-control"))
+    if response.contains("no-cache") || header_has(response, "must-revalidate") { return false }
+    let .Some(n) = cache_seconds(response, "stale-while-revalidate") else { return false }
+    now.saturating_sub(m.until) < n
+}
+
+/// The request that brings job `ji`'s file up to date, for which nobody waits.
+priv fn Io.refresher(io: Io, ji: u64) -> Job {
+    let req = io.jobs[ji].req.clone()
+    req.cache = .NoCache
+    req.inspect = false
+    req.stream = false
+    req.priority = .Low
+    let end = io.now + std.num.min(std.num.max(io.config.max_time_ms, io.config.timeout_ms), 1u64 << 40) * 1_000_000
+    Job { queued_ns: io.now, hops: io.jobs[ji].hops, rel: io.jobs[ji].rel, tainted: io.jobs[ji].tainted, cors: io.jobs[ji].cors, req: move req
+        url: io.jobs[ji].url.clone(), page: io.jobs[ji].page.clone(), method: io.jobs[ji].method.clone(), end_ns: end, phase: .Waiting }
+}
+
 priv fn cache_partition(io: Io, j: u64) -> str {
     let origin = if io.jobs[j].page is .Some(p) { p.origin() } else { "" }
     let top = if (try std.url.parse(io.jobs[j].req.top)) is .Ok(t) { t.origin() } else { origin.clone() }
@@ -338,6 +361,16 @@ pub fn Io.cache_try(mut io: Io, j: u32) -> bool needs { std.sys.Fs, std.sys.Net,
                         }
                     }
                     io.cache_answer(j, move k, false)
+                    return true
+                }
+                if stale_serves(k.meta, io.jobs[ji].req, mode, io.unix) {
+                    let later = io.refresher(ji)
+                    io.cache_answer(j, move k, false)
+                    let next = io.job_place(move later)
+                    // No page knows this number, so its answer goes to the cache alone.
+                    io.jobs[next.to_u64()].id = net.ReqId { raw: 1u64 << 62 | next.to_u64() }
+                    io.soon(io.jobs[next.to_u64()].end_ns)
+                    io.job_send(next)
                     return true
                 }
                 if mode == .OnlyIfCached || !range.is_empty() {

@@ -83,3 +83,22 @@ test "a response that arrives already stale can satisfy a later max-stale" {
     assert m.until==990 && cache_reusable(m,req,.Default,1002)
     assert !cache_reusable(m,req,.Default,1011)
 }
+
+priv fn kept_with(cc: str, at: i64) -> Metadata {
+    let headers: Vec<Header> = [Header { name: "cache-control", value: cc.clone() }]
+    Metadata { url: "https://a.test/x.js", reason: "OK", headers: headers.clone(), vary: [], stored: at, until: lifetime(headers, 200, at), disk: false }
+}
+
+test "stale-while-revalidate serves for its time, never the page itself or what must be checked" {
+    let at = 1_000_000i64
+    let made = kept_with("max-age=10, stale-while-revalidate=60", at)
+    let req = Request { url: "https://a.test/x.js", dest: .Script }
+    assert !cache_reusable(made, req, .Default, at + 30) && stale_serves(made, req, .Default, at + 30)
+    assert !stale_serves(made, req, .Default, at + 71)
+    assert !stale_serves(made, req, .NoCache, at + 30) && !stale_serves(made, req, .OnlyIfCached, at + 30)
+    assert !stale_serves(made, Request { url: "https://a.test/", dest: .Document }, .Default, at + 30)
+    assert !stale_serves(made, Request { url: "https://a.test/x.js", headers: [Header { name: "range", value: "bytes=0-1" }] }, .Default, at + 30)
+    for cc in ["max-age=10", "max-age=10, must-revalidate, stale-while-revalidate=60", "no-cache, stale-while-revalidate=60"] {
+        assert !stale_serves(kept_with(cc, at), req, .Default, at + 30)
+    }
+}
