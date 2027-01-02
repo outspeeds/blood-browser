@@ -366,9 +366,9 @@ pub fn Document.create_attr(mut d: Document, name: base.Atom, space: Namespace, 
 }
 
 /// Something no other change shows, such as `:defined`, is different: styles must be done again.
-pub fn Document.note_state(mut d: Document, n: base.NodeId, looks: bool = false) {
+pub fn Document.note_state(mut d: Document, n: base.NodeId, looks: bool = false, sees: u8 = 7) {
     d.version += 1
-    if d.log_mutations { d.changes.push(.State { target: n, looks }); changed_at(mut d, n, PLACE_STATE) }
+    if d.log_mutations { d.changes.push(.State { target: n, looks, sees }); changed_at(mut d, n, PLACE_STATE) }
 }
 pub fn Document.log_restyle(mut d: Document) { d.changes.clear() }
 

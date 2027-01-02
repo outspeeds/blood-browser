@@ -43,3 +43,5 @@ pkg/engine/web/changed_tests.blood
 pkg/css/append_rules_tests.blood
 pkg/css/shadow_tests.blood
 pkg/css
+pkg/css/restyle_fuzz_tests.blood
+pkg/engine/web/batch_tests.blood

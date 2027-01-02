@@ -525,6 +525,66 @@ test "a hovered element concerns those inside of it by the name that the rule gi
     assert computed_text(st,cell,.None,"height") == "auto"
 }
 
+test "a link that asks for its next sibling concerns only the lists around a change" {
+    let d = dom.Document.new()
+    let skip = d.create_element("a")
+    let far = d.create_element("p")
+    let list = d.create_element("div")
+    d.append(d.root,d.create_element("main"))
+    let top = d.at(d.root).first
+    for n in [skip,far,list] { d.append(top,n) }
+    for _i in 0..20 { d.append(far,d.create_element("a")) }
+    let one = d.create_element("a")
+    d.append(list,one)
+    let e = Engine.new(Media {})
+    e.set_sheets([parse_sheet("a:has(+ b:last-of-type) { width:5px } a:has(~ div b) { height:6px }","")])
+    let st = e.style_all(mut d)
+    d.log_mutations = true
+    e.explaining = true
+    let _ = e.explain(mut st)
+    d.append(list,d.create_element("b"))
+    e.restyle(mut d,mut st)
+    assert computed_text(st,one,.None,"width") == "5px" && computed_text(st,skip,.None,"height") == "6px"
+    // None of the twenty links elsewhere.
+    let (_,tally) = e.explain(mut st)
+    let sum:u64 = 0
+    for n in tally { sum += n }
+    assert sum < 10
+    d.append(list,d.create_element("b"))
+    e.restyle(mut d,mut st)
+    assert computed_text(st,one,.None,"width") != "5px"
+}
+
+test "hovering and typing leave alone what only the focus changes" {
+    let d = dom.Document.new()
+    let x = d.create_element("main")
+    let field = d.create_element("input")
+    d.set_attr(field,base.atom.TYPE,"checkbox")
+    let cell = d.create_element("i")
+    d.append(d.root,x)
+    d.append(x,field)
+    d.append(x,cell)
+    let e = Engine.new(Media {})
+    e.set_sheets([parse_sheet(":focus-visible ~ i { width:5px } .a:focus-within i { height:6px } :checked ~ i { order:7 }","")])
+    let st = e.style_all(mut d)
+    d.log_mutations = true
+    e.explaining = true
+    let _ = e.explain(mut st)
+    d.nodes[x.ix].flags |= dom.F_HOVER
+    d.note_state(x,true,dom.SEES_HOVER)
+    e.restyle(mut d,mut st)
+    // Nobody was picked by name.
+    assert e.explain(mut st).1 == [0u64,0,0,0,1]
+    d.nodes[field.ix].flags |= dom.F_FOCUS
+    d.note_state(field,true,dom.SEES_FOCUS)
+    e.restyle(mut d,mut st)
+    assert computed_text(st,cell,.None,"width") == "5px" && computed_text(st,cell,.None,"order") == "0"
+    d.nodes[field.ix].flags |= dom.F_CHECKED | dom.F_CHECKED_DIRTY
+    d.note_state(field,false,dom.SEES_REST)
+    e.restyle(mut d,mut st)
+    assert computed_text(st,cell,.None,"width") == "5px" && computed_text(st,cell,.None,"order") == "7"
+}
+
 test "a text change before it does not hide from the slots that a child of the host came or went" {
     let d = dom.Document.new()
     let host = d.create_element("div")

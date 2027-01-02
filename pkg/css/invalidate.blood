@@ -23,9 +23,19 @@ priv fn may_escape(m:Escapes, name:str) -> bool {
     }
     true
 }
-/// Attributes that a pseudo-class reads. STATE stands for everything that isn't an attribute:
-/// focus, hover, checkedness, `:defined` and the like, which the DOM logs as `Change.State`.
+/// Attributes that a pseudo-class reads. These stand for everything that isn't an attribute, which the DOM
+/// logs as `Change.State`: hovering and pressing, the focus, and checkedness, `:defined` and the like.
+/// Apart, because a page has the first all the time and often has rules about the second for most elements.
+priv const HOVERS: str = ":hovers"
+priv const FOCUSES: str = ":focuses"
 priv const STATE: str = ":state"
+priv fn state_names(sees:u8) -> Vec<str> {
+    let out:Vec<str> = []
+    if sees & dom.SEES_HOVER != 0 { add_all(mut out,[HOVERS]) }
+    if sees & dom.SEES_FOCUS != 0 { add_all(mut out,[FOCUSES]) }
+    if sees & dom.SEES_REST != 0 { add_all(mut out,[STATE]) }
+    out
+}
 /// The name under which `reads` has who looks at the focus, hovering or pressing of elements with this one:
 /// `tr:hover td` is nothing to a hovered <main>.
 priv fn state_on(name:u32) -> u32 { hash_lower(STATE) ^ name.wrapping_mul(31) }
@@ -45,7 +55,9 @@ priv fn collect_reads(mut m:Vec<str>, k:u16) {
         kw.DIR => add_all(mut m,["dir","type","value"])
         kw.PART => add_all(mut m,["part","exportparts"])
         kw.HAS_SLOTTED => add_all(mut m,["slot","name"])
-        kw.HOVER | kw.ACTIVE | kw.FOCUS | kw.FOCUS_VISIBLE | kw.FOCUS_WITHIN | kw.DEFINED | kw.POPOVER_OPEN | kw.MODAL => add_all(mut m,[STATE])
+        kw.HOVER | kw.ACTIVE => add_all(mut m,[HOVERS])
+        kw.FOCUS | kw.FOCUS_VISIBLE | kw.FOCUS_WITHIN => add_all(mut m,[FOCUSES])
+        kw.DEFINED | kw.POPOVER_OPEN | kw.MODAL => add_all(mut m,[STATE])
         _ => {}
     }
 }
@@ -507,7 +519,9 @@ priv fn names_of(d:dom.Document, n:base.NodeId, mut out:Set<u32>) {
     if el.id != base.NO_ATOM { out.insert(hash_lower(d.atoms.text(el.id))) }
     for cl in el.classes { out.insert(hash_lower(d.atoms.text(cl))) }
     for at in el.attrs { out.insert(hash_lower(d.atoms.text(at.name))) }
-    if el.flags & (dom.F_HOVER | dom.F_FOCUS | dom.F_ACTIVE | dom.F_POPOVER_OPEN | dom.F_MODAL | dom.F_CHECKED | dom.F_CHECKED_DIRTY) != 0 || d.mixed.contains(n.ix) { let _ = out.insert(hash_lower(STATE)) }
+    if el.flags & (dom.F_HOVER | dom.F_ACTIVE) != 0 { let _ = out.insert(hash_lower(HOVERS)) }
+    if el.flags & dom.F_FOCUS != 0 { let _ = out.insert(hash_lower(FOCUSES)) }
+    if el.flags & (dom.F_POPOVER_OPEN | dom.F_MODAL | dom.F_CHECKED | dom.F_CHECKED_DIRTY) != 0 || d.mixed.contains(n.ix) { let _ = out.insert(hash_lower(STATE)) }
 }
 
 /// The names of a subtree, and of its shadow trees: the focus shows through those.
@@ -540,7 +554,7 @@ priv fn concerned(e:Engine, d:dom.Document, changes:[dom.Change], fresh:Set<u32>
                     if d.attr(target,name) is .Some(v) { word_names(v,mut names) }
                 }
             }
-            .State { .. } => names.insert(hash_lower(STATE))
+            .State { sees,.. } => for name in state_names(sees) { names.insert(hash_lower(name)) }
             .Text { .. } => if !only_words(d,change,fresh) { structural = true }
             .Children { added,removed,.. } => {
                 if only_words(d,change,fresh) { continue }
@@ -569,6 +583,12 @@ priv fn concerned(e:Engine, d:dom.Document, changes:[dom.Change], fresh:Set<u32>
             // whatever has a class, but of those only the ones around the change can come out different.
             out.path = true
             out.down.insert(w.subject)
+            continue
+        }
+        if w.itself {
+            // `a:has(+ b)`: of all links only those beside the change, or beside what it is in.
+            out.beside = true
+            out.side.insert(w.subject)
             continue
         }
         if w.subjects.is_empty() {
@@ -701,10 +721,10 @@ priv fn change_root(e:Engine, d:dom.Document, c:dom.Change, w:Concerned, steady:
                 if name == base.atom.SLOT && d.at(up).shadow.is_some() { n = up }
             }
         }
-        .State { target,.. } => {
+        .State { target,sees,.. } => {
             n = target
             turns = false
-            family = may_escape(e.escapes,STATE)
+            family = state_names(sees).any({ name => may_escape(e.escapes,name) })
         }
         .Text { target,.. } => n = d.at(target).parent
         .Children { target,.. } => n = target
@@ -912,7 +932,7 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
             if changes[i] is .Text { .. } { worded.insert(kids.ix) } else if end { ended.insert(kids.ix) } else { told.insert(kids.ix) }
         }
         // Subjects that can't be named: nobody can be passed over where this change can be seen.
-        let deep = w.blunt || turned
+        let deep = w.blunt
         if w.blunt { plan.why |= W_UNNAMED }
         if turned { plan.why |= W_TURNED }
         plan.why |= match changes[i] { .Attr { .. } => 1, .State { .. } => 2, .Text { .. } => 4, .Children { .. } => 8 }
@@ -928,14 +948,16 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
                 if !(ns is .None) || !attr_names(e,d,target,name,old,mut names) { deep = true; plan.why |= W_MEANING }
                 if name == base.atom.SRCSET && d.is_element(target,base.atom.SOURCE) { deep = true }
             }
-            .State { target,.. } => {
+            .State { target,sees,.. } => {
                 plan.forced.insert(target.ix)
                 here = target
                 if d.at(target).shadow.is_some() { deep = true; plan.why |= W_HOST }
-                let own:Set<u32> = Set.new()
-                names_of(d,target,mut own)
-                for name in own.items_view() { names.insert(state_on(name)) }
-                names.insert(hash_lower(STATE))
+                if sees & (dom.SEES_HOVER | dom.SEES_FOCUS) != 0 {
+                    let own:Set<u32> = Set.new()
+                    names_of(d,target,mut own)
+                    for name in own.items_view() { names.insert(state_on(name)) }
+                }
+                for name in state_names(sees) { names.insert(hash_lower(name)) }
             }
             .Text { target,.. } => { here = d.at(target).parent; structural = true }
             .Children { target,added,.. } => {
@@ -947,6 +969,14 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
             }
         }
         let foreign = d.root_of(here) != d.root
+        if turned {
+            // The direction that text gives an element is nothing to those outside of it, its siblings aside.
+            let auto = if foreign { base.NO_NODE } else { auto_from(d,here) }
+            if auto.is_none() { deep = true } else {
+                plan.deep.insert(auto.ix)
+                if e.escapes.child_state { plan.deep.insert(d.at(auto).parent.ix) }
+            }
+        }
         let vague = if !deep && here.is_some() && (!w.vague_down.is_empty() || !w.vague_side.is_empty()) { if foreign { d.root } else { vague_from(e,d,here,structural,w) } } else { base.NO_NODE }
         if vague.is_some() {
             plan.why |= W_UNNAMED
@@ -1017,7 +1047,7 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
             continue
         }
         let listed = e.reads.contains(place_key(PLACE_LIST,true,0))
-        if end && steady && !deep && !wide && vague.is_none() && n == here && changes[i] is .Children { .. } &&
+        if end && steady && !deep && !turned && !wide && vague.is_none() && n == here && changes[i] is .Children { .. } &&
             // Nor does a `:has()` look, for itself or for others in here.
             !w.path && !w.beside && w.down.is_empty() && w.side.is_empty() && (!listed || few_children(d,here)) {
             // Only the new ones, and those who were last.
@@ -1033,7 +1063,7 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
             continue
         }
         if deep { plan.deep.insert(n.ix) }
-        if !deep && !below && changes[i] is .Attr { target,.. } && target == n {
+        if !deep && !turned && !below && changes[i] is .Attr { target,.. } && target == n {
             if !plan.alone.contains(n) { plan.alone.push(n) }
             continue
         }
