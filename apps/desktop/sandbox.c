@@ -5,7 +5,7 @@
 //   other pages. It is the strict kind ("LPAC"): what Windows opens to every app stays shut as well.
 //   No profile is created, so there is nothing to clean up.
 // - in a job of one process with a memory limit, which ends with the starter.
-// - without new executable memory, win32k, extension points, or libraries that Microsoft didn't sign.
+// - without new executable memory (only the maker of machine code can make some, and it has nothing else), win32k, extension points, or libraries that Microsoft didn't sign.
 // - given no handles but the pipes, and none of the user's environment.
 //
 // What it can still do is in CAPABILITIES and apps/desktop/README.md.
@@ -27,9 +27,12 @@
 #define ATTR_ALL_PACKAGES 0x0002000F
 
 #define MEMORY_LIMIT ((SIZE_T)2 << 30)
+// For the maker. Its code is at most 4 MB: see MAKER_LIMIT in pkg/jsjit/kernel.c.
+#define MAKER_MEMORY ((SIZE_T)64 << 20)
 
 // One bit pair for each policy: 1 in the low bit is "always on".
 #define ON(at) ((DWORD64)1 << (at))
+#define NO_NEW_CODE ON(36)
 static const DWORD64 MITIGATIONS =
     1 |       // data is never code
     ON(8) |   // move every library, also those that don't ask for it
@@ -39,7 +42,7 @@ static const DWORD64 MITIGATIONS =
     ON(24) |  // end when a bad handle is used
     ON(28) |  // no win32k calls: windows, clipboard, and much of the kernel's old code
     ON(32) |  // no extension points: hooks, input methods, AppInit
-    ON(36) |  // no new executable memory. The page host doesn't use the JavaScript kernels
+    NO_NEW_CODE | // no new executable memory. With --native-js a second process makes it, see `watch`
     ON(44) |  // only libraries signed by Microsoft
     ON(48) |  // only system fonts for Windows' own font code
     ON(52) |  // no libraries from the network
@@ -56,11 +59,23 @@ enum { CAPABILITY_COUNT = sizeof CAPABILITIES / sizeof *CAPABILITIES };
 // the registry. Windows makes no container without a capability, so it gets one that opens nothing.
 static const WCHAR *PAGE_CAPABILITIES[] = {L"pagehostPage"};
 enum { PAGE_CAPABILITY_COUNT = sizeof PAGE_CAPABILITIES / sizeof *PAGE_CAPABILITIES };
-enum { WHOLE, PAGE, NETWORK };
+// The maker of JavaScript's machine code gets nothing at all. This name opens nothing either.
+static const WCHAR *MAKER_CAPABILITIES[] = {L"pagehostMaker"};
+enum { WHOLE, PAGE, NETWORK, MAKER };
 // The two pipes between them, by who uses which end.
 static HANDLE page_reads, page_writes, net_reads, net_writes;
 // What the page reads as its standard input, and where the network hears which site the page belongs to.
 static HANDLE page_input, site_reads;
+
+// With `serve --native-js`: what the page and the maker of its machine code have in common, one page of memory and
+// events. The maker starts when the page sets `want`. Each side gets its own handles, with only the rights it needs.
+enum { NOTE, WANT, ASK, ANSWER, GONE, NATIVE_COUNT };
+static struct {
+    int on;
+    HANDLE all[NATIVE_COUNT], page[NATIVE_COUNT], maker[NATIVE_COUNT], target, process;
+} native;
+int bb_kernel_connect(void *shared, void *want, void *ask, void *answer, void *gone);
+int bb_kernel_serve(void *page, void *shared, void *ask, void *answer);
 
 typedef BOOL(WINAPI *DeriveSids)(LPCWSTR, PSID **, DWORD *, PSID **, DWORD *);
 typedef BOOL(WINAPI *ContainerToken)(HANDLE, SECURITY_CAPABILITIES *, HANDLE *);
@@ -97,13 +112,13 @@ static PSID new_package(void) {
     return ConvertStringSidToSidW(text, &sid) ? sid : NULL;
 }
 
-static HANDLE new_job(void) {
+static HANDLE new_job(SIZE_T memory) {
     HANDLE job = CreateJobObjectW(NULL, NULL);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit = {0};
     limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_JOB_MEMORY |
                                              JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
     limit.BasicLimitInformation.ActiveProcessLimit = 1;
-    limit.JobMemoryLimit = MEMORY_LIMIT;
+    limit.JobMemoryLimit = memory;
     JOBOBJECT_BASIC_UI_RESTRICTIONS ui = {0xFF};
     if (job && SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit) &&
         SetInformationJobObject(job, JobObjectBasicUIRestrictions, &ui, sizeof ui)) return job;
@@ -173,10 +188,13 @@ static int has_index(void) {
     return changed(path) != 0;
 }
 
+static unsigned long long number(HANDLE h) { return (ULONG_PTR)h; }
+static const WCHAR MAKE_INDEX[] = L"index-fonts";
+
 // Starts this program again as `__locked args`. `out` is its standard output if not NULL, and `list` a file it
 // can read through pagehost_list. NULL if it couldn't be locked: then nothing ran.
 static HANDLE start_locked(const WCHAR *args, HANDLE out, HANDLE list, DWORD priority, int index_coming, int role) {
-    WCHAR exe[1024], root[MAX_PATH], env[3 * MAX_PATH + 224];
+    WCHAR exe[1024], root[MAX_PATH], env[3 * MAX_PATH + 416];
     DWORD n = GetModuleFileNameW(NULL, exe, 1024);
     UINT r = GetWindowsDirectoryW(root, MAX_PATH);
     if (!n || n >= 1024 || !r || r >= MAX_PATH) return nothing("its path");
@@ -185,7 +203,7 @@ static HANDLE start_locked(const WCHAR *args, HANDLE out, HANDLE list, DWORD pri
     if (!command) return nothing("its arguments");
     swprintf(command, size, L"\"%ls\" __locked %ls", exe, args);
 
-    HANDLE handles[6];
+    HANDLE handles[6 + NATIVE_COUNT];
     DWORD handle_count = 0;
     STARTUPINFOEXW start = {0};
     start.StartupInfo.cb = sizeof start;
@@ -196,31 +214,40 @@ static HANDLE start_locked(const WCHAR *args, HANDLE out, HANDLE list, DWORD pri
     if (out) start.StartupInfo.hStdOutput = out;
     if (role == PAGE) start.StartupInfo.hStdInput = page_input;
     if (role == NETWORK) { start.StartupInfo.hStdInput = net_reads; start.StartupInfo.hStdOutput = net_writes; }
+    // Never the pipes of the window.
+    if (role == MAKER) { start.StartupInfo.hStdInput = start.StartupInfo.hStdError = NULL; start.StartupInfo.hStdOutput = out; }
+    HANDLE *shared = role == MAKER ? native.maker : native.on && args != MAKE_INDEX && role != NETWORK ? native.page : NULL;
     pass(handles, &handle_count, start.StartupInfo.hStdInput);
     pass(handles, &handle_count, start.StartupInfo.hStdOutput);
     pass(handles, &handle_count, start.StartupInfo.hStdError);
     pass(handles, &handle_count, list);
     if (role == PAGE) { pass(handles, &handle_count, page_reads); pass(handles, &handle_count, page_writes); }
     if (role == NETWORK) pass(handles, &handle_count, site_reads);
+    for (int i = 0; shared && i < NATIVE_COUNT; i++) pass(handles, &handle_count, shared[i]);
+    if (role == MAKER) pass(handles, &handle_count, native.target);
     if (!handle_count) return nothing("its pipes");
 
     // Names in an environment are in alphabetical order, each ends in a zero, and so does the whole.
     size_t at = 0;
-    if (*index_folder() && role != PAGE) at += swprintf(env + at, MAX_PATH + 24, L"PAGEHOST_FONTS=%ls", index_folder()) + 1;
+    if (*index_folder() && role != PAGE && role != MAKER) at += swprintf(env + at, MAX_PATH + 24, L"PAGEHOST_FONTS=%ls", index_folder()) + 1;
     if (index_coming) at += swprintf(env + at, 32, L"PAGEHOST_FONTS_SOON=1") + 1;
     if (list) at += swprintf(env + at, 64, L"PAGEHOST_LIST=%llu", (unsigned long long)(ULONG_PTR)list) + 1;
+    if (role == MAKER) at += swprintf(env + at, 128, L"PAGEHOST_MAKER=%llu %llu %llu %llu", number(native.target), number(shared[NOTE]), number(shared[ASK]), number(shared[ANSWER])) + 1;
+    else if (shared) at += swprintf(env + at, 160, L"PAGEHOST_NATIVE=%llu %llu %llu %llu %llu", number(shared[NOTE]), number(shared[WANT]), number(shared[ASK]), number(shared[ANSWER]), number(shared[GONE])) + 1;
     if (role == PAGE) at += swprintf(env + at, 64, L"PAGEHOST_NET=%llu %llu", (unsigned long long)(ULONG_PTR)page_reads, (unsigned long long)(ULONG_PTR)page_writes) + 1;
     if (role == NETWORK) at += swprintf(env + at, 32, L"PAGEHOST_SITE=%llu", (unsigned long long)(ULONG_PTR)site_reads) + 1;
     at += swprintf(env + at, MAX_PATH + 16, L"SystemRoot=%ls", root) + 1;
     at += swprintf(env + at, MAX_PATH + 16, L"windir=%ls", root) + 1;
     env[at] = 0;
 
-    HANDLE token = role == PAGE ? container_token(PAGE_CAPABILITIES, PAGE_CAPABILITY_COUNT) : container_token(CAPABILITIES, CAPABILITY_COUNT);
+    HANDLE token = role == PAGE    ? container_token(PAGE_CAPABILITIES, PAGE_CAPABILITY_COUNT)
+                   : role == MAKER ? container_token(MAKER_CAPABILITIES, 1)
+                                   : container_token(CAPABILITIES, CAPABILITY_COUNT);
     if (!token) return nothing("its container");
-    HANDLE job = new_job();
+    HANDLE job = new_job(role == MAKER ? MAKER_MEMORY : MEMORY_LIMIT);
     if (!job) return nothing("its job");
     DWORD no_children = 1, not_all_packages = 1;
-    DWORD64 mitigations[2] = {MITIGATIONS, 0};
+    DWORD64 mitigations[2] = {role == MAKER ? MITIGATIONS & ~NO_NEW_CODE : MITIGATIONS, 0};
     SIZE_T attrs_size = 0;
     InitializeProcThreadAttributeList(NULL, 5, 0, &attrs_size);
     LPPROC_THREAD_ATTRIBUTE_LIST attrs = malloc(attrs_size);
@@ -255,6 +282,69 @@ static int finish(HANDLE child) {
 
 // Runs `args` locked and gives what it returned, or -1.
 int pagehost_lock(const WCHAR *args, HANDLE out, HANDLE list) { return finish(start_locked(args, out, list, 0, 0, WHOLE)); }
+// The same as the maker: for the lock's own test.
+int pagehost_lock_maker(const WCHAR *args, HANDLE out) { return finish(start_locked(args, out, NULL, 0, 0, MAKER)); }
+
+static HANDLE with_rights(HANDLE h, DWORD rights) {
+    HANDLE less = NULL, self = GetCurrentProcess();
+    return DuplicateHandle(self, h, self, &less, rights, FALSE, 0) ? less : NULL;
+}
+
+// Prepares for `--native-js`. 0 if that can't be: then pages do without.
+int pagehost_native_js(void) {
+    const DWORD look = SYNCHRONIZE, set = EVENT_MODIFY_STATE, both = SECTION_MAP_READ | SECTION_MAP_WRITE;
+    native.all[NOTE] = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 4096, NULL);
+    for (int i = WANT; i <= GONE; i++) native.all[i] = CreateEventW(NULL, i == GONE, FALSE, NULL);
+    for (int i = 0; i < NATIVE_COUNT; i++) if (!native.all[i]) return 0;
+    native.page[NOTE] = with_rights(native.all[NOTE], both);
+    native.page[WANT] = with_rights(native.all[WANT], set);
+    native.page[ASK] = with_rights(native.all[ASK], set);
+    native.page[ANSWER] = with_rights(native.all[ANSWER], look);
+    native.page[GONE] = with_rights(native.all[GONE], look);
+    for (int i = 0; i < NATIVE_COUNT; i++) if (!native.page[i]) return 0;
+    native.maker[NOTE] = with_rights(native.all[NOTE], both);
+    native.maker[ASK] = with_rights(native.all[ASK], look);
+    native.maker[ANSWER] = with_rights(native.all[ANSWER], set);
+    native.on = native.maker[NOTE] && native.maker[ASK] && native.maker[ANSWER];
+    return native.on;
+}
+
+// In the page: 1 if its starter prepared for it.
+int pagehost_native_page(void) {
+    WCHAR text[160];
+    unsigned long long h[NATIVE_COUNT];
+    DWORD n = GetEnvironmentVariableW(L"PAGEHOST_NATIVE", text, 160);
+    if (!n || n >= 160 || swscanf(text, L"%llu %llu %llu %llu %llu", &h[0], &h[1], &h[2], &h[3], &h[4]) != 5) return 0;
+    return bb_kernel_connect((HANDLE)(ULONG_PTR)h[NOTE], (HANDLE)(ULONG_PTR)h[WANT], (HANDLE)(ULONG_PTR)h[ASK],
+                             (HANDLE)(ULONG_PTR)h[ANSWER], (HANDLE)(ULONG_PTR)h[GONE]);
+}
+
+// The maker itself, until its page ends.
+int pagehost_native_make(void) {
+    WCHAR text[128];
+    unsigned long long h[4];
+    DWORD n = GetEnvironmentVariableW(L"PAGEHOST_MAKER", text, 128);
+    if (!n || n >= 128 || swscanf(text, L"%llu %llu %llu %llu", &h[0], &h[1], &h[2], &h[3]) != 4 || !h[0]) return 2;
+    // What starting took isn't needed again.
+    SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
+    return bb_kernel_serve((HANDLE)(ULONG_PTR)h[0], (HANDLE)(ULONG_PTR)h[1], (HANDLE)(ULONG_PTR)h[2], (HANDLE)(ULONG_PTR)h[3]) ? 0 : 1;
+}
+
+// Waits for the page, and starts a maker for it when it first has a hot loop. The maker may map memory into the page
+// and notice its end, and nothing else. If it can't start or ends early, the page is told and there is no second one.
+static int watch(HANDLE page) {
+    if (!page || !native.on) return finish(page);
+    SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
+    HANDLE either[2] = {page, native.all[WANT]};
+    if (WaitForMultipleObjects(2, either, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
+        native.target = with_rights(page, PROCESS_VM_OPERATION | SYNCHRONIZE);
+        native.process = native.target ? start_locked(L"maker", NULL, NULL, 0, 0, MAKER) : NULL;
+        if (native.target) CloseHandle(native.target);
+        either[1] = native.process;
+        if (!native.process || WaitForMultipleObjects(2, either, FALSE, INFINITE) != WAIT_OBJECT_0) SetEvent(native.all[GONE]);
+    }
+    return finish(page);
+}
 
 // A new file that the user can change and locked processes can read.
 static HANDLE create_index(const WCHAR *path) {
@@ -340,7 +430,7 @@ static void keep_index(int in_a_hurry) {
     CreateDirectoryW(folder, NULL);
     HANDLE file = create_index(fresh);
     if (file == INVALID_HANDLE_VALUE) return; // another starter is at it
-    HANDLE maker = start_locked(L"index-fonts", file, NULL, in_a_hurry ? 0 : BELOW_NORMAL_PRIORITY_CLASS, 0, WHOLE);
+    HANDLE maker = start_locked(MAKE_INDEX, file, NULL, in_a_hurry ? 0 : BELOW_NORMAL_PRIORITY_CLASS, 0, WHOLE);
     int ok = finish(maker) == 0 && GetFileSize(file, NULL) > 0 && SetEndOfFile(file);
     CloseHandle(file);
     if (!ok || !MoveFileExW(fresh, path, MOVEFILE_REPLACE_EXISTING)) DeleteFileW(fresh);
@@ -362,7 +452,7 @@ int pagehost_run_locked(const unsigned char *out, size_t out_len, const unsigned
     // For a page with pipes, Windows' hidden console process would only take up memory.
     if (page && !out_len) FreeConsole();
     if (page) keep_index(first);
-    return finish(page);
+    return watch(page);
 }
 
 static int get_all(HANDLE h, void *into, DWORD size) {
@@ -439,7 +529,7 @@ int pagehost_run_apart(void) {
     if (passing) CloseHandle(passing);
     if (network) CloseHandle(network);
     if (page) { FreeConsole(); keep_index(first); }
-    return finish(page);
+    return watch(page);
 }
 
 // The page's end of them. Both wait until something happens, and may be used by one thread each.

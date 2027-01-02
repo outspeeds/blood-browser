@@ -6,6 +6,7 @@
 #include <string.h>
 
 int pagehost_lock(const WCHAR *args, HANDLE out, HANDLE list);
+int pagehost_lock_maker(const WCHAR *args, HANDLE out);
 int pagehost_is_locked(void);
 int pagehost_share_lists(WCHAR *path, size_t room);
 int pagehost_share(const unsigned char *path, size_t len);
@@ -116,6 +117,30 @@ static DWORD change_shared(Target *t) {
     return 0;
 }
 
+// Only for the maker of machine code, which has less than a page: a page can do the first two.
+static DWORD read_registry(Target *t) {
+    HKEY k;
+    (void)t;
+    LONG error = RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer", 0, KEY_READ, &k);
+    if (!error) RegCloseKey(k);
+    return (DWORD)error;
+}
+static DWORD connect_out(Target *t) {
+    struct sockaddr_in to = {0};
+    (void)t;
+    SOCKET s = socket(AF_INET, SOCK_STREAM, 0);
+    if (s == INVALID_SOCKET) return (DWORD)WSAGetLastError();
+    to.sin_family = AF_INET;
+    to.sin_port = htons(443);
+    to.sin_addr.s_addr = htonl(0x01010101);
+    u_long later = 1;
+    ioctlsocket(s, FIONBIO, &later);
+    // Started is as good as open. The lock refuses it at once, also without a network.
+    DWORD error = connect(s, (struct sockaddr *)&to, sizeof to) ? (DWORD)WSAGetLastError() : 0;
+    closesocket(s);
+    return error == WSAEWOULDBLOCK ? 0 : error;
+}
+
 static const struct { const char *name; DWORD (*run)(Target *); } TRIES[] = {
     {"read a file of the user's", read_file},   {"change a file of the user's", change_file},
     {"write a new file", write_file},           {"list the user's folder", list_folder},
@@ -139,16 +164,36 @@ int pagehost_probe_inside(unsigned pid, unsigned port, const unsigned char *file
     WSADATA sockets;
     int worked = 0, n = len < MAX_PATH - 8 ? MultiByteToWideChar(CP_UTF8, 0, (const char *)file, (int)len, t.file, MAX_PATH - 8) : 0;
     if (shared_len >= MAX_PATH || MultiByteToWideChar(CP_UTF8, 0, (const char *)shared, (int)shared_len, t.shared, MAX_PATH - 1) <= 0) return 100;
-    if (n <= 0 || !wcsrchr(t.file, '\\') || !pagehost_is_locked() || WSAStartup(0x202, &sockets)) return 100;
+    if (n <= 0 || !wcsrchr(t.file, '\\') || !pagehost_is_locked()) return 100;
+    int maker = GetEnvironmentVariableW(L"PAGEHOST_MAKER", t.other, MAX_PATH) != 0;
+    // Windows' sockets need the registry, so the maker doesn't even get that far.
+    if (WSAStartup(0x202, &sockets) && !maker) return 100;
     swprintf(t.other, MAX_PATH, L"%ls.new", t.file);
     for (int i = 0; i < TRY_COUNT; i++) {
         DWORD error = TRIES[i].run(&t);
         // A try must be refused, not miss its target.
+        if (maker && TRIES[i].run == make_code) {
+            say(error ? "MISSING" : "allowed", TRIES[i].name, error);
+            worked += !!error;
+            continue;
+        }
         int missed = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND || error == ERROR_INVALID_PARAMETER;
         say(!error ? "ALLOWED" : missed ? "MISSED" : "refused", TRIES[i].name, error);
         worked += !error || missed;
     }
     DWORD error = map_shared(&t);
+    if (maker) {
+        // It makes code, and that is the only one of these it may do.
+        say(error ? "refused" : "ALLOWED", "read the filter lists", error);
+        worked += !error;
+        error = read_registry(&t);
+        say(error ? "refused" : "ALLOWED", "read the registry", error);
+        worked += !error;
+        error = connect_out(&t);
+        int shut = error == WSAEACCES || error == WSANOTINITIALISED;
+        say(shut ? "refused" : error ? "MISSED" : "ALLOWED", "connect to the internet", error);
+        return worked + !shut;
+    }
     say(error ? "MISSING" : "allowed", "read the filter lists", error);
     return worked + !!error;
 }
@@ -187,6 +232,9 @@ int pagehost_probe_sandbox(void) {
         swprintf(args, 3 * MAX_PATH, L"probe-sandbox %lu %u \"%ls\" \"%ls\"", t.pid, t.port, t.file, t.shared);
         result = pagehost_lock(args, NULL, NULL);
         say(result ? "FAILED" : "passed", "every try was refused, and all of them work without the lock", (DWORD)result);
+        int maker = pagehost_lock_maker(args, GetStdHandle(STD_OUTPUT_HANDLE));
+        say(maker ? "FAILED" : "passed", "the same for the process that makes machine code", (DWORD)maker);
+        result |= maker;
     }
     DeleteFileW(t.file);
     if (made) DeleteFileW(t.shared);
