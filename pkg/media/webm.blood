@@ -1,0 +1,301 @@
+/// WebM: elements inside each other, each a number, a length and a body. Those that hold others are stepped into, so
+/// it doesn't matter whether a live stream says how long they are.
+namespace media
+
+priv const EBML: u64 = 0x1a45dfa3
+priv const SEGMENT: u64 = 0x18538067
+priv const CLUSTER: u64 = 0x1f43b675
+
+/// Whether these are the first bytes of such a file.
+pub fn starts_webm(b: [u8]) -> bool { be(b, 0, 4) == EBML }
+
+/// An element at `at`: its number, and where its body begins and ends. `to` is `std.u64.MAX` where nobody knows.
+@derive(Copy)
+priv struct Element { id: u64, from: u64, to: u64 }
+
+/// Nothing if its head isn't whole.
+priv fn element_at(b: [u8], at: u64) -> Option<Element> {
+    if at >= b.len() { return .None }
+    let n = width_of(b[at])
+    if n > 4 { return .Some(Element { id: 0, from: at, to: at }) }
+    let from = at + n
+    if from >= b.len() { return .None }
+    let m = width_of(b[from])
+    if m > 8 { return .Some(Element { id: 0, from: at, to: at }) }
+    if from + m > b.len() { return .None }
+    let all = (1u64 << (7 * m)) - 1
+    let size = be(b, from, m) & all
+    .Some(Element { id: be(b, at, n), from: from + m, to: if size == all { std.u64.MAX } else { from + m + size } })
+}
+
+/// How many bytes a number has that starts with `c`, 9 for none.
+priv fn width_of(c: u8) -> u64 {
+    let n: u64 = 1
+    let bit: u8 = 128
+    while n < 9 && c & bit == 0 { n += 1; bit = bit >> 1 }
+    n
+}
+
+priv fn real(b: [u8], from: u64, to: u64) -> f64 {
+    if to - from == 4 { std.f32.from_bits(be(b, from, 4).to_u32()).to_f64() } else { std.f64.from_bits(be(b, from, 8)) }
+}
+
+/// The elements right inside `e`.
+priv fn parts_of(b: [u8], e: Element) -> Vec<Element> {
+    let out: Vec<Element> = []
+    let at = e.from
+    while at < e.to && out.len() < 10_000 {
+        let .Some(x) = element_at(b, at) else { break }
+        if x.id == 0 || x.to > e.to { break }
+        out.push(x)
+        at = x.to
+    }
+    out
+}
+
+/// What is known of a WebM stream between two pieces.
+pub struct Webm {
+    /// Nanoseconds in a tick, and the time of the cluster in ticks.
+    tick: u64 = 1_000_000
+    time: i64 = 0
+    length: f64 = 0.0
+    /// For each lane: how long a sample is when nobody says, in microseconds, and when the last one is shown.
+    usual: Vec<u32> = []
+    last: Vec<i64> = []
+    /// Looks for the next cluster, after a jump to somewhere in the file.
+    lost: bool = false
+}
+
+/// Like `Stream.append`, for WebM.
+fn Stream.append_webm(mut s: Stream, bytes: [u8]) {
+    let b = bytes
+    if s.skip > 0 {
+        let n = std.num.min(s.skip, b.len())
+        s.skip -= n
+        b = b[n..]
+    }
+    s.held.push_bytes(b)
+    let at: u64 = 0
+    if s.webm.lost {
+        while at + 4 <= s.held.len() && be(s.held, at, 4) != CLUSTER { at += 1 }
+        if at + 4 > s.held.len() { s.held = s.held[at..].to_vec(); return }
+        s.webm.lost = false
+    }
+    while !s.broken {
+        let .Some(x) = element_at(s.held, at) else { break }
+        if x.id == 0 { s.broken = true; break }
+        if x.id is SEGMENT | CLUSTER { at = x.from; continue }
+        // Everything else says how long it is.
+        if x.to == std.u64.MAX { s.broken = true; break }
+        let whole = x.to <= s.held.len()
+        let needed = x.id is EBML | 0x1549a966 | 0x1654ae6b | 0xe7 | 0xa3 | 0xa0
+        if !whole {
+            if needed {
+                if x.to - at > LARGEST_INDEX { s.broken = true }
+                break
+            }
+            s.skip = x.to - s.held.len()
+            at = s.held.len()
+            break
+        }
+        match x.id {
+            0x1549a966 => for y in parts_of(s.held, x) {
+                if y.id == 0x2ad7b1 { s.webm.tick = std.num.max(1, std.num.min(be(s.held, y.from, y.to - y.from), 1_000_000_000)) }
+                if y.id == 0x4489 { s.webm.length = real(s.held, y.from, y.to) }
+            }
+            0x1654ae6b => s.begin_webm(x)
+            0xe7 => s.webm.time = std.num.min(be(s.held, x.from, x.to - x.from), 1_000_000_000_000_000).to_i64()
+            0xa3 => s.block(x, .None, 0)
+            0xa0 => {
+                let inner: Option<Element> = .None
+                let key = true
+                let ticks: u64 = 0
+                for y in parts_of(s.held, x) {
+                    match y.id { 0xa1 => inner = .Some(y), 0xfb => key = false, 0x9b => ticks = std.num.min(be(s.held, y.from, y.to - y.from), 1_000_000_000), _ => () }
+                }
+                if inner is .Some(y) { s.block(y, .Some(key), ticks) }
+            }
+            _ => ()
+        }
+        at = x.to
+    }
+    if at > 0 { s.held = s.held[std.num.min(at, s.held.len())..].to_vec() }
+}
+
+/// The tracks: the first picture and the first sound that are understood.
+fn Stream.begin_webm(mut s: Stream, all: Element) {
+    let lanes: Vec<Lane> = []
+    let ids: Vec<u32> = []
+    let usual: Vec<u32> = []
+    for e in parts_of(s.held, all) {
+        if e.id != 0xae { continue }
+        let t = Track { scale: 1_000_000, channels: 1, rate: 8000 }
+        let name = ""
+        let own: Vec<u8> = []
+        let each: u64 = 0
+        for x in parts_of(s.held, e) {
+            let n = x.to - x.from
+            match x.id {
+                0xd7 => t.id = be(s.held, x.from, n).to_u32()
+                0x86 => name = std.text.from_utf8_lossy(s.held[x.from..x.to])
+                0x63a2 => own = s.held[x.from..x.to].to_vec()
+                0x23e383 => each = be(s.held, x.from, n)
+                0xe0 => for y in parts_of(s.held, x) {
+                    if y.id == 0xb0 { t.w = be(s.held, y.from, y.to - y.from).to_u32() }
+                    if y.id == 0xba { t.h = be(s.held, y.from, y.to - y.from).to_u32() }
+                }
+                0xe1 => for y in parts_of(s.held, x) {
+                    match y.id {
+                        0xb5 => { let r = real(s.held, y.from, y.to); if r >= 1.0 && r < 1e6 { t.rate = r.to_u32() } }
+                        0x9f => t.channels = be(s.held, y.from, y.to - y.from).to_u32()
+                        0x6264 => t.bits = be(s.held, y.from, y.to - y.from).to_u32()
+                        _ => ()
+                    }
+                }
+                _ => ()
+            }
+        }
+        t.codec = match name.trim_end_matches("\0") { "V_VP9" => .Vp9, "V_VP8" => .Vp8, "V_AV1" => .Av1, "A_OPUS" => .Opus, "A_VORBIS" => .Vorbis, _ => .Unknown }
+        // These two tell the decoder everything in front of the first samples.
+        if t.codec is .Opus { t.rate = 48_000; t.setup = own.clone() }
+        if t.codec is .Vorbis { t.setup = own.clone() }
+        if t.codec is .Unknown || lanes.any({ l => l.track.codec.is_picture() == t.codec.is_picture() }) { continue }
+        ids.push(t.id)
+        usual.push(if each > 0 && each < 1_000_000_000 { (each / 1000).to_u32() } else if t.codec.is_picture() { 33_333 } else { 20_000 })
+        lanes.push(Lane { track: t.clone() })
+    }
+    if lanes.is_empty() { s.broken = true; return }
+    for l in mut lanes { for o in mut s.lanes { if o.track.codec.is_picture() == l.track.codec.is_picture() { l.units = std.mem.take(mut o.units); l.bytes = o.bytes } } }
+    s.webm.last = Vec.filled<i64>(lanes.len(), std.i64.MIN)
+    s.webm.usual = move usual
+    s.lanes = move lanes
+    s.ids = move ids
+    let us = s.webm.length * s.webm.tick.to_f64() / 1000.0
+    if us > 0.0 && us < 1e15 { s.length = us.to_i64() }
+    s.known = true
+    s.fresh = true
+}
+
+/// One sample, or several laced ones.
+fn Stream.block(mut s: Stream, x: Element, key: Option<bool>, ticks: u64) {
+    if !s.known || x.from >= x.to { return }
+    let n = width_of(s.held[x.from])
+    if n > 4 || x.from + n + 3 > x.to { return }
+    let id = (be(s.held, x.from, n) & ((1u64 << (7 * n)) - 1)).to_u32()
+    let i: u64 = 0
+    while i < s.ids.len() && s.ids[i] != id { i += 1 }
+    if i == s.ids.len() { return }
+    let at = x.from + n
+    let shift = be(s.held, at, 2).to_i64()
+    if shift >= 32768 { shift -= 65536 }
+    let flags = s.held[at + 2]
+    at += 3
+    let pts = (s.webm.time + shift) * s.webm.tick.to_i64() / 1000
+    let whole = key ?? (flags & 128 != 0)
+    let each = if ticks > 0 { (ticks * s.webm.tick / 1000).to_u32() } else { s.webm.usual[i] }
+    let cuts = laces(s.held, at, x.to, flags >> 1 & 3)
+    let opus = s.lanes[i].track.codec is .Opus
+    for c in cuts {
+        let length = if opus { opus_length(s.held[c.0..c.1]) } else if ticks > 0 { each / std.num.max(cuts.len(), 1).to_u32() } else { each }
+        s.add_block(i, pts, length, whole || !s.lanes[i].track.codec.is_picture(), c)
+        pts += length.to_i64()
+    }
+}
+
+/// Where the samples of a block lie. `how`: 0 one, 1 lengths in bytes, 2 all alike, 3 lengths as differences.
+priv fn laces(b: [u8], from: u64, to: u64, how: u8) -> Vec<(u64, u64)> {
+    if from >= to { return [] }
+    if how == 0 { return [(from, to)] }
+    let n = b[from].to_u64() + 1
+    let at = from + 1
+    let out: Vec<(u64, u64)> = []
+    let sizes: Vec<u64> = []
+    if how == 2 { for _ in 1..n { sizes.push((to - at) / n) } }
+    if how == 1 {
+        for _ in 1..n {
+            let size: u64 = 0
+            while at < to && b[at] == 255 { size += 255; at += 1 }
+            size += be(b, at, 1)
+            at += 1
+            sizes.push(size)
+        }
+    }
+    if how == 3 {
+        let size: i64 = 0
+        for k in 1..n {
+            if at >= to { return [] }
+            let w = width_of(b[at])
+            if w > 8 { return [] }
+            let v = (be(b, at, w) & ((1u64 << (7 * w)) - 1)).to_i64()
+            at += w
+            size = if k == 1 { v } else { size + v - ((1i64 << (7 * w - 1)) - 1) }
+            if size < 0 { return [] }
+            sizes.push(size.cast_unsigned())
+        }
+    }
+    for size in sizes {
+        if at > to || size > to - at { return [] }
+        out.push((at, at + size))
+        at += size
+    }
+    if at < to { out.push((at, to)) }
+    out
+}
+
+/// How long an Opus packet sounds, in microseconds, from its first byte.
+priv fn opus_length(b: [u8]) -> u32 {
+    if b.is_empty() { return 0 }
+    let kind = b[0] >> 3
+    let one: u32 = if kind < 12 { [10_000u32, 20_000, 40_000, 60_000][(kind & 3).to_u64()] } else if kind < 16 { [10_000u32, 20_000][(kind & 1).to_u64()] } else { [2_500u32, 5_000, 10_000, 20_000][(kind & 3).to_u64()] }
+    let n: u32 = match b[0] & 3 { 0 => 1, 1 | 2 => 2, _ => if b.len() > 1 { (b[1] & 63).to_u32() } else { 1 } }
+    one * n
+}
+
+fn Stream.add_block(mut s: Stream, i: u64, when: i64, length: u32, key: bool, c: (u64, u64)) {
+    if s.after is .Some(t) { s.offset = t - when; s.after = .None }
+    let pts = when + s.offset
+    // The one before lasted until now, if nothing else said so.
+    let n = s.lanes[i].units.len()
+    let gone = pts - s.webm.last[i]
+    if n > 0 && s.lanes[i].track.codec.is_picture() && s.lanes[i].units[n - 1].pts == s.webm.last[i] && gone > 0 && gone < 1_000_000 { s.lanes[i].units[n - 1].length = gone.to_u32() }
+    if pts < s.from || pts + length.to_i64() > s.until { s.lanes[i].cut = true; return }
+    if s.lanes[i].cut && !key { return }
+    s.lanes[i].cut = false
+    if n > 0 && s.lanes[i].units[n - 1].pts >= pts { s.lanes[i].forget(pts, pts + std.num.max(length, 1).to_i64()) }
+    s.webm.last[i] = pts
+    s.lanes[i].put(Unit { pts, dts: pts, length, key, data: s.held[c.0..c.1].to_vec() })
+}
+
+/// Goes on without the tracks that aren't marked.
+fn Stream.keep_only(mut s: Stream, keep: Vec<bool>) {
+    if !s.is_webm || s.ids.len() != keep.len() { return }
+    let ids: Vec<u32> = []
+    let usual: Vec<u32> = []
+    let last: Vec<i64> = []
+    for i in 0..keep.len() { if keep[i] { ids.push(s.ids[i]); usual.push(s.webm.usual[i]); last.push(s.webm.last[i]) } }
+    s.ids = move ids
+    s.webm.usual = move usual
+    s.webm.last = move last
+}
+
+/// Goes on somewhere else in the file, with the first cluster that begins there.
+pub fn Stream.jump(mut s: Stream) {
+    s.reset()
+    s.webm.lost = true
+    for l in mut s.lanes { l.units.clear(); l.bytes = 0; l.cut = true; l.done = false }
+}
+
+test "numbers of any width" {
+    assert width_of(0x81) == 1 && width_of(0x40) == 2 && width_of(0x01) == 8 && width_of(0) == 9
+    let .Some(e) = element_at([0x42, 0x86, 0x81, 1], 0) else { assert false; return }
+    assert e.id == 0x4286 && e.from == 3 && e.to == 4 && element_at([0x42], 0) is .None
+    let .Some(u) = element_at([0x1f, 0x43, 0xb6, 0x75, 1, 255, 255, 255, 255, 255, 255, 255], 0) else { assert false; return }
+    assert u.id == CLUSTER && u.to == std.u64.MAX
+}
+
+test "laced samples" {
+    assert laces([2, 10, 20, 30, 40, 50, 60], 0, 7, 2) == [(1, 3), (3, 5), (5, 7)]
+    assert laces([1, 2, 7, 8, 9], 0, 5, 1) == [(2, 4), (4, 5)]
+    assert laces([1, 0x82, 7, 8, 9], 0, 5, 3) == [(2, 4), (4, 5)] && laces([1, 99, 7], 0, 3, 1) == []
+    assert opus_length([0xfc]) == 20_000 && opus_length([0x78 | 1, 0]) == 40_000
+}

@@ -26,12 +26,21 @@ pub struct File {
     priv index: Vec<u8> = []
     priv tables: Vec<Tables> = []
     priv next: Vec<Cursor> = []
+    /// A WebM file is read as a stream. `goal`: the time of a jump that hasn't arrived yet.
+    priv is_webm: bool = false
+    priv live: Stream = Stream.new()
+    priv goal: Option<i64> = .None
+    priv back: u64 = 0
 }
 
 pub fn File.new() -> File { File {} }
 
 /// The piece to ask for, as first and last byte, so that samples up to `until` are here. Nothing if they are.
 pub fn File.wants(f: File, until: i64) -> Option<(u64, u64)> {
+    if f.is_webm {
+        if f.stage is .Broken || f.stage is .Ready && f.goal is .None && f.lanes.all({ l => l.done || l.units.len() > 0 && l.units[l.units.len() - 1].dts > until }) { return .None }
+        return piece(f, f.at, PIECE)
+    }
     let (from, n) = match f.stage {
         .Broken => return .None
         .Opening => {
@@ -74,9 +83,41 @@ priv fn piece(f: File, from: u64, n: u64) -> Option<(u64, u64)> {
 pub fn File.give(mut f: File, from: u64, bytes: [u8], size: u64) {
     if size > 0 { f.size = size }
     if bytes.is_empty() { f.stage = if f.stage is .Opening { .Broken } else { f.stage }; return }
+    if f.stage is .Opening && from == 0 && f.held.is_empty() && starts_webm(bytes) { f.is_webm = true }
+    if f.is_webm { f.give_webm(from, bytes); return }
     if from == f.at + f.held.len() && !f.held.is_empty() { f.held.push_bytes(bytes) } else { f.at = from; f.held = bytes.to_vec() }
     if f.stage is .Opening { f.open() }
     if f.stage is .Ready { f.pull() }
+}
+
+fn File.give_webm(mut f: File, from: u64, bytes: [u8]) {
+    if from != f.at { return }
+    std.mem.swap(mut f.lanes, mut f.live.lanes)
+    f.live.append(bytes)
+    std.mem.swap(mut f.lanes, mut f.live.lanes)
+    f.at += bytes.len()
+    if f.live.broken { if f.stage is .Opening { f.stage = .Broken } else { for l in mut f.lanes { l.done = true } }; return }
+    if f.stage is .Opening && f.live.known { f.stage = .Ready; f.length = f.live.length }
+    let over = f.size > 0 && f.at >= f.size
+    if over && f.stage is .Opening { f.stage = .Broken }
+    for l in mut f.lanes { if over { l.done = true } }
+    if f.goal is .Some(t) {
+        // Too far on: a step back.
+        let first = std.i64.MAX
+        for l in f.lanes { if l.units.len() > 0 { first = std.num.min(first, l.units[0].pts) } }
+        if f.back > 0 && (first > t && first != std.i64.MAX || over && first == std.i64.MAX) { f.leap(t, f.back.saturating_sub(PIECE / 2)) }
+        else if f.lanes.all({ l => l.done || l.start_for(t).is_some() && l.reaches(t) > t }) { f.goal = .None }
+    }
+}
+
+/// Reads on from about `to`.
+fn File.leap(mut f: File, t: i64, to: u64) {
+    std.mem.swap(mut f.lanes, mut f.live.lanes)
+    f.live.jump()
+    std.mem.swap(mut f.lanes, mut f.live.lanes)
+    f.goal = .Some(t)
+    f.back = to
+    f.at = to
 }
 
 fn File.open(mut f: File) {
@@ -152,12 +193,14 @@ fn File.pull(mut f: File) {
 /// Keeps only the lanes marked in `keep`. Before anything was sent from them.
 pub fn File.choose(mut f: File, keep: Vec<bool>) {
     if keep.all({ k => k }) { return }
+    f.live.keep_only(keep)
     let lanes = std.mem.take(mut f.lanes)
     let tables = std.mem.take(mut f.tables)
     let next = std.mem.take(mut f.next)
     let i: u64 = 0
     for l in move lanes {
-        if keep[i] { f.lanes.push(move l); f.tables.push(tables[i]); f.next.push(next[i]) }
+        if f.is_webm { if keep[i] { f.lanes.push(move l) } }
+        else if keep[i] { f.lanes.push(move l); f.tables.push(tables[i]); f.next.push(next[i]) }
         i += 1
     }
 }
@@ -166,6 +209,12 @@ pub fn File.choose(mut f: File, keep: Vec<bool>) {
 pub fn File.seek(mut f: File, t: i64) {
     if !(f.stage is .Ready) { return }
     if f.lanes.all({ l => l.start_for(t).is_some() && (l.done || l.reaches(t) > t) }) { return }
+    if f.is_webm {
+        // About where it should be, and a little before. The samples themselves say whether that was right.
+        let part = if f.length > 0 && f.size > 0 { std.num.min(t.to_f64() / f.length.to_f64(), 1.0) * f.size.to_f64() } else { 0.0 }
+        f.leap(t, part.to_u64().saturating_sub(PIECE / 4))
+        return
+    }
     for i in 0..f.lanes.len() {
         f.lanes[i].units.clear()
         f.lanes[i].bytes = 0
