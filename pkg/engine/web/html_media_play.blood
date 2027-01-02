@@ -704,6 +704,15 @@ pub struct MediaPlace {
     pub volume: f32
 }
 
+/// Whether an element of the page has the whole screen, which the window should give it.
+pub fn Page.fills_screen(mut p: Page) -> bool {
+    let back = p.host.at
+    p.host.enter(p.top)
+    let on = fullscreen_of(p.host, p.host.doc.root).is_some()
+    p.host.enter(back)
+    on
+}
+
 /// Lets every player do what it needs, and returns those with something to see in the page on screen. After a layout.
 pub fn Page.media_turn(mut p: Page) -> Vec<MediaPlace> {
     let out: Vec<MediaPlace> = []

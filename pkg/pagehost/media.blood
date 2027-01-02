@@ -1,7 +1,8 @@
 /// Video and sound: what the window fetches for the decoder process, and hands in from it.
 ///
 /// Op 80 carries the decoder's messages as hexadecimal digits. The answer has the usual head, all zero but the length
-/// of its body: a number of players, 12 words for each, and then the messages for the decoder as they are.
+/// of its body and a 1 while the page fills the screen: a number of players, 12 words for each, and then the messages
+/// for the decoder as they are.
 /// Other answers set `ASKS` when there is something to fetch.
 namespace pagehost
 
@@ -11,18 +12,18 @@ pub const ASKS: u32 = 64
 
 /// What the window knows about the players.
 pub struct Players {
-    /// The window has a decoder: it asked once.
-    on: bool = false
     seen: u64 = 0
     places: Vec<web.MediaPlace> = []
     asks: bool = false
+    fills: bool = false
+    filled: bool = false
 }
 
 /// After every turn of the page.
 fn Players.turn(mut v: Players, mut p: web.Page) {
-    if !v.on { return }
     v.places = p.media_turn()
-    v.asks = p.media_speaks() || sight(v.places) != v.seen
+    v.fills = p.fills_screen()
+    v.asks = p.media_speaks() || v.fills != v.filled || sight(v.places) != v.seen
 }
 
 /// Changes with everything the window draws but the time, which it counts on by itself while a player plays.
@@ -48,11 +49,13 @@ priv fn marks(x: web.MediaPlace) -> u32 {
 fn Players.answer(mut v: Players, mut p: web.Page, scale: f32) -> std.bytes.Bytes {
     v.turn(mut p)
     v.seen = sight(v.places)
+    v.filled = v.fills
     v.asks = false
     let said = p.media_takes()
     let b = std.bytes.Bytes.with_capacity(HEAD * 4 + 4 + v.places.len() * 48 + said.len())
     b.push_u32_le(4 + v.places.len().to_u32() * 48 + said.len().to_u32())
-    for _ in 1..HEAD { b.push_u32_le(0) }
+    b.push_u32_le(if v.fills { 1 } else { 0 })
+    for _ in 2..HEAD { b.push_u32_le(0) }
     b.push_u32_le(v.places.len().to_u32())
     for x in v.places {
         b.push_u32_le(x.player)

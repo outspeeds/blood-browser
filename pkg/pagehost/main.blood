@@ -184,6 +184,8 @@ priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>, line: Line) -> u8
     let shield = Shielding {}
     let daily = Daily.start(mut p)
     let players = Players {}
+    // Before the page's own scripts ask what can be played.
+    p.media_on()
     p.host.tools.hear(line.asks.sink())
     loop {
         line.rest()
@@ -196,8 +198,6 @@ priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>, line: Line) -> u8
             continue
         }
         if r.op == MEDIA {
-            players.on = true
-            p.media_on()
             p.media_hear(media.from_hex(r.text))
             easel.dirty = true
             std.sys.Stdio.write_out(players.answer(mut p, r.scale).view_of())?

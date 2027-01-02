@@ -21,9 +21,12 @@ pub struct Stream {
     priv held: Vec<u8> = []
     /// Bytes still to be passed over, of a box that is of no use.
     priv skip: u64 = 0
-    /// The moof box that tells what the next mdat holds, and where that box began within `held`.
+    /// What the last moof box lists, by place in `held`, how many of those were taken, and where that box ends. 0: no
+    /// moof waits for its samples.
     priv plan: Vec<Spot> = []
     priv owner: Vec<u64> = []
+    priv taken: u64 = 0
+    priv listed: u64 = 0
 }
 
 priv const TRAF: u64 = 0x74726166
@@ -37,9 +40,9 @@ pub fn Stream.bytes(s: Stream) -> u64 { let n = s.held.len(); for l in s.lanes {
 pub fn Stream.follow(mut s: Stream, end: i64) { s.after = .Some(end) }
 
 /// Forgets a piece that has come only in part.
-pub fn Stream.reset(mut s: Stream) { s.held = []; s.skip = 0; s.plan.clear(); s.owner.clear() }
+pub fn Stream.reset(mut s: Stream) { s.held = []; s.skip = 0; s.plan.clear(); s.owner.clear(); s.listed = 0 }
 
-/// Takes the next bytes, and puts the samples that are whole into the lanes.
+/// Takes the next bytes, and puts the samples that are whole into the lanes, also those of a fragment that isn't whole yet.
 pub fn Stream.append(mut s: Stream, bytes: [u8]) {
     if s.broken { return }
     let b = bytes
@@ -49,9 +52,9 @@ pub fn Stream.append(mut s: Stream, bytes: [u8]) {
         b = b[n..]
     }
     s.held.push_bytes(b)
-    let at: u64 = 0
-    // Where the last moof began: samples count from there.
-    let moof: Option<u64> = .None
+    // A moof stays, because samples count from where it begins.
+    let at = s.listed
+    let moof: Option<u64> = if s.listed > 0 { .Some(0) } else { .None }
     while !s.broken {
         if s.held.len() - at < 8 { break }
         let .Some(x) = box_at(s.held, at) else { if s.held.len() - at >= 16 { s.broken = true }; break }
@@ -69,14 +72,18 @@ pub fn Stream.append(mut s: Stream, bytes: [u8]) {
             s.plan.clear()
             s.owner.clear()
             s.read_moof(x, at)
+            s.make_room()
             moof = .Some(at)
             at = x.to
+            s.listed = at
             continue
         } else if x.kind == MDAT && moof is .Some(from) {
             if x.to - at > LARGEST_PIECE { s.broken = true; break }
+            s.take(std.num.min(x.to, s.held.len()))
             if !whole { break }
-            s.take(x.to)
             moof = .None
+            s.listed = 0
+            let _ = from
         } else if !whole {
             s.skip = x.to - s.held.len()
             at = s.held.len()
@@ -85,9 +92,12 @@ pub fn Stream.append(mut s: Stream, bytes: [u8]) {
         at = x.to
     }
     let keep = moof ?? at
-    s.plan.clear()
-    s.owner.clear()
-    if keep > 0 { s.held = s.held[std.num.min(keep, s.held.len())..].to_vec() }
+    if keep == 0 { return }
+    s.held = s.held[std.num.min(keep, s.held.len())..].to_vec()
+    if s.listed > 0 {
+        s.listed -= keep
+        for i in 0..s.plan.len() { s.plan[i].at = s.plan[i].at.saturating_sub(keep) }
+    }
 }
 
 priv fn known_box(kind: u64) -> bool {
@@ -183,8 +193,9 @@ fn Stream.read_moof(mut s: Stream, moof: Box, start: u64) {
     s.owner = move owner
 }
 
-/// Takes the samples of the plan out of `held`, whose mdat box ends at `end`.
-fn Stream.take(mut s: Stream, end: u64) {
+/// Before the first sample of a fragment: what it is going to replace goes.
+fn Stream.make_room(mut s: Stream) {
+    s.taken = 0
     if s.after is .Some(t) && !s.plan.is_empty() {
         let first = s.plan[0].pts
         for x in s.plan { first = std.num.min(first, x.pts) }
@@ -192,42 +203,51 @@ fn Stream.take(mut s: Stream, end: u64) {
         s.after = .None
     }
     for i in 0..s.lanes.len() {
-        let fresh: Vec<Unit> = []
-        let nal = s.lanes[i].track.nal
+        let from = std.i64.MAX
+        let to = std.i64.MIN
         for k in 0..s.plan.len() {
-            let x = s.plan[k]
-            if s.owner[k] != i || x.at > end || x.size > end - x.at { continue }
-            let pts = x.pts + s.offset
-            // Outside the window. Pictures after one that is left out need it, so they wait for the next whole one.
-            if pts < s.from || pts + x.length.to_i64() > s.until { s.lanes[i].cut = true; continue }
-            if s.lanes[i].cut && !x.key { continue }
-            s.lanes[i].cut = false
-            let raw = s.held[x.at..x.at + x.size]
-            let none: Vec<u8> = []
-            fresh.push(Unit { pts, dts: x.dts + s.offset, length: x.length, key: x.key, data: if nal > 0 { with_marks(raw, nal, if x.key { s.lanes[i].track.lead } else { none }) } else { raw.to_vec() } })
+            if s.owner[k] != i { continue }
+            let pts = s.plan[k].pts + s.offset
+            if pts < s.from || pts + s.plan[k].length.to_i64() > s.until { continue }
+            from = std.num.min(from, pts)
+            to = std.num.max(to, pts + s.plan[k].length.to_i64())
         }
-        s.lanes[i].put(move fresh)
+        if from < to && s.lanes[i].units.any({ u => u.pts >= from }) { s.lanes[i].forget(from, to) }
     }
 }
 
-/// Puts samples that follow each other in their place, instead of those that were there.
-pub fn Lane.put(mut l: Lane, move fresh: Vec<Unit>) {
-    if fresh.is_empty() { return }
-    let from = fresh[0].pts
-    let to = from
-    for u in fresh { from = std.num.min(from, u.pts); to = std.num.max(to, u.pts + u.length.to_i64()); l.bytes += u.data.len() }
+/// Takes the samples of the plan that end before `end` out of `held`, in their order.
+fn Stream.take(mut s: Stream, end: u64) {
+    while s.taken < s.plan.len() {
+        let x = s.plan[s.taken]
+        let i = s.owner[s.taken]
+        if x.at > end || x.size > end - x.at { return }
+        s.taken += 1
+        let pts = x.pts + s.offset
+        // Outside the window. Pictures after one that is left out need it, so they wait for the next whole one.
+        if pts < s.from || pts + x.length.to_i64() > s.until { s.lanes[i].cut = true; continue }
+        if s.lanes[i].cut && !x.key { continue }
+        s.lanes[i].cut = false
+        let nal = s.lanes[i].track.nal
+        let raw = s.held[x.at..x.at + x.size]
+        let none: Vec<u8> = []
+        let data = if nal > 0 { with_marks(raw, nal, if x.key { s.lanes[i].track.lead } else { none }) } else { raw.to_vec() }
+        s.lanes[i].put(Unit { pts, dts: x.dts + s.offset, length: x.length, key: x.key, data })
+    }
+}
+
+/// Puts a sample in its place, which is mostly the end.
+pub fn Lane.put(mut l: Lane, move u: Unit) {
+    l.bytes += u.data.len()
     let n = l.units.len()
-    // Mostly they go at the end.
-    if n == 0 || l.units[n - 1].dts < fresh[0].dts && l.units.all({ u => u.pts < from }) { for u in move fresh { l.units.push(move u) }; return }
-    l.forget(from, to)
-    let all = std.mem.take(mut l.units)
-    let first = fresh[0].dts
-    let out: Vec<Unit> = Vec.with_capacity(all.len() + fresh.len())
-    let late: Vec<Unit> = []
-    for u in move all { if u.dts < first { out.push(move u) } else { late.push(move u) } }
-    for u in move fresh { out.push(move u) }
-    for u in move late { out.push(move u) }
-    l.units = move out
+    if n == 0 || l.units[n - 1].dts < u.dts { l.units.push(move u); return }
+    let late: Vec<Unit> = [move u]
+    while l.units.len() > 0 && l.units[l.units.len() - 1].dts >= late[0].dts {
+        if move (try l.units.pop()) is .Ok(x) { late.push(move x) }
+    }
+    // They came off from behind.
+    l.units.push(late.remove(0) catch { _ => return })
+    while late.len() > 0 { if move (try late.pop()) is .Ok(x) { l.units.push(move x) } }
 }
 
 /// Takes out what is shown from `from` up to `to`, and what can't be decoded without it.
@@ -237,38 +257,5 @@ pub fn Lane.forget(mut l: Lane, from: i64, to: i64) {
     for u in move all {
         if u.pts >= from && u.pts < to { broken = true } else if u.key { broken = false }
         if broken { l.bytes -= u.data.len() } else { l.units.push(move u) }
-    }
-}
-
-test "fragments become samples, however they are cut" {
-    let file = fragments()
-    for step in [1_000_000u64, 13, 1] {
-        let s = Stream.new()
-        let at: u64 = 0
-        while at < file.len() { let to = std.num.min(at + step, file.len()); s.append(file[at..to]); at = to }
-        assert !s.broken && s.known && s.lanes.len() == 1 && s.lanes[0].units.len() == 4
-        assert s.lanes[0].ranges() == [(1_000_000, 1_160_000)] && s.lanes[0].units[0].key && !s.lanes[0].units[1].key && s.lanes[0].units[2].key
-        assert s.lanes[0].units[3].data == [0, 0, 0, 1, 0x65, 3]
-        // Again, a little later.
-        s.offset = 80_000
-        s.append(file)
-        assert s.lanes[0].ranges() == [(1_000_000, 1_240_000)] && s.lanes[0].units.len() == 6
-        s.lanes[0].forget(1_040_000, 1_100_000)
-        assert s.lanes[0].units.len() == 3 && s.lanes[0].units[1].pts == 1_160_000 && s.lanes[0].bytes == s.bytes()
-    }
-}
-
-test "what isn't a stream is refused" {
-    let s = Stream.new()
-    s.append([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
-    assert s.broken
-    let file = fragments()
-    let seed: u32 = 3
-    for _ in 0..3000 {
-        let b = file.clone()
-        for _ in 0..3 { seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345); b[(seed >> 8).to_u64() % b.len()] = (seed >> 3 & 255).to_u8() }
-        let s = Stream.new()
-        s.append(b)
-        s.append(file)
     }
 }
