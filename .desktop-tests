@@ -36,3 +36,8 @@ pkg/engine/web/worker_tests.blood
 pkg/paint
 pkg/raster
 pkg/engine/web/changed_tests.blood
+pkg/netio/hints.blood
+pkg/netio/headers.blood
+pkg/netio/h2_tests.blood
+pkg/netio/cache_fetch_tests.blood
+pkg/pagehost/load.blood
