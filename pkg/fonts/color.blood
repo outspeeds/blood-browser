@@ -63,8 +63,14 @@ pub fn FontDb.color_ops(mut db: FontDb, id: FaceId, glyph: u32, palette: u32, fo
     let t = f.tabs.colr
     if !has(t) || glyph >= f.n_glyphs { return ops }
     let pal = Palette { index: palette, current: foreground, scale: face.size_adjust / f.upem.to_f32() }
-    let d = db.files[face.file].data.view_of()
-    let a = t.at
+    let data: [u8] = db.files[face.file].data
+    let raw = base.map_of(data)
+    if raw != 0 { std.hot.with_box<std.ReadMap, ()>(raw, { m => color_at(m.view_of(), f, glyph, pal, mut ops) }) } else { color_at(data, f, glyph, pal, mut ops) }
+    ops
+}
+
+priv fn color_at(d: [u8], f: Font, glyph: u32, pal: Palette, mut ops: Vec<ColorOp>) {
+    let a = f.tabs.colr.at
     if rd16(d, a) == 1 {
         let root = paint_for(d, a, glyph)
         if root != 0 {
@@ -72,14 +78,14 @@ pub fn FontDb.color_ops(mut db: FontDb, id: FaceId, glyph: u32, palette: u32, fo
             let clipped = color_box(d, f, glyph, pal.scale, mut ops)
             walk_paint(d, f, pal, root, 0, mut fuel, mut ops)
             if clipped { ops.push(.Pop) }
-            return ops
+            return
         }
     }
     let r = color_record(d, a + off32(d, a + 4), off16(d, a + 2), glyph)
     if r != 0 {
         let first = off16(d, r + 2)
         let n = off16(d, r + 4)
-        if first + n > off16(d, a + 12) || n > 4096 { return ops }
+        if first + n > off16(d, a + 12) || n > 4096 { return }
         for i in first..first + n {
             let layer = a + off32(d, a + 8) + 4 * i
             ops.push(.Clip(rd16(d, layer)))
@@ -87,7 +93,6 @@ pub fn FontDb.color_ops(mut db: FontDb, id: FaceId, glyph: u32, palette: u32, fo
             ops.push(.Pop)
         }
     }
-    ops
 }
 
 priv fn col_delta(d: [u8], f: Font, var_at: u64, i: u32) -> f32 {

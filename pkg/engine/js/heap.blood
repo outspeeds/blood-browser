@@ -702,7 +702,7 @@ priv fn heap_pressure(rt: Runtime) -> bool {
 priv const SYNTAX_KEPT: u64 = 16_777_216
 
 priv fn shed_syntax(mut rt: Runtime) {
-    if rt.metadata_bytes < SYNTAX_KEPT && !rt.gc_stress { return }
+    if rt.metadata_bytes < SYNTAX_KEPT && !rt.gc_stress && rt.shed_at != 0 { return }
     for i in 0..rt.units.len() {
         // The top level is never parsed again, and what frames share isn't here.
         if rt.funcs[rt.units[i].first].start == NIL || rt.units[i].syntax_loan || rt.units[i].frame_program != NIL { continue }

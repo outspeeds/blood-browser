@@ -1,0 +1,25 @@
+/// Installed fonts can be read again, so a resting page doesn't keep them. Mapped ones cost it nothing.
+namespace fonts
+
+priv const AWAY: u64 = 0x8000_0000_0000_0000
+
+/// Drop the bytes of the files in `known`, which can be read again. Everything measured and laid
+/// out stays, but nothing may ask for a glyph until `add_file` has brought back every file in `away`.
+pub fn FontDb.rest(mut db: FontDb, known: Set<str>) {
+    for i in 0..db.files.len() {
+        if db.files[i].web || db.files[i].data.is_empty() || base.map_of(db.files[i].data) != 0 || !known.contains_str(db.files[i].path) { continue }
+        db.files[i].size = db.files[i].data.len()
+        db.files[i].data = []
+        db.files[i].stamp |= AWAY
+        // Opened again at their next use. Should that come too early, they say that the file is wanted.
+        for f in 0..db.faces.len() { if db.faces[f].file.to_u64() == i { db.faces[f].parsed = false } }
+    }
+    db.words.clear()
+}
+
+/// The files `rest` dropped that aren't back yet.
+pub fn FontDb.away(db: FontDb) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in db.files { if f.stamp & AWAY != 0 { out.push(base.own(f.path)) } }
+    out
+}

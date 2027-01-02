@@ -128,6 +128,11 @@ jobs:
           if ($shut -notmatch 'stopped=[1-9]') { throw 'the listed host was not stopped' }
           ./out/pagehost.exe probe-sandbox
           if ($LASTEXITCODE -ne 0) { throw 'the lock leaks with real lists' }
+      - name: Let pages sleep
+        shell: pwsh
+        run: |
+          python apps/desktop/check-sleep.py out/pagehost.exe
+          if ($LASTEXITCODE -ne 0) { throw 'sleeping changed a page' }
       - name: Open real pages
         shell: pwsh
         run: |

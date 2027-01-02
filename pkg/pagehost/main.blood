@@ -10,7 +10,7 @@ pub shareable extern service Windows {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, Windows, Lock, Pipe, Keeping, jsjit.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Windows, Lock, Pipe, Memory, Keeping, jsjit.Native } {
         let args = std.os.args()
         let kernels = kernel_mode(mut args)
         if lock(mut args) is .Some(code) { return code }
@@ -164,8 +164,14 @@ priv fn obey(mut p: web.Page, r: Request) fails { web.LoadError } {
     }
 }
 
+/// What every answer says about the page.
+priv fn flags_of(p: web.Page, shield: Shielding) -> Flags {
+    let (entries, at) = p.host.page_history(p.host.window_of(p.top))
+    Flags { back: at > 0, forward: at + 1 < entries.len(), loading: p.host.view.phase is .Requested | .Loading | .Interactive || p.host.going().is_some(), stopped: shield.stopped }
+}
+
 /// One page, from its first request until the window is gone.
-priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>, line: Line) -> u8 needs { std.sys.Stdio, Pipe } fails { std.sys.IoError } {
+priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>, line: Line) -> u8 needs { std.sys.Stdio, Pipe, Memory } fails { std.sys.IoError } {
     let p = web.Page.open(move io, person())
     defer p.close()
     p.host.attach_jit(std.mem.replace(mut port, .None))
@@ -175,17 +181,33 @@ priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>, line: Line) -> u8
     let shield = Shielding {}
     let daily = Daily.start(mut p)
     p.host.tools.hear(line.asks.sink())
+    // The fonts first: an engine that sleeps would get them ready slowly.
+    let _ = meanwhile(mut p)
+    let rest = Rest.at_start()
     loop {
         line.rest()
-        let busy = meanwhile(mut p)
+        let busy = !rest.asleep && meanwhile(mut p)
         let r = line.next()? ?? return 0
+        // The time limit first: waking waits for fonts, and the last one has long passed.
+        p.host.deadline = web.deadline_in(30_000)
+        rest.wake(mut p, r.op)
         if r.op == OP_SHIELDS {
             shield.take(mut p, r.text)
             let none = web.Parts {}
             send(words_of(Scene {}, Flags {}, none, [], r.scale, daily.address(p), p.title(), ""), Scene {}, none, [])?
             continue
         }
-        p.host.deadline = web.deadline_in(30_000)
+        if r.op == SLEEP {
+            let none = web.Parts {}
+            send(words_of(Scene {}, flags_of(p, shield), none, [], r.scale, daily.address(p), p.title(), ""), Scene {}, none, [])?
+            if rest.after(mut p, r.op, std.perf.now_ns()) {
+                // Strips and parts are painted again once the window asks for anything.
+                easel.begin()
+                let _ = Memory.give_back()
+                let _ = Memory.sleep(1)
+            }
+            continue
+        }
         easel.fit(mut p, r)
         let why = ""
         if r.op is CLICK | PRESS { p.user_gesture() }
@@ -223,22 +245,23 @@ priv fn tab(move io: net.Handle, mut port: Option<jsjit.Port>, line: Line) -> u8
             if !note.is_empty() { why = note.clone() }
         }
         let address = daily.address(p)
-        let (entries, at) = p.host.page_history(p.host.window_of(p.top))
-        let flags = Flags {
-            back: at > 0, forward: at + 1 < entries.len(), loading: p.host.view.phase is .Requested | .Loading | .Interactive || p.host.going().is_some()
-            more: easel.hurries || daily.hurries() || daily.waits(p), taken: easel.parts.taken || easel.parts.whole, fresh: scene.fresh
-            cursor: hand.shape(mut p, r.op != IDLE || scene.w > 0) >> 8, stopped: shield.stopped
-        }
+        let flags = flags_of(p, shield)
+        flags.more = easel.hurries || daily.hurries() || daily.waits(p)
+        flags.taken = easel.parts.taken || easel.parts.whole
+        flags.fresh = scene.fresh
+        flags.cursor = hand.shape(mut p, r.op != IDLE || scene.w > 0) >> 8
         line.keep(words_of(Scene { w: scene.w, h: scene.h, y: scene.y, room: scene.room, rows: scene.rows, kept: scene.kept }, Flags { more: false, fresh: false, ..flags }, easel.parts, Vec.filled<bool>(easel.parts.parts.len(), false), r.scale, address, p.title(), ""))
         if scene.w == 0 {
             let none = web.Parts {}
             send(words_of(scene, flags, none, [], r.scale, address, p.title(), why), scene, none, [])?
+            let _ = rest.after(mut p, r.op, std.perf.now_ns())
             continue
         }
         send(words_of(scene, flags, easel.parts, easel.news, r.scale, address, p.title(), why), scene, easel.parts, easel.news)?
         easel.sent()
         let shots = std.mem.take(mut scene.shots)
         for shot in move shots { p.host.paint_cache.reuse(move shot) }
+        let _ = rest.after(mut p, r.op, std.perf.now_ns())
     }
 }
 

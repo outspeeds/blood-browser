@@ -84,7 +84,8 @@ priv fn shape_uncached(mut db:FontDb,text:str,f:FaceId,o:ShapeOptions,ok:bool) -
         let file = db.faces[i].file.to_u64()
         run.synth_bold = db.faces[i].synth_bold
         run.synth_italic = db.faces[i].synth_italic
-        shape_text(db.files[file].data, mut db.faces[i], mut db.buf, b, o, mut run.glyphs)
+        let raw = base.map_of(db.files[file].data)
+        if raw != 0 { std.hot.with_box<std.ReadMap, ()>(raw, { m => shape_text(m.view_of(), mut db.faces[i], mut db.buf, b, o, mut run.glyphs) }) } else { shape_text(db.files[file].data, mut db.faces[i], mut db.buf, b, o, mut run.glyphs) }
     } else {
         let i: u64 = 0
         while i < b.len() {
