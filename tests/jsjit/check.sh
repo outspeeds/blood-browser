@@ -12,4 +12,6 @@ clang -O2 -DTEST_DENY kernel.c -o "$d/denied"
 if [ "${OS-}" = Windows_NT ]; then
     clang -O2 -DTEST_OPT_OUT kernel.c -o "$d/opt-out"
     "$d/opt-out"
+    clang -O2 -Wno-format maker.c -o "$d/maker"
+    "$d/maker"
 fi
