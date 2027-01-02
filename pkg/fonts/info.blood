@@ -94,6 +94,62 @@ priv fn width_percent(class: u32) -> f32 {
     }
 }
 
+/// The families that a variable font with an optical size stands for on Windows: "Sitka" is no family there, "Sitka
+/// Heading" is one, with the size of that name. Empty for other fonts.
+priv fn optical_families(d: [u8], base: u64, i: FaceInfo, gap: IndexGap = IndexGap {}) -> Vec<FaceInfo> {
+    let out: Vec<FaceInfo> = []
+    let at = i.axes.len()
+    for k in 0..i.axes.len() { if i.axes[k].tag == 0x6F70737A { at = k } }
+    if at == i.axes.len() || i.families.is_empty() { return out }
+    let t = read_tables(d, base, gap)
+    let stat = table_at(d, base, 0x53544154, gap)
+    if stat.len < 18 { return out }
+    let step = off16(d, stat.at + 4)
+    let axis = off16(d, stat.at + 6)
+    for k in 0..axis { if rd32(d, stat.at + off32(d, stat.at + 8) + k * step) == 0x6F70737A { axis = k; break } }
+    if axis == off16(d, stat.at + 6) { return out }
+    let values = stat.at + off32(d, stat.at + 14)
+    for k in 0..std.num.min(off16(d, stat.at + 12), 64) {
+        let r = values + off16(d, values + k * 2)
+        let form = rd16(d, r)
+        if form < 1 || form > 3 || off16(d, r + 2) != axis { continue }
+        let name = name_of(d, t.name, rd16(d, r + 6))
+        if name.is_empty() { continue }
+        let size = rd_fixed(d, r + 8)
+        let one = i.clone()
+        one.families = ["${i.families[0]} ${name}"]
+        one.full_name = one.families[0].clone()
+        one.axes[at].default = std.f32.max(one.axes[at].min, std.f32.min(one.axes[at].max, size))
+        out.push(move one)
+    }
+    out
+}
+
+/// A table that only the index asks about.
+priv fn table_at(d: [u8], base: u64, tag: u32, gap: IndexGap) -> Tab {
+    for i in 0..std.num.min(off16(d, base + 4), 4096) {
+        let r = base + 12 + i * 16
+        if rd32(d, r) != tag { continue }
+        let size = off32(d, r + 12)
+        if gap.offset(off32(d, r + 8), size) is .Some(at) { if at + size <= d.len() { return Tab { at, len: size } } }
+    }
+    Tab {}
+}
+
+/// The English name with this number.
+priv fn name_of(d: [u8], t: Tab, id: u32) -> str {
+    if t.len < 6 { return "" }
+    let text = t.at + off16(d, t.at + 4)
+    for k in 0..std.num.min(off16(d, t.at + 2), 4096) {
+        let r = t.at + 6 + k * 12
+        if rd16(d, r) != 3 || rd16(d, r + 2) != 1 || (rd16(d, r + 4) & 0x3FF) != 9 || rd16(d, r + 6) != id { continue }
+        let len = off16(d, r + 8)
+        let at = text + off16(d, r + 10)
+        if len <= 4096 && at + len <= t.at + t.len && at + len <= d.len() { return utf16be(d[at..at + len]) }
+    }
+    ""
+}
+
 priv fn read_axes(d: [u8], t: Tab) -> Vec<Axis> {
     let out: Vec<Axis> = []
     if t.len < 16 { return out }

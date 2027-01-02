@@ -130,7 +130,9 @@ priv fn FontDb.index_bytes(mut db: FontDb, path: str, bytes: [u8], gap: IndexGap
     for at in offsets {
         let info = read_info(bytes, at, gap)
         if move info is .Some(i) {
-            db_add_entry(mut db, move i, file, at)
+            let sizes = if db.as_windows() { optical_families(bytes, at, i, gap) } else { [] }
+            if sizes.is_empty() { db_add_entry(mut db, move i, file, at) }
+            for one in move sizes { db_add_entry(mut db, move one, file, at) }
             any = true
         }
     }
@@ -277,7 +279,9 @@ priv fn db_ready(mut db: FontDb, f: FaceId) -> bool {
     }
     let font = open_font(db.files[file].data, db.faces[i].base)
     let e = db.faces[i].entry
-    normalize_axes(db.files[file].data, db.entries[e].info.axes, db.faces[i].coords, mut font)
+    // The index can have a default of its own: `optical_families`.
+    let axes = read_axes(db.files[file].data, font.tabs.fvar)
+    normalize_axes(db.files[file].data, axes, db.faces[i].coords, mut font)
     db.faces[i].font = move font
     db.faces[i].parsed = true
     db.faces[i].plans.clear()

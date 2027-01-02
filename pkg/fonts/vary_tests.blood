@@ -1,7 +1,8 @@
 namespace fonts
 
 test "avar remaps CSS weights; gvar interpolates sparse contours, component positions and advances" {
-    let db = fix_db(FIX_VARIABLE)
+    let db = FontDb.new()
+    assert db.add_web(WebFace { family: "Fix Variable", weight_auto: true }, fix(FIX_VARIABLE))
     let id = db.select(Query { families: ["Fix Variable"], weight: 600 }, 'A')
     let p = db.outline(id, 2)
     assert near(p.pts[3], 0.675, 0.0)
@@ -19,12 +20,49 @@ test "HVAR replaces phantom deltas and MVAR adjusts x height" {
 }
 
 test "optical sizing varies with CSS size unless disabled or overridden" {
-    let db = fix_db(FIX_VARIABLE)
-    // Reuse the fixture's single interpolated axis as a 10..50 optical axis.
-    db.entries[0].info.axes[0] = Axis { tag: tag4("opsz"), min: 10.0, default: 10.0, max: 50.0 }
+    // The fixture's single interpolated axis as a 10..50 optical axis.
+    let db = FontDb.new()
+    assert db.add_web(WebFace { family: "Fix Variable" }, optical())
     let id = db.select(Query { families: ["Fix Variable"] }, 'A')
     let mid = db.css_instance(id, 30.0, [])
     assert db.css_instance(id, 0.0, []) == id && db.css_instance(id, 8.0, []) == id
     assert mid != id && db.css_instance(id, 42.0, [("opsz", 30.0)]) == mid
     assert db.shape("A", mid, ShapeOptions { size: 1000.0 }).width == 660.0
+}
+
+priv fn set32(mut v: Vec<u8>, at: u64, x: u32) { for i in 0u64..4 { v[at + i] = ((x >> (24 - i.to_u32() * 8)) & 255).to_u8() } }
+
+/// FIX_VARIABLE with its axis made an optical size.
+priv fn optical() -> Vec<u8> {
+    let v = fix(FIX_VARIABLE)
+    let t = table_at(v, 0, tag4("fvar"), IndexGap {})
+    let axis = t.at + off16(v, t.at + 4)
+    set32(mut v, axis, tag4("opsz"))
+    set32(mut v, axis + 4, 10 << 16)
+    set32(mut v, axis + 8, 10 << 16)
+    set32(mut v, axis + 12, 50 << 16)
+    v
+}
+
+test "on Windows the sizes that a font names are its families" {
+    let v = optical()
+    // In place of the OS/2 table, which nothing here needs: one axis, and the value 30 with the name of the family.
+    let at = v.len().to_u32()
+    for x in [0x00010001u32, 0x00080001, 0x00000014, 0x0001 << 16, 0x001C0000, 0x6F70737A, 0x00010000, 0x00040000, 0x00010000, 0x00000001, 30 << 16] {
+        v.push(0); v.push(0); v.push(0); v.push(0)
+        let end = v.len() - 4
+        set32(mut v, end, x)
+    }
+    for i in 0..off16(v, 4) {
+        let r = 12 + i * 16
+        if rd32(v, r) == tag4("OS/2") { set32(mut v, r, 0x53544154); set32(mut v, r + 8, at); set32(mut v, r + 12, 44) }
+    }
+    let db = FontDb.new()
+    db.by_path.insert(base.own(AS_WINDOWS), 0)
+    db.files.push(FontFile { path: "test" })
+    db.add_file("/fix.ttf", v.clone())
+    assert db.nearest("fix variable", 400.0, .Normal, 100.0).is_none()
+    let id = db.select(Query { families: ["Fix Variable Fix Variable"] }, 'A')
+    assert db.info(id).families == ["Fix Variable Fix Variable"] && db.css_instance(id, 42.0, []) == id
+    assert db.shape("A", id, ShapeOptions { size: 1000.0 }).width == 660.0
 }

@@ -4,7 +4,7 @@ namespace fonts
 
 const SAVED_MAGIC: [u8; 6] = b"bbfont"
 /// Goes up whenever `FaceInfo` or the way it's filled in changes.
-const SAVED_VERSION: u8 = 2
+const SAVED_VERSION: u8 = 3
 
 @derive(bind.Pack)
 priv struct SavedFace { info: FaceInfo, at: u64 }
@@ -63,7 +63,7 @@ pub fn FontDb.save_index(db: FontDb) -> Vec<u8> {
     move bytes
 }
 
-/// After a successful v1 read, refresh in the background rather than
+/// After a successful read of an older version, refresh in the background rather than
 /// re-indexing all installed fonts just because the representation changed.
 pub fn old_index(bytes: [u8]) -> bool { bytes.len() > SAVED_MAGIC.len() && bytes[SAVED_MAGIC.len()] == 1 }
 
