@@ -103,6 +103,12 @@ pub fn Board.far(b: Board, doubtful: bool, most: u32) -> Option<Span> {
     .None
 }
 
+/// Whether `span`, which is out of sight, comes within half a view of it.
+pub fn Board.is_next(b: Board, span: Span) -> bool {
+    let near = std.num.max(1, (b.seen.to - b.seen.from) / 2)
+    if span.from >= b.seen.to { span.from < b.seen.to + near } else { span.to + near > b.seen.from }
+}
+
 /// Strip `at` was painted and looks like `mark`. Whether the window needs the picture.
 pub fn Board.settle(mut b: Board, at: u32, mark: u64) -> bool {
     for s in mut b.strips {
@@ -170,6 +176,14 @@ test "what shows comes first, then what comes next" {
     b.doubt()
     assert b.near(false) is .None && b.near(true) == .Some(Span { from: 3, to: 8 })
     assert !b.settle(3, 7) && b.settle(4, 8) && b.near(true) == .Some(Span { from: 5, to: 8 })
+}
+
+test "only the strip next to the view can't wait for an idle moment" {
+    let b = Board {}
+    b.place(2560, 800, 10_000)
+    assert b.seen == Span { from: 10, to: 14 }
+    assert b.is_next(Span { from: 14, to: 15 }) && b.is_next(Span { from: 15, to: 16 }) && !b.is_next(Span { from: 16, to: 17 })
+    assert b.is_next(Span { from: 9, to: 10 }) && b.is_next(Span { from: 8, to: 9 }) && !b.is_next(Span { from: 7, to: 8 })
 }
 
 test "going up paints upwards, and strips far away are dropped" {

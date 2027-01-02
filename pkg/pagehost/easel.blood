@@ -118,7 +118,8 @@ fn Easel.update(mut v: Easel, mut p: web.Page, mut hand: Hand, r: Request, ran: 
     let redo = false
     if v.dirty && (due || moved || r.op == SCROLL_TO) {
         v.dirty = !due
-        v.behind = now < v.look_ns
+        // A turn of the wheel is answered first. The next idle moment makes up for it.
+        v.behind = now < v.look_ns + (if r.op == SCROLL_TO { 100 * MS } else { 0 })
         if !v.behind {
             // Asks for the pictures and fonts that are near the view by now, and tells frames their size.
             let _ = p.present()
@@ -232,9 +233,14 @@ fn Easel.paint_near(mut v: Easel, mut p: web.Page, mut hand: Hand, r: Request, d
 
 /// Two strips at a time, so an answer to the user never waits long.
 fn Easel.paint_far(mut v: Easel, mut p: web.Page, mut hand: Hand, r: Request, mut s: Scene) fails { web.LoadError } {
+    if r.op == SCROLL_TO {
+        // The window asks again at once when there is more to paint, so only the next strip can't wait.
+        if v.board.far(false, 1) is .Some(span) && v.board.is_next(span) { v.paint(mut p, mut hand, r, span, mut s)? }
+        return
+    }
     if v.board.far(false, 2) is .Some(span) { v.paint(mut p, mut hand, r, span, mut s)?; return }
     let from = std.perf.now_ns()
-    if r.op != IDLE || from < v.far_ns { return }
+    if from < v.far_ns { return }
     if v.board.far(true, 2) is .Some(span) { v.paint(mut p, mut hand, r, span, mut s)? }
     let done = std.perf.now_ns()
     v.far_ns = done + std.num.max(LONGEST_GAP, (done - from) * 8)
