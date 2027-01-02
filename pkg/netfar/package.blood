@@ -1,0 +1,6 @@
+/// A page's network in another process: both ends of `pkg/net/line.blood`, with a thread for each direction.
+Package {
+    name: "netfar"
+    caps: [.Scheduler]
+    deps: [Dep { name: "net" }, Dep { name: "base" }]
+}
